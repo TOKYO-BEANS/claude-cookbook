@@ -33,10 +33,11 @@ always on since 20 November.
 - **An update** is a full vetting ([connecting](connecting.md)); then `systemctl --user stop
   cliproxyapi`, unpack the new archive into `bin`, `systemctl --user start cliproxyapi`,
   `cliproxyapi status`. The console the same way when the proxy's notes ask for it.
-- **Open findings:** six dependency advisories, accepted by the owner (19, 20 November 2026), unchanged in 8.1.0; two high
-  (`klauspost/compress` GHSA-259r-337f-4rfw, `golang.org/x/net` CVE-2026-78661); 8.1.0 fixes none.
-- **On this PC:** 8.1.0 (22 November 2026), console v1.28.3; `PROVENANCE.txt` beside `bin`; vetting record
-  `~/.local/share/vetting/cliproxyapi-8.1.0/VETTING.md`. The template pins `server-id` (else new each start). Proven on
+- **Open findings:** five dependency advisories, all accepted by the owner: four of the six from 19 and 20 November 2026
+  (one high, `klauspost/compress` GHSA-259r-337f-4rfw; 8.1.8 fixes the two `golang.org/x/net` ones) and
+  `gorilla/websocket` GO-2026-6278 (medium, 28 November 2026).
+- **On this PC:** 8.1.8 (28 November 2026), console v1.28.3; `PROVENANCE.txt` beside `bin`; vetting record
+  `~/.local/share/vetting/cliproxyapi-8.1.8/VETTING.md`. The template pins `server-id` (else new each start). Proven on
   8.0.80 as a service: 127.0.0.1:8317 only; 401 without or with a wrong key, 200 with it; the routing read back from the
   management API; a manual start refused, and the service refused beside a manual start with its config kept; a new key per
   start; `config.yaml` gone after a stop and after the launcher was killed; T3 listed "Claude (pool)" with its models.
