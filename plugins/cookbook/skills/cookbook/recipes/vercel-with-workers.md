@@ -97,3 +97,5 @@ business.
   GHSA-673q-mjm6-r5xr, the typed-array flaw React lists as GHSA-xqc2-xf4c-x3h3).
 - Weight: the App Router sends React and its router (about 125 KB on the wire) to every page, and each page's
   HTML carries a second copy of its content; for a site of text and photos Astro sent 31 KB in all.
+- An app behind Cloudflare Access stays on Workers: Vercel's protection has no identity-provider sign-in below
+  Enterprise. That, and what Next.js cost a server-rendered app: [vercel-api-and-pro](vercel-api-and-pro.md).
