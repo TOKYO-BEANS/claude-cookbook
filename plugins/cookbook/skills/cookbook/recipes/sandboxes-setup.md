@@ -18,7 +18,10 @@
   `upload-allowed.txt`, one `github.com/owner/name` a line, `#` for a comment; a repository
   with no origin is listed by its folder. After the name, `data:` and the data-shaped files
   that were looked at and hold no customer data, each a path or a folder ending in `/`
-  (`... data: fixtures/prices.csv db/migrations/`). `ledger.jsonl` holds a line when a sandbox exists (the most
+  (`... data: fixtures/prices.csv db/migrations/`). Then, only on the owner's yes to that
+  exact value, `allow-value:` and the SHA-256 of a value a Gitleaks finding may match and still
+  go (`printf %s '<value>' | sha256sum`), with the yes and its date in a `#` line above: never
+  a pattern, a path or a rule (owner, 28 November 2026). `ledger.jsonl` holds a line when a sandbox exists (the most
   its run can take) and one at its stop (Depot's record, or the most when that could not be
   read); the last line for a sandbox counts, so a killed run stays counted. `slots/` holds one file per run under way.
 - **Proven on 26 November 2026:** this repository's suite through the script; times and

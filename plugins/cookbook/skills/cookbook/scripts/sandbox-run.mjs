@@ -26,6 +26,9 @@
 //   once, on purpose, and only when it tracks none. A list goes stale, so every upload is
 //   also read for files shaped like data (a spreadsheet, a database, a dump, a mail export,
 //   an archive): one that the list does not name for that repository stops the run.
+// - A Gitleaks finding stops an upload unless its matched value is one the list allows for
+//   that repository, by the SHA-256 of the exact value (owner's yes, 28 November 2026, for
+//   one value): never a pattern, a path or a rule. Each such value needs the owner's own yes.
 // - --vet sends a folder of outside code as it is, for the vetting step only: the folder
 //   lies under ~/.local/share/vetting, where only outside code is staged, holds
 //   sandbox-probe.sh, and the command is `bash sandbox-probe.sh ...`
@@ -41,7 +44,7 @@
 // - Runs take their place among this PC's runs first and ask Depot after, so runs that
 //   arrive together cannot each see room.
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -225,20 +228,25 @@ export function pack(dir) {
 // Gitleaks on the copy, with its default rules: no ignore file of the repository's own, and
 // a "gitleaks:allow" comment in a file does not quiet it. Gitleaks also reads a
 // .gitleaksignore at the top of the folder it scans, so the copy's is moved out for the scan
-// and put back for the upload.
-export function scan(dir, tmp) {
+// and put back for the upload. `allowed` holds the SHA-256s (hex) of exact values the upload
+// list allows for this repository: a finding whose matched value hashes to one of them is
+// passed, and every other finding stops the run. The report is not redacted, so the value can
+// be hashed; it lies beside the copy, which holds the same text, and is removed with it.
+export const valueHash = (value) => createHash("sha256").update(String(value), "utf8").digest("hex");
+
+export function scan(dir, tmp, allowed = []) {
   const own = join(dir, ".gitleaksignore");
   const aside = join(tmp, "gitleaksignore-of-the-copy");
   const had = existsSync(own);
   if (had) renameSync(own, aside);
   try {
-    return scanCopy(dir, tmp);
+    return scanCopy(dir, tmp, allowed);
   } finally {
     if (had) renameSync(aside, own);
   }
 }
 
-function scanCopy(dir, tmp) {
+function scanCopy(dir, tmp, allowed) {
   const cfg = join(tmp, "gitleaks.toml");
   const none = join(tmp, "gitleaks-ignore");
   const report = join(tmp, "gitleaks.json");
@@ -247,7 +255,7 @@ function scanCopy(dir, tmp) {
   const env = { ...process.env };
   delete env.GITLEAKS_CONFIG;
   delete env.GITLEAKS_CONFIG_TOML;
-  const r = spawnSync("gitleaks", ["dir", dir, "--config", cfg, "--gitleaks-ignore-path", none, "--ignore-gitleaks-allow", "--no-banner", "--redact", "--exit-code", "3", "--report-format", "json", "--report-path", report], { encoding: "utf8", env });
+  const r = spawnSync("gitleaks", ["dir", dir, "--config", cfg, "--gitleaks-ignore-path", none, "--ignore-gitleaks-allow", "--no-banner", "--exit-code", "3", "--report-format", "json", "--report-path", report], { encoding: "utf8", env });
   if (r.error) return { ok: false, reason: "no result (gitleaks did not run)" };
   let found;
   try {
@@ -257,9 +265,12 @@ function scanCopy(dir, tmp) {
   }
   if (!Array.isArray(found) || (r.status !== 0 && r.status !== 3)) return { ok: false, reason: `no result (gitleaks exit ${r.status})` };
   if (r.status === 0 && found.length === 0) return { ok: true };
+  const pass = new Set(allowed);
+  const left = found.filter((f) => !(typeof f?.Secret === "string" && f.Secret !== "" && pass.has(valueHash(f.Secret))));
+  if (left.length === 0) return { ok: true, allowed: found.length };
   // Rule and file only: never the matched text.
-  const where = found.slice(0, 5).map((f) => `${oneLine(f.RuleID)} in ${oneLine(String(f.File).replace(/\\/g, "/").split("/").slice(-2).join("/"))}`);
-  return { ok: false, reason: `${found.length} finding${found.length === 1 ? "" : "s"} (${where.join("; ")}): a security finding goes to the owner` };
+  const where = left.slice(0, 5).map((f) => `${oneLine(f.RuleID)} in ${oneLine(String(f.File).replace(/\\/g, "/").split("/").slice(-2).join("/"))}`);
+  return { ok: false, reason: `${left.length} finding${left.length === 1 ? "" : "s"} (${where.join("; ")}): a security finding goes to the owner` };
 }
 
 // A file of its own for each run, held while the process lives, so that runs started in
@@ -366,19 +377,31 @@ export function normalKey(text) {
 }
 
 // One repository on a line; "#" starts a comment. The whole name must match: no patterns.
-// After the name, "data:" and the data-shaped files that were looked at and may go, each a
-// path in the repository or a folder ending in "/" (no spaces in a path).
-// null when the repository is not listed, else { data: [paths] }.
+// After the name, in either order:
+// - "data:" and the data-shaped files that were looked at and may go, each a path in the
+//   repository or a folder ending in "/" (no spaces in a path);
+// - "allow-value:" and the SHA-256s (64 hex characters) of exact values a secret-scan finding
+//   may match and still go, each with the owner's yes in a comment on the line above. Any
+//   other word there allows nothing.
+// null when the repository is not listed, else { data: [paths], allow: [hashes] }.
+const SECTION = /^(data|allow-value):$/;
 export function listEntry(key, listText) {
   if (!key) return null;
   for (const raw of String(listText).split(/\r?\n/)) {
     const line = raw.replace(/#.*$/, "").trim();
     if (!line) continue;
-    const cut = line.search(/\sdata:(\s|$)/);
+    const cut = line.search(/\s(data|allow-value):(\s|$)/);
     const name = normalKey(cut < 0 ? line : line.slice(0, cut));
     if (name !== key) continue;
-    const data = cut < 0 ? [] : line.slice(cut).replace(/^\sdata:/, "").trim().split(/\s+/).filter(Boolean).map((d) => d.replace(/\\/g, "/").replace(/^\.\//, ""));
-    return { data };
+    const data = [];
+    const allow = [];
+    let into = null;
+    for (const word of cut < 0 ? [] : line.slice(cut).trim().split(/\s+/)) {
+      if (SECTION.test(word)) into = word;
+      else if (into === "data:") data.push(word.replace(/\\/g, "/").replace(/^\.\//, ""));
+      else if (into === "allow-value:" && /^[0-9a-f]{64}$/i.test(word)) allow.push(word.toLowerCase());
+    }
+    return { data, allow };
   }
   return null;
 }
@@ -570,7 +593,7 @@ const REAL = {
       list = readFileSync(UPLOAD_LIST, "utf8");
     } catch { /* no list yet: nothing is allowed */ }
     const entry = listEntry(key, list);
-    return { ok: entry !== null, key, list: UPLOAD_LIST, data: entry ? entry.data : [] };
+    return { ok: entry !== null, key, list: UPLOAD_LIST, data: entry ? entry.data : [], allow: entry ? entry.allow : [] };
   },
   stage,
   dataFiles,
@@ -695,8 +718,9 @@ export async function main(argv, deps = REAL) {
         const some = data.slice(0, 5).map(oneLine).join("; ");
         return stop(`the upload holds ${data.length} data-shaped file${data.length === 1 ? "" : "s"} the upload list does not name (${some}${data.length > 5 ? "; ..." : ""}): look at each; name it on the list only when it holds no customer data, and take one that does to the owner`);
       }
-      const result = deps.scan(staged.dir, staged.tmp);
+      const result = deps.scan(staged.dir, staged.tmp, permit.allow || []);
       if (!result.ok) return stop(`the secret scan of the upload: ${result.reason}`);
+      if (result.allowed) deps.say(`SANDBOX-RUN: the secret scan passed ${result.allowed} finding${result.allowed === 1 ? "" : "s"} on values the upload list allows`);
       upload = deps.pack(staged.dir);
       cwd = `${WORK}/${basename(staged.dir)}`;
     } else if (run.vet !== null) {

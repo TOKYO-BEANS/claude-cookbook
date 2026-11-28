@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, client, commandArgs, dataFiles, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, repoKey, scan, spentIn, stage, takeSlot, unnamed } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
+import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, client, commandArgs, dataFiles, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, repoKey, scan, spentIn, stage, takeSlot, unnamed, valueHash } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 
 const args = (...a) => parseArgs(a);
 // What the gate reads: nothing running, nothing under way, nothing spent this month.
@@ -391,6 +391,34 @@ test("the scan passes a plain copy and stops on a key, naming the rule and file 
   }
 });
 
+test("an allowed value passes only by the hash of its exact text, never a near one, and other findings still stop", { skip: !hasGitleaks }, async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "sandbox-run-scan-"));
+  try {
+    const dir = join(tmp, "shop");
+    mkdirSync(dir);
+    // A database key name that Gitleaks' generic-api-key rule takes for a key.
+    const value = "kiwi_band_jolt_mesh_v2";
+    writeFileSync(join(dir, "quota.js"), `const QUOTA_KEY = '${value}';\n`);
+    const plain = scan(dir, tmp);
+    assert.equal(plain.ok, false);
+    assert.match(plain.reason, /^1 finding \(generic-api-key in shop\/quota\.js\)/);
+    assert.ok(!plain.reason.includes(value));
+    assert.deepEqual(scan(dir, tmp, [valueHash(value)]), { ok: true, allowed: 1 });
+    // A hash of another value, of the line, or of the value with a space allows nothing.
+    for (const near of [`${value} `, `const QUOTA_KEY = '${value}';`, "kiwi_band_jolt_mesh_v3"]) {
+      assert.equal(scan(dir, tmp, [valueHash(near)]).ok, false, near);
+    }
+    // The allowed value passes; a key beside it still stops the upload, and only it is named.
+    const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" });
+    writeFileSync(join(dir, "deploy.pem"), key);
+    const both = scan(dir, tmp, [valueHash(value)]);
+    assert.equal(both.ok, false);
+    assert.match(both.reason, /^1 finding \(private-key in shop\/deploy\.pem\): a security finding goes to the owner$/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
 test("without gitleaks the scan has no result", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "sandbox-run-scan-"));
   const path = process.env.PATH;
@@ -529,13 +557,27 @@ test("only a whole line of the list allows a repository: no patterns, no prefixe
 
 test("a list line may name the data-shaped files that were looked at, by path or by folder", async () => {
   const list = "github.com/some-org/shop  data: fixtures/prices.csv db/migrations/ .\\docs\\export.xlsx  # looked at 16 Nov\ngithub.com/some-org/tools\ngithub.com/some-org/site data:\n";
-  assert.deepEqual(listEntry("github.com/some-org/shop", list), { data: ["fixtures/prices.csv", "db/migrations/", "docs/export.xlsx"] });
-  assert.deepEqual(listEntry("github.com/some-org/tools", list), { data: [] });
-  assert.deepEqual(listEntry("github.com/some-org/site", list), { data: [] });
+  assert.deepEqual(listEntry("github.com/some-org/shop", list), { data: ["fixtures/prices.csv", "db/migrations/", "docs/export.xlsx"], allow: [] });
+  assert.deepEqual(listEntry("github.com/some-org/tools", list), { data: [], allow: [] });
+  assert.deepEqual(listEntry("github.com/some-org/site", list), { data: [], allow: [] });
   assert.equal(listEntry("github.com/some-org/other", list), null);
   // "data:" is not part of a name, and a name that merely ends like one is another repository.
   assert.equal(listEntry("github.com/some-org/shop data: fixtures/prices.csv", list), null);
   assert.ok(!onList("github.com/some-org/shopdata:", list));
+});
+
+test("a list line may allow exact values by their SHA-256, in either order with data:, and nothing that is not one", async () => {
+  const h = valueHash("kiwi_band_jolt_mesh_v2");
+  const list = [
+    "# owner's yes, 28 Nov: a database key name",
+    `/home/u/bundle data: sample-data/ allow-value: ${h.toUpperCase()}`,
+    `github.com/some-org/shop allow-value: ${h} kiwi_band_* ${h.slice(1)} data: fixtures/prices.csv`,
+    "github.com/some-org/tools allow-value:",
+  ].join("\n");
+  assert.deepEqual(listEntry("/home/u/bundle", list), { data: ["sample-data/"], allow: [h] });
+  assert.deepEqual(listEntry("github.com/some-org/shop", list), { data: ["fixtures/prices.csv"], allow: [h] });
+  assert.deepEqual(listEntry("github.com/some-org/tools", list), { data: [], allow: [] });
+  assert.equal(listEntry(`github.com/some-org/tools allow-value: ${h}`, list), null);
 });
 
 test("a named file is that file, a named folder is everything under it, and nothing else", async () => {
@@ -697,6 +739,19 @@ test("a secret in the upload, or a scan with no result, stops the run before Dep
     assert.deepEqual(w.removed, ["/tmp/s/shop"]);
     assert.match(w.out.join("\n"), /SANDBOX-RUN: not started: the secret scan of the upload/);
   }
+});
+
+test("the scan gets the values the list allows for that repository, and a pass on one is said", async () => {
+  const h = valueHash("kiwi_band_jolt_mesh_v2");
+  const seen = [];
+  const w = world({
+    permit: () => ({ ok: true, key: "github.com/some-org/shop", list: "/state/upload-allowed.txt", data: ["fixtures/prices.csv"], allow: [h] }),
+    scan: (dir, tmp, allowed) => { seen.push(allowed); return { ok: true, allowed: 1 }; },
+  });
+  assert.equal(await main(["--timeout", "120", "--push", ".", "--", "npm", "test"], w.deps), 0);
+  assert.deepEqual(seen, [[h]]);
+  assert.ok(w.out.includes("SANDBOX-RUN: the secret scan passed 1 finding on values the upload list allows"));
+  assert.ok(!w.out.join("\n").includes("kiwi_band"));
 });
 
 test("a refused gate, bad arguments or a key that cannot be read start nothing, and say why on one line", async () => {

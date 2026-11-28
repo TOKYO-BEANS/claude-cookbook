@@ -25,7 +25,8 @@ that day); [why](../options/sandboxes.md).
   `--stop <id>`.
 - **An upload is a scanned copy of a listed repository.** `--push` sends the files git
   tracks, with their uncommitted edits, never an untracked file or `.git`. Gitleaks reads the copy
-  first: a finding, or a scan with no result, stops the run, and a finding goes to the owner.
+  first: a finding, or a scan with no result, stops the run, and a finding goes to the owner;
+  only an exact value the owner allowed on the list passes.
   The repository must be on the upload list ([where and how](sandboxes-setup.md)). Add one once,
   after checking that it is public or the owner's own and tracks no customer data; one that
   does needs the owner's yes. A file shaped like data (a spreadsheet, a database, a dump,

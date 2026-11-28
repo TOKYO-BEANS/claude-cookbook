@@ -37,12 +37,12 @@ front ends it is better at.
   to `vercel.com/sso-api`; the production `<project>.vercel.app` answers 200), and a capture
   script passes it with the project's "Protection Bypass for Automation" secret (all plans),
   kept in the key store like any key.
-- **A Next.js preview of a commercial site**: Cloudflare (static export or OpenNext), no Pro: [vercel-with-workers](vercel-with-workers.md#a-nextjs-preview-without-vercel).
+- **Next.js**: a commercial site's preview goes on Cloudflare, no Pro ([vercel-with-workers](vercel-with-workers.md#a-nextjs-preview-without-vercel)); API, Pro, protection, weight: [vercel-api-and-pro](vercel-api-and-pro.md).
 - **A sync or real-time back end** (shared state, WebSockets): Cloudflare Durable Objects hold
   a room's state and connections with their own storage. Vercel Functions hold WebSockets but
   each connection is pinned to one instance for a limited time, so shared state needs an outside
-  store. Where a shared local-first sync layer runs is weighed in its own chat (27 November
-  2026); this split follows that decision.
+  store. Where a shared sync layer runs is weighed in its own chat (27 November 2026); this
+  split follows it.
 - **Vercel Connect** (`vercel.com/connect/cloudflare`) hands a Vercel app short-lived
   Cloudflare credentials at run time (OIDC), instead of a Cloudflare token in its environment
   variables. Creating a connector gives Vercel access to the Cloudflare account: an access
