@@ -1,0 +1,87 @@
+# Measuring the UI rules
+
+How a site's UI rules layer ([ui-checklist](ui-checklist.md), version 2) measures fairly.
+Each point is a false alarm or a review finding the first three sites' pilots met and fixed
+(evidence `~/.local/share/claude-cookbook/evidence/2026-11-27-ui-checklist/`). They hold for
+every layer, built new or brought up to version 2.
+
+## The probes never write
+
+- In every browser context that probes: a submit guard on the window in the capture phase,
+  `form.submit` and `requestSubmit` made inert, and **every request that is not GET, HEAD or
+  OPTIONS aborted**. A click handler's `fetch` is the real risk, not forms.
+- Against a live host: one check at a time, requests paced, a 429 waited out.
+
+## Nothing skipped without a word
+
+- **Not measured, never partly probed.** A control lost to a reload, a list longer than the
+  probes take (default cap 40 of a kind), a failed read, an off-screen control, a step that
+  errs: the item ends "not measured", and the run is partial. Caps reached on "after" make
+  it partial too.
+- **Coverage across sides.** Compare what each side measured, not only what it found: a
+  probe that measured on "before" and errs or is skipped on "after" fails or makes the run
+  partial.
+- **Bounded waits.** Every browser wait has a limit (15 s per action by default) and each page
+  a cap (10 minutes), reported with the phase it stopped in, never a hang.
+- **Late answers.** Menus, pickers and states get 2 s to appear; whether one waits on the
+  network is item 13's to judge.
+- **Inventories that live in the page** (item 10) are gathered before every reload.
+
+## Findings that stay the same finding
+
+- **Stable keys.** A violation is keyed by what it is (role, classes, accessible name), never
+  by where it is (`:nth-of-type`, element positions), or an added sibling turns old
+  findings new. Alike siblings are counted together; ids carry their page load; controls
+  alike in description are found again by their order.
+- **Re-measurement.** A layout rule that fails or a UI finding that is new is measured again,
+  on both sides afresh, and counts only if repeated.
+- **Live content.** A site names the containers a third party fills (a social feed, a review
+  widget: `data-live-content`). Their violations are findings only, and only where the
+  "before" side has that container too.
+
+## Timing on a shared machine
+
+Other chats' browsers can slow a phone tap from 30 to 300 ms. Measure both sides in turn,
+runs alternating, so load falls on both alike; a missed budget gets one more set; compare
+with the "before" median within 16 ms or 15% (Event Timing counts in 8 ms steps); prove
+Event Timing counts on the page before "no entry" means fast. A run that still cannot be
+measured is "not measured", never a pass.
+
+## Capture: both sides settled alike
+
+- Transitions off for state pictures; the control centred and settled; the scrollbar fixed;
+  two pictures in one load with a noise floor (8 of 255), never a byte compare of PNGs.
+- What is shown is what `checkVisibility()` says: the content of a closed `<details>` has a
+  box but is hidden.
+- Pin each image to one `srcset` file chosen from layout, and lay films out by their poster
+  with nothing downloaded; set scroll-in reveals, intro films and sticky headers to their end
+  state; switch off `content-visibility: auto`; unroll an inner scroller before a full-page
+  shot; capture very long pages in parts; answer a per-page gate (a country prompt) every
+  time; remove a ticking countdown on both sides.
+
+## Where "before" comes from
+
+- **A site:** the live host before, a local build after, as named targets in the site's
+  settings (`live`, `local`, `preview`), so a move to another host changes a file.
+- **An app whose data moves or holds people's details:** both sides run on fixed data (the
+  repository's fixture), and a **live leg** binds "before" to production: every front-end
+  file production serves must be byte for byte the "before" commit's, read with GET only.
+
+## The judge's data
+
+Name what the judge's screenshots may contain. Where a page shows real people's or customers'
+details, the judge runs only after the owner's yes is recorded in the site's settings, and the
+check enforces it in code; otherwise the layer uses an invented fixture.
+
+## Size and cost
+
+- The first layers were about 2,000 lines. One file that size is past the AI review's input
+  budget: split it (probes, comparison, a kit of shared helpers), or plan an independent
+  `cookbook:review` of the large files.
+- Seen in the pilots: 1 to 3 minutes per named page; full runs of 30 to 46 minutes; the judge
+  USD 0.03 to 0.09 a page at list rates on the plan token, which the plan does not bill.
+
+## The fail proof
+
+One broken local copy per item group, each breaking one thing the live site does not already
+break: a site that already fails an item cannot prove that item by breaking it the same way.
