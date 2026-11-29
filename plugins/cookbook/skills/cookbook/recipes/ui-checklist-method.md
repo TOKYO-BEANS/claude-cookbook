@@ -52,9 +52,11 @@ with the next input, its duration the gap to it, or not at all, while frames kee
 So "no entry" never means fast until a test press that takes a known 60 ms reads from 60 ms
 to 60 ms plus one frame plus the margin above (the larger of 16 ms and 15%): a clock read at
 the next paint adds up to one frame, so a tighter top fails a working clock. The frame is
-the page's own, the median `requestAnimationFrame` interval measured during the press set
+the page's own: the longest `requestAnimationFrame` interval measured during that press
 (16.7 ms at 60 Hz on a light page; longer on a full page with the CPU slowed, where presses
-read up to 106 ms). A reading outside that range proves nothing. Press it just before and just after each set of timed runs on the page: a
+read up to 106 ms), and at most four 60 Hz frames (66.7 ms), so the top never passes about
+143 ms and a stalled clock, which reads the gap to the next input, still fails. A page whose
+frames run longer than that is "not measured". A reading outside the range proves nothing. Press it just before and just after each set of timed runs on the page: a
 set without a passing press on both sides is timed by the in-page clock or is "not
 measured". Where the press fails, time input to next paint in the page: capture-phase
 listeners on the window record each trusted input's timestamp, a task queued during the
