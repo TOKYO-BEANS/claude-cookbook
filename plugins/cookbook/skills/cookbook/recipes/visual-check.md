@@ -33,7 +33,9 @@ that project's `CLAUDE.md` and the owner has said yes to it once, always ask."
   change that weakens a check. A false alarm is investigated, never waved through.
 - **What the site is held to:** its own design, and the [UI quality
   checklist](ui-checklist.md) for every site and app: a layer of each site's check. A check
-  built before the list gets it through a pull request in the site's repository.
+  built before the list, or a layer on an older version of it, gets it through a pull
+  request in the site's repository; the Stack Atlas standard's `ui-check` item names that
+  job for each site and app.
 - **A site with no check:** build one ([how](visual-check-build.md)), prove it with one pass
   and one fail, record it in the project's `CLAUDE.md`, then ask the owner once: "May a pass
   of this check lift the stop for this site?" Until the yes is recorded, always ask.

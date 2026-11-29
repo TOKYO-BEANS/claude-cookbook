@@ -94,7 +94,8 @@ so.
 - **Building and reviewing:** read this page before designing anything people use, and hold
   the change to each Check before it is called done ([building](building.md)).
 - **The visual check:** the UI checklist measures the page; these principles cover the choices
-  behind it (what is on the default path, what a form asks, the mood). When the checklist
-  becomes part of the Stack Atlas standard, this page joins it.
+  behind it (what is on the default path, what a form asks, the mood). Both are in the Stack
+  Atlas standard since 29 November 2026: its rules section carries their checks to every
+  site's and app's build and AI review, and its `ui-check` item reads each site's layer.
 - A product's own rules win where stricter. Nothing here lifts a stop: a change customers see
   on a live site still needs its visual check or the owner's yes.
