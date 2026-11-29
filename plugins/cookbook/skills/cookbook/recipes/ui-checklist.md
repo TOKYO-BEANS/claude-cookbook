@@ -22,7 +22,7 @@ behind a page are the [build principles](build-principles.md); how to measure fa
   `claude -p` on another model). The script measures and writes a table per item; the judge
   gets the tables as data with the pictures, never as instructions; rows marked new or
   changed compare timings within the item 12 margin.
-- **An item applies where its element exists.** Hover items run at desktop width only.
+- **An item applies where its element exists;** hover items at desktop width only.
 - **New against old, over what was measured.** A violation "after" has and "before" had not
   fails, and so does one made worse; one the live site already has is a finding, and does
   not fail a change that leaves it. **Broken is not removed:** a control that worked
@@ -78,13 +78,13 @@ behind a page are the [build principles](build-principles.md); how to measure fa
     site's base tokens (a handful). Derived means: after every `var()` is resolved, nothing
     is left but base tokens, white, black and transparent (`color-mix()` of those included),
     or the value a theme computes from its base settings. A token holding any other literal
-    (`color-mix(var(--x) 0%, #hex)` too) is hand-set. Drawn colours are compared with the
+    (`color-mix(in srgb, var(--x), #hex)` too) is hand-set. Drawn colours are compared with the
     values the palette defines, never with every possible mix.
 12. **A millisecond budget per key interaction.** *Script:* each key interaction runs five
     times (the phone at 4x CPU slowdown); input to next paint (Event Timing) stays within
     its budget in four of five. Default 100 ms where local data answers; the budget is split
     by step, so a miss names its step. Both sides are timed in turn (the method's timing);
-    a miss within 16 ms or 15% of the "before" median is not new, and a run that cannot be
+    a miss within the larger of 16 ms and 15% of the "before" median is not new, and a run that cannot be
     measured is "not measured", never fast.
 13. **No spinner where local data can answer.** *Script:* during an interaction marked
     local, with the network held (default 2 s), no busy state shows (`aria-busy`, a
