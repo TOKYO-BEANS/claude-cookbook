@@ -73,7 +73,8 @@ const LOG_JOBS = 4;
 const LOG_CHARS = 30_000;
 const BODY_CHARS = 4_000;
 const RULES_CHARS = 60_000;
-const OUTCOME_CHARS = 600;
+const OUTCOME_CHARS = 1_200;
+const SUMMARY_CHARS = 500;
 const SHA = /^[0-9a-f]{40}$/;
 
 export const FIX_SCHEMA = {
@@ -186,7 +187,9 @@ export function renderLedger(attempts) {
     FIX_MARKER,
     "### AI fix",
     "",
-    `One attempt per head commit, at most ${MAX_ATTEMPTS} a pull request, for a failed Depot CI check or a high or medium AI review finding. A fix commit runs CI like any push and needs a new AI review; it never merges by itself. The label \`${NO_FIX_LABEL}\` stops it.`,
+    `A model (${MODEL}) made each fix commit below. One attempt per head commit, at most ${MAX_ATTEMPTS} a pull request, for a failed Depot CI check or a high or medium AI review finding. A fix commit runs CI like any push and needs a new AI review; it never merges by itself. The label \`${NO_FIX_LABEL}\` stops it.`,
+    "",
+    `Show changes: the fix commit named on its line. Undo: \`git revert <that commit>\` on the branch, and the label \`${NO_FIX_LABEL}\`, or the AI fix tries again on the new head.`,
     "",
     // Each outcome is cleaned once, when it is written (ledgerOutcome), so a
     // line read back from the comment is kept as it is.
@@ -194,8 +197,21 @@ export function renderLedger(attempts) {
   ].join("\n");
 }
 
+// The raw text is shortened until its escaped text fits, never the escaped text
+// itself (the lesson of the AI review's story, #309): a cut inside an inert
+// URL's code span would leave a backtick open in the comment.
+// Every outcome is redacted first, as the AI review redacts its findings and
+// story: the model's summary and its "left" items come from a run that read the
+// whole checkout (sign-in-tools #33's low finding, standard v38).
 export function ledgerOutcome(text) {
-  return cap(clean(text), OUTCOME_CHARS);
+  const s = redactSecrets(String(text ?? "")).text;
+  let n = Math.min(s.length, OUTCOME_CHARS);
+  let out = clean(cap(s, n));
+  while (out.length > OUTCOME_CHARS && n > 1) {
+    n = Math.max(1, Math.floor(n * 0.9));
+    out = clean(cap(s, n));
+  }
+  return out.length > OUTCOME_CHARS ? "…" : out;
 }
 
 // A head recorded as "not tried" (no readable log, a link out of the checkout)
@@ -485,10 +501,12 @@ export function systemPrompt(rules, protectedGlobs = []) {
 // The request: what to fix, all of it delimited and redacted.
 export function fixInput({ pr, findings, failures }) {
   const r = (t) => neutralise(redactSecrets(t).text);
+  // Redacted before the cut, so a cap never leaves a token's start unmatched.
+  const rc = (t, max) => neutralise(cap(redactSecrets(String(t ?? "")).text, max));
   const parts = [
     "<pull_request_data>",
-    `<pr_title>${r(cap(pr.title, 300))}</pr_title>`,
-    `<pr_body>${r(cap(pr.body, BODY_CHARS))}</pr_body>`,
+    `<pr_title>${rc(pr.title, 300)}</pr_title>`,
+    `<pr_body>${rc(pr.body, BODY_CHARS)}</pr_body>`,
   ];
   if (findings.length) {
     parts.push("<review_findings>");
@@ -613,7 +631,8 @@ function readEvents(text) {
 }
 
 // No model text goes into the commit: a summary steered by the pull request's
-// text could carry "[skip ci]" or a trailer. The summary is in the ledger.
+// text could carry "[skip ci]" or a trailer. The summary is in the ledger
+// (outcomeText), with the commit's undo.
 export function commitMessage({ head, findings, failures, answer }) {
   const title = `AI fix of ${head.slice(0, 12)}: ${findings.length} review finding${findings.length === 1 ? "" : "s"}, ${failures.length} failed check${failures.length === 1 ? "" : "s"}`;
   const n = Array.isArray(answer?.addressed) ? answer.addressed.length : 0;
@@ -622,12 +641,19 @@ export function commitMessage({ head, findings, failures, answer }) {
 
 export function outcomeText({ pushed, refused, unavailable, answer, note }) {
   const parts = [];
-  if (pushed) parts.push(`pushed ${pushed.slice(0, 12)}`);
+  if (pushed) parts.push(`pushed ${pushed.slice(0, 12)}; undo: \`git revert ${pushed}\` and the label \`${NO_FIX_LABEL}\``);
   else if (refused) parts.push(refused === "no change" ? "no change made" : `not pushed: ${refused}`);
   else if (unavailable) parts.push(`unavailable: ${unavailable}`);
   if (answer) {
+    // Redacted before each cap, so a cut can never leave a token's start too
+    // short for the patterns (the AI review's low finding on #315);
+    // ledgerOutcome redacts the whole outcome again.
+    const r = (t) => redactSecrets(String(t ?? "")).text;
+    const summary = r(answer.summary).trim();
     parts.push(`addressed ${answer.addressed.length}, left ${answer.left.length}`);
-    if (answer.left.length) parts.push(`left: ${answer.left.map((l) => `${cap(l.item, 80)} (${cap(l.reason, 120)})`).join("; ")}`);
+    // The model's own summary, after the fixed parts so a cut never loses the undo.
+    if (summary) parts.push(`the model's summary: ${cap(summary, SUMMARY_CHARS)}`);
+    if (answer.left.length) parts.push(`left: ${answer.left.map((l) => `${cap(r(l.item), 80)} (${cap(r(l.reason), 120)})`).join("; ")}`);
   }
   if (note) parts.push(note);
   return parts.join("; ");
