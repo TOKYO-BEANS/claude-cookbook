@@ -81,7 +81,7 @@ behind a page are the [build principles](build-principles.md); how to measure fa
     (`color-mix(in srgb, var(--x), #hex)` too) is hand-set. Drawn colours are compared with the
     values the palette defines, never with every possible mix.
 12. **A millisecond budget per key interaction.** *Script:* each key interaction runs five
-    times (the phone at 4x CPU slowdown); input to next paint (Event Timing) stays within
+    times (the phone at 4x CPU); input to next paint (as the method times it) stays within
     its budget in four of five. Default 100 ms where local data answers; the budget is split
     by step, so a miss names its step. Both sides are timed in turn (the method's timing);
     a miss within the larger of 16 ms and 15% of the "before" median is not new, and a run that cannot be

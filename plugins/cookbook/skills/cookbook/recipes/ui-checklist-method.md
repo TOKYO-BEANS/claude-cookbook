@@ -43,9 +43,17 @@ every layer, built new or brought up to version 2.
 
 Other chats' browsers can slow a phone tap from 30 to 300 ms. Measure both sides in turn,
 runs alternating, so load falls on both alike; a missed budget gets one more set; compare
-with the "before" median within the larger of 16 ms and 15% (Event Timing counts in 8 ms steps); prove
-Event Timing counts on the page before "no entry" means fast. A run that still cannot be
-measured is "not measured", never a pass.
+with the "before" median within the larger of 16 ms and 15% (Event Timing counts in 8 ms
+steps). A run that still cannot be measured is "not measured", never a pass.
+
+**Prove the clock on each page.** In headless Chromium (seen with Playwright 1.64), Event
+Timing can stop delivering entries about 8 s after a page loads: an entry then comes only
+with the next input, its duration the gap to it, or not at all, while frames keep running.
+So "no entry" never means fast until a test press that takes a known 60 ms reads at least
+60 ms on that page. Where it does not, time input to next paint in the page: capture-phase
+listeners on the window record each trusted input's timestamp, a task queued during the
+dispatch marks the end of processing, and `requestAnimationFrame` plus a task marks the
+paint; the same 60 ms press proves that clock.
 
 ## Capture: both sides settled alike
 
