@@ -15,9 +15,9 @@ every layer, built new or brought up to version 2.
 ## Nothing skipped without a word
 
 - **Not measured, never partly probed.** A control lost to a reload, a list longer than the
-  probes take (default cap 40 of a kind), a failed read, an off-screen control, a step that
-  errs: the item ends "not measured", and the run is partial. Caps reached on "after" make
-  it partial too.
+  probes take (default cap 40 of a kind; a site may set a higher cap in its settings, never
+  a lower one), a failed read, an off-screen control, a step that errs: the item ends "not
+  measured", and the run is partial. Caps reached on "after" make it partial too.
 - **Coverage across sides.** Compare what each side measured, not only what it found: a
   probe that measured on "before" and errs or is skipped on "after" makes the run partial;
   a control that worked on "before" and is gone or broken on "after" fails.
@@ -50,10 +50,11 @@ steps). A run that still cannot be measured is "not measured", never a pass.
 Timing can stop delivering entries about 8 s after a page loads: an entry then comes only
 with the next input, its duration the gap to it, or not at all, while frames keep running.
 So "no entry" never means fast until a test press that takes a known 60 ms reads from 60 ms
-to 60 ms plus one frame (16.7 ms at 60 Hz) plus the margin above (the larger of 16 ms and
-15%), about 93 ms: a clock read at the next paint adds up to one frame, so a tighter top
-fails a working clock (readings of 65 to 84 ms seen, desktop and the slowed phone alike). A
-reading outside that range proves nothing. Press it just before and just after each set of timed runs on the page: a
+to 60 ms plus one frame plus the margin above (the larger of 16 ms and 15%): a clock read at
+the next paint adds up to one frame, so a tighter top fails a working clock. The frame is
+the page's own, the median `requestAnimationFrame` interval measured during the press set
+(16.7 ms at 60 Hz on a light page; longer on a full page with the CPU slowed, where presses
+read up to 106 ms). A reading outside that range proves nothing. Press it just before and just after each set of timed runs on the page: a
 set without a passing press on both sides is timed by the in-page clock or is "not
 measured". Where the press fails, time input to next paint in the page: capture-phase
 listeners on the window record each trusted input's timestamp, a task queued during the
