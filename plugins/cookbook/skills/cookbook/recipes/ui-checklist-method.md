@@ -56,7 +56,9 @@ set without a passing press on both sides is timed by the in-page clock or is "n
 measured". Where the press fails, time input to next paint in the page: capture-phase
 listeners on the window record each trusted input's timestamp, a task queued during the
 dispatch marks the end of processing, and `requestAnimationFrame` plus a task marks the
-paint; the same 60 ms press, with the same range and placing, proves that clock.
+paint; the same 60 ms press, with the same range and placing, proves that clock. Both sides
+of a comparison are timed by the same clock: where either side needs the in-page clock, both
+sides are timed by it, each set proved by the press, or the comparison is "not measured".
 
 ## Capture: both sides settled alike
 
