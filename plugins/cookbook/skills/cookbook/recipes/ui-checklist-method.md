@@ -50,8 +50,10 @@ steps). A run that still cannot be measured is "not measured", never a pass.
 Timing can stop delivering entries about 8 s after a page loads: an entry then comes only
 with the next input, its duration the gap to it, or not at all, while frames keep running.
 So "no entry" never means fast until a test press that takes a known 60 ms reads from 60 ms
-to 60 ms plus the margin above (the larger of 16 ms and 15%); a reading outside that range
-proves nothing. Press it just before and just after each set of timed runs on the page: a
+to 60 ms plus one frame (16.7 ms at 60 Hz) plus the margin above (the larger of 16 ms and
+15%), about 93 ms: a clock read at the next paint adds up to one frame, so a tighter top
+fails a working clock (readings of 65 to 84 ms seen, desktop and the slowed phone alike). A
+reading outside that range proves nothing. Press it just before and just after each set of timed runs on the page: a
 set without a passing press on both sides is timed by the in-page clock or is "not
 measured". Where the press fails, time input to next paint in the page: capture-phase
 listeners on the window record each trusted input's timestamp, a task queued during the
