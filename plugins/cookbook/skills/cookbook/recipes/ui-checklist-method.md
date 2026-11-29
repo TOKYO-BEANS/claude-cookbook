@@ -19,8 +19,8 @@ every layer, built new or brought up to version 2.
   errs: the item ends "not measured", and the run is partial. Caps reached on "after" make
   it partial too.
 - **Coverage across sides.** Compare what each side measured, not only what it found: a
-  probe that measured on "before" and errs or is skipped on "after" fails or makes the run
-  partial.
+  probe that measured on "before" and errs or is skipped on "after" makes the run partial;
+  a control that worked on "before" and is gone or broken on "after" fails.
 - **Bounded waits.** Every browser wait has a limit (15 s per action by default) and each page
   a cap (10 minutes), reported with the phase it stopped in, never a hang.
 - **Late answers.** Menus, pickers and states get 2 s to appear; whether one waits on the
@@ -43,7 +43,7 @@ every layer, built new or brought up to version 2.
 
 Other chats' browsers can slow a phone tap from 30 to 300 ms. Measure both sides in turn,
 runs alternating, so load falls on both alike; a missed budget gets one more set; compare
-with the "before" median within 16 ms or 15% (Event Timing counts in 8 ms steps); prove
+with the "before" median within the larger of 16 ms and 15% (Event Timing counts in 8 ms steps); prove
 Event Timing counts on the page before "no entry" means fast. A run that still cannot be
 measured is "not measured", never a pass.
 
