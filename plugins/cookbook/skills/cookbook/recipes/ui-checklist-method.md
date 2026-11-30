@@ -52,10 +52,12 @@ with the next input, its duration the gap to it, or not at all, while frames kee
 So "no entry" never means fast until the clock is proved on that page by difference: a pair
 of test presses, one doing 60 ms of work and one 120 ms, about 1 s apart, the page idle
 before each (`requestIdleCallback`, at most 1 s). The clock is proved when each press reads
-at least its own work and the second reads 60 ms more than the first, within 33 ms either
-way (the larger of 16 ms and 15%, plus one 60 Hz frame). The page's own cost (input delay,
-the frame after the work) is in both readings and cancels, on any device and under any load;
-a stalled clock, whose reading is the gap to the next input, does not. A window on a single
+at least its own work and the second reads 60 ms more than the first, within the larger of
+16 ms and 15% plus two of the page's own frames (the longest `requestAnimationFrame` gap
+measured across both presses), at most 100 ms, either way. The page's own cost (input delay,
+the frame after the work) is in both readings and mostly cancels, though its frames vary by
+a frame or more from press to press, which the two frames allow for; a stalled clock, whose
+reading is the gap to the next input (about 1 s), does not. A window on a single
 press failed twice on a full page with the CPU slowed 4x: the frame after a long task is the
 slow one, and no frame sampled around the press sees it. Press the pair just before and just after each set of timed runs on the
 page: a set without a passing pair on both sides is timed by the in-page clock or is "not
