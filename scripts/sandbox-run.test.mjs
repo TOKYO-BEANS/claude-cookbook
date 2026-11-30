@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { gitleaksForTests } from "./gitleaks-for-tests.mjs";
 import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, client, commandArgs, dataFiles, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, repoKey, scan, spentIn, stage, takeSlot, unnamed, valueHash } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 
 const args = (...a) => parseArgs(a);
@@ -353,9 +354,13 @@ test("a tracked symbolic link stops the upload: it could lead outside the copy",
   }
 });
 
-const hasGitleaks = spawnSync("gitleaks", ["version"], { encoding: "utf8" }).status === 0;
+// The real Gitleaks: the one on PATH, or the pinned release fetched for this run where there
+// is none (a Depot sandbox). A fetch that fails makes the two tests fail, never skip.
+const gitleaks = await gitleaksForTests().catch((error) => ({ run: true, error }));
+const noGitleaks = gitleaks.run ? false : gitleaks.reason;
 
-test("the scan passes a plain copy and stops on a key, naming the rule and file and never the key", { skip: !hasGitleaks }, async () => {
+test("the scan passes a plain copy and stops on a key, naming the rule and file and never the key", { skip: noGitleaks }, async () => {
+  assert.ifError(gitleaks.error);
   const tmp = mkdtempSync(join(tmpdir(), "sandbox-run-scan-"));
   try {
     const dir = join(tmp, "shop");
@@ -391,7 +396,8 @@ test("the scan passes a plain copy and stops on a key, naming the rule and file 
   }
 });
 
-test("an allowed value passes only for its rule and the hash of its exact text, never a near one, and other findings still stop", { skip: !hasGitleaks }, async () => {
+test("an allowed value passes only for its rule and the hash of its exact text, never a near one, and other findings still stop", { skip: noGitleaks }, async () => {
+  assert.ifError(gitleaks.error);
   const tmp = mkdtempSync(join(tmpdir(), "sandbox-run-scan-"));
   try {
     const dir = join(tmp, "shop");
