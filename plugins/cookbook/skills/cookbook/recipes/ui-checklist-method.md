@@ -49,21 +49,22 @@ steps). A run that still cannot be measured is "not measured", never a pass.
 **Prove the clock on each page.** In headless Chromium (seen with Playwright 1.64), Event
 Timing can stop delivering entries about 8 s after a page loads: an entry then comes only
 with the next input, its duration the gap to it, or not at all, while frames keep running.
-So "no entry" never means fast until a test press that takes a known 60 ms reads from 60 ms
-to 60 ms plus one frame plus the margin above (the larger of 16 ms and 15%): a clock read at
-the next paint adds up to one frame, so a tighter top fails a working clock. The frame is
-the page's own: the longest `requestAnimationFrame` interval measured during that press
-(16.7 ms at 60 Hz on a light page; longer on a full page with the CPU slowed, where presses
-read up to 106 ms), and at most four 60 Hz frames (66.7 ms), so the top never passes about
-143 ms and a stalled clock, which reads the gap to the next input, still fails. A page whose
-frames run longer than that is "not measured". A reading outside the range proves nothing. Press it just before and just after each set of timed runs on the page: a
-set without a passing press on both sides is timed by the in-page clock or is "not
-measured". Where the press fails, time input to next paint in the page: capture-phase
+So "no entry" never means fast until the clock is proved on that page by difference: a pair
+of test presses, one doing 60 ms of work and one 120 ms, about 1 s apart, the page idle
+before each (`requestIdleCallback`, at most 1 s). The clock is proved when each press reads
+at least its own work and the second reads 60 ms more than the first, within 33 ms either
+way (the larger of 16 ms and 15%, plus one 60 Hz frame). The page's own cost (input delay,
+the frame after the work) is in both readings and cancels, on any device and under any load;
+a stalled clock, whose reading is the gap to the next input, does not. A window on a single
+press failed twice on a full page with the CPU slowed 4x: the frame after a long task is the
+slow one, and no frame sampled around the press sees it. Press the pair just before and just after each set of timed runs on the
+page: a set without a passing pair on both sides is timed by the in-page clock or is "not
+measured". Where the pair fails, time input to next paint in the page: capture-phase
 listeners on the window record each trusted input's timestamp, a task queued during the
 dispatch marks the end of processing, and `requestAnimationFrame` plus a task marks the
-paint; the same 60 ms press, with the same range and placing, proves that clock. Both sides
+paint; the same pair, with the same rule and placing, proves that clock. Both sides
 of a comparison are timed by the same clock: where either side needs the in-page clock, both
-sides are timed by it, each set proved by the press, or the comparison is "not measured".
+sides are timed by it, each set proved by the pair, or the comparison is "not measured".
 
 ## Capture: both sides settled alike
 
