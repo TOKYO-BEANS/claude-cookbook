@@ -31,12 +31,14 @@ Measured on 17 November 2026: one committer, seven private repositories and one 
   owner, 20 November 2026: no API usage, only the subscription). The API credit it used before
   ran out on 16 November (a floor of USD 17 to 27 for that day's 40 reviews); the API keys are
   retired. The plan's limit is the cap ([ai-review](ai-review.md)).
-- **The purchase when the trial ends, about 28 November 2026.** Secret Protection is USD 19
-  and Code Security USD 30 for each active committer a month (one, 17 November). Semgrep's
-  free code rules found none of CodeQL's 78 alerts (5 not fully analysed), and it has no
-  free Secrets ([measured](../options/semgrep-code-vs-codeql.md)). The owner's call: "not now" on
-  18 November. Without Code Security the ruleset's CodeQL rule blocks every pull request in
-  the private repositories. Weighed: [security-platforms](../options/security-platforms.md).
+- **Code Security and Secret Protection are bought** (owner, 30 November 2026), billed by use:
+  USD 30 and USD 19 for each active committer a month (one). The trial ended on 29 November;
+  from then GitHub refused the `codeql` upload in the private repositories, so the required
+  check failed and nothing merged, and secret scanning stopped. Semgrep's code rules found
+  none of CodeQL's 78 alerts on 17 November ([measured](../options/semgrep-code-vs-codeql.md))
+  and 5 of its 56 fixed ones on 26 November; nothing else blocks a key at push. Buying alone left the security configuration detached:
+  Stack Atlas `node standard/cli.mjs org --apply`, then `org --check` reads `in-place`, then one
+  `codeql` job that uploads proves it. Weighed: [security-platforms](../options/security-platforms.md).
 - A number of pull requests is the multiplier: every push runs the tests, CodeQL and Semgrep,
   and every pull request is reviewed. Fewer, larger pull requests cost less.
 - A budget change, a purchase and a plan change are the owner's, each time.
