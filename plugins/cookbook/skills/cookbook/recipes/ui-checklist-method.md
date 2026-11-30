@@ -49,19 +49,21 @@ steps). A run that still cannot be measured is "not measured", never a pass.
 **Prove the clock on each page.** In headless Chromium (seen with Playwright 1.64), Event
 Timing can stop delivering entries about 8 s after a page loads: an entry then comes only
 with the next input, its duration the gap to it, or not at all, while frames keep running.
-So "no entry" never means fast until a test press that takes a known 60 ms reads from 60 ms
-to 60 ms plus one frame plus the margin above (the larger of 16 ms and 15%): a clock read at
-the next paint adds up to one frame, so a tighter top fails a working clock. The frame is
-the page's own: the longest `requestAnimationFrame` interval measured during that press
-(16.7 ms at 60 Hz on a light page; longer on a full page with the CPU slowed, where presses
-read up to 106 ms), and at most four 60 Hz frames (66.7 ms), so the top never passes about
-143 ms and a stalled clock, which reads the gap to the next input, still fails. A page whose
-frames run longer than that is "not measured". A reading outside the range proves nothing. Press it just before and just after each set of timed runs on the page: a
+So "no entry" never means fast until the clock is proved on that page by the stall's own
+sign: a test press whose `click` handler, the press's last event, does 60 ms of work, the
+page idle before it (`requestIdleCallback`, at most 1 s) and no other input for 1 s after
+the click. The clock is proved when the click's entry arrives within that second and reads
+at least 60 ms; the press's earlier events (pointerdown, pointerup) are not the next input. A stalled clock delivers an entry only
+with the next input, so with none for that second it fails; a working clock delivers at the
+next paint. The reading's size above 60 ms is not judged: on a full page with the CPU slowed
+it holds the page's own input delay and slow frame, which is real cost, and windows and
+tolerances on the size failed four times on such a page (29 and 30 November 2026). Press it just before and just after each set of timed runs on the page: a
 set without a passing press on both sides is timed by the in-page clock or is "not
 measured". Where the press fails, time input to next paint in the page: capture-phase
 listeners on the window record each trusted input's timestamp, a task queued during the
 dispatch marks the end of processing, and `requestAnimationFrame` plus a task marks the
-paint; the same 60 ms press, with the same range and placing, proves that clock. Both sides
+paint; the same press, with the same rule and placing, proves that clock (its mark arrives
+within the second and reads at least 60 ms). Both sides
 of a comparison are timed by the same clock: where either side needs the in-page clock, both
 sides are timed by it, each set proved by the press, or the comparison is "not measured".
 
