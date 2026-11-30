@@ -33,6 +33,8 @@ Asked on 21 November 2026, the owner leaned to the full loop; no model of our ow
   asked first. A Bash mistake that a command's text shows goes into the shell guard
   (`hooks/shell-guard-lib.mjs`, run by the Bash hook): it denies with the exact next step.
   Since 23 November 2026 it stops `pkill -f` patterns that match their own shell and `rm -rf`.
+  A denial's next step also goes in `additionalContext`: when two hooks deny one call, Claude
+  Code shows one reason only, but passes every hook's added context on (30 November 2026).
 - **The laws ledger** is `~/.local/share/agent-log/laws.md`: per law its date, the rule, where
   it lives and is enforced, and the sessions behind it (ids, no text). The review reads it
   first and counts a lesson already there as "law not working" instead of a new law.

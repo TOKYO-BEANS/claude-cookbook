@@ -56,7 +56,12 @@ export function fullPattern(words) {
 // `kill $(pgrep …)` or `for p in $(pgrep …); do kill …`. A pgrep that only lists runs.
 const FEEDS_KILL = /\bpgrep\b[^;&|\n]*\|\s*xargs\b[^;&|\n]*\bkill\b|\bkill\b[^;&|\n]*\$\(\s*pgrep\b|\bin\s+\$\(\s*pgrep\b[^)]*\)\s*;\s*do\b[^\n]*?\bkill\b/;
 
-const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
+// The next step rides in additionalContext too. When two hooks deny one call, Claude Code shows
+// one reason only (in two probes on 2.1.332, the hook that finished last). Context-mode's hook
+// also denies `rm -rf`, from the settings rule `Bash(rm -rf*)`, and its line was the only one
+// shown in 46 of 46 such denials in the week to 30 November 2026. Every hook's
+// additionalContext still reaches the model, whichever reason is shown.
+const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason, additionalContext: reason } });
 
 // The hook's answer: a denial naming the next step, or null to let the call run.
 export function guard(input) {

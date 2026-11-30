@@ -22,6 +22,10 @@ the waits; none changes [the merge condition](ci-releases.md).
   finding counts against the budget of three. Not for a security finding of any severity
   (fixed, [ci-releases](ci-releases.md)) or a finding in a review thread
   ([review-threads](review-threads.md)).
+- **Fix a finding with its whole kind.** Before the push, look for the same mistake in the
+  rest of the file and of the change, and fix every one in the same commit. A next round that
+  finds a sibling of the last one is the same failure twice: rethink the change, do not patch
+  the next line. One pull request in the week to 30 November 2026 took 17 reviews this way.
 - **Merge `main` in only for a real conflict.** The rulesets do not ask for a branch that is up
   to date, so a merge of `main` is a new head, new CI and a new review for nothing. In this
   repository, merge it when `main` changed `SKILL.md` or a page this pull request changes:
