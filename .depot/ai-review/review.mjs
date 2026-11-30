@@ -564,22 +564,25 @@ export function cap(text, max) {
 
 const URL_LIKE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>`]*/gi;
 
-// Inert code text for a URL: no scheme separator, so nothing autolinks.
+// Inert code text for a URL: no scheme separator anywhere in it and no
+// backtick, so nothing autolinks and the code span cannot close early.
 function inertUrl(url) {
-  return `\`${url.replace("://", "[:]//").replace(/^www\./i, "www[.]")}\``;
+  return `\`${url.replaceAll("`", "'").replaceAll("://", "[:]//").replace(/^www\./i, "www[.]")}\``;
 }
 
 // Model text is untrusted: no mentions, no HTML, no links or images, one line
 // per field. URLs become inert code text; brackets are escaped so no markdown
-// link, image or reference can form. Each character is escaped once, in one
-// pass (a zero-width space after "@" stops a mention).
-const PROSE_ESCAPES = { "\\": "\\\\", "<": "&lt;", "[": "\\[", "]": "\\]", "@": "@​" };
+// link, image or reference can form. Backticks are escaped too, so no model
+// backtick can pair with an inert URL's and leave the URL's text outside its
+// code span (machine-setup #68's medium finding, standard v41). Each character
+// is escaped once, in one pass (a zero-width space after "@" stops a mention).
+const PROSE_ESCAPES = { "\\": "\\\\", "<": "&lt;", "[": "\\[", "]": "\\]", "`": "\\`", "@": "@​" };
 export function clean(text) {
   // Every line break the merge gate would read as one (LF, CR, U+2028, U+2029).
   const flat = String(text ?? "").replace(/\r\n|[\n\r\u2028\u2029]/g, " ");
   let out = "";
   let last = 0;
-  const prose = (s) => s.replace(/[\\<[\]@]/g, (c) => PROSE_ESCAPES[c]);
+  const prose = (s) => s.replace(/[\\<[\]`@]/g, (c) => PROSE_ESCAPES[c]);
   for (const m of flat.matchAll(URL_LIKE)) {
     out += prose(flat.slice(last, m.index)) + inertUrl(m[0].replaceAll("@", "@​"));
     last = m.index + m[0].length;
