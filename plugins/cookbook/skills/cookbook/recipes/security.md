@@ -19,7 +19,7 @@ the end state.
 
 - Default setup, where it still runs, uses Depot runners in a private repository and GitHub's in
   a public one; never turn it on again for a moved repository. Runners, AI Scan, costs and the
-  purchase when the trial ends (about 28 November 2026): [security-costs.md](security-costs.md).
+  Advanced Security purchase (30 November 2026): [security-costs.md](security-costs.md).
 - Renaming or retiring a required check means updating the `Stack Atlas checks` ruleset in the same
   change, or every pull request waits for a check that never reports. The standard writes the
   ruleset once the repository's CI has run on its default branch, with the CodeQL rule in place
