@@ -55,6 +55,14 @@ test("rm -rf is stopped with the next step; other removals run", () => {
   ]) assert.ok(!denied(c), c);
 });
 
+test("the next step also rides in additionalContext, which reaches the model when another hook's denial wins", () => {
+  for (const c of ["rm -rf $D", "pkill -f 'a b'; echo"]) {
+    const out = guard(bash(c)).hookSpecificOutput;
+    assert.equal(out.additionalContext, out.permissionDecisionReason, c);
+  }
+  assert.match(guard(bash("rm -rf $D")).hookSpecificOutput.additionalContext, /mktemp -d -p "\$S"/);
+});
+
 test("only Bash is guarded, and nothing else is touched", () => {
   assert.equal(guard({ tool_name: "PowerShell", tool_input: { command: "pkill -f x; echo" } }), null);
   assert.equal(guard({ tool_name: "Bash", tool_input: {} }), null);
