@@ -50,9 +50,10 @@ steps). A run that still cannot be measured is "not measured", never a pass.
 Timing can stop delivering entries about 8 s after a page loads: an entry then comes only
 with the next input, its duration the gap to it, or not at all, while frames keep running.
 So "no entry" never means fast until the clock is proved on that page by the stall's own
-sign: a test press doing 60 ms of work, the page idle before it (`requestIdleCallback`, at
-most 1 s) and no other input for 1 s after it. The clock is proved when the press's entry
-arrives within that second and reads at least 60 ms. A stalled clock delivers an entry only
+sign: a test press whose `click` handler, the press's last event, does 60 ms of work, the
+page idle before it (`requestIdleCallback`, at most 1 s) and no other input for 1 s after
+the click. The clock is proved when the click's entry arrives within that second and reads
+at least 60 ms; the press's earlier events (pointerdown, pointerup) are not the next input. A stalled clock delivers an entry only
 with the next input, so with none for that second it fails; a working clock delivers at the
 next paint. The reading's size above 60 ms is not judged: on a full page with the CPU slowed
 it holds the page's own input delay and slow frame, which is real cost, and windows and
