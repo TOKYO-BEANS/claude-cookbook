@@ -32,7 +32,8 @@ day, not assumed.
   model per task, but results land in an app the owner no longer works in; the three that
   ran there on Windows are T3 tasks or dropped since 19 November 2026); Claude Code cloud routines (no access to this PC's keys and CLIs);
   a timer that starts `claude -p` (right for one bounded read inside a script, not for
-  a run that opens pull requests).
+  a run that opens pull requests); T3 Code's Beta "Workflows" (a week on the AgentShield scan,
+  24 November to 1 December 2026: dropped, see [scheduled-runs](../recipes/scheduled-runs.md)).
 - **Updates: the `stack-updates` skill.** A script decides what is routine; a model only
   reads release notes, with no tools. Weighed: Dependabot and Renovate (repositories only,
   not the tools on this PC); each tool's self-update (unvetted, and it replaces a pinned copy).
