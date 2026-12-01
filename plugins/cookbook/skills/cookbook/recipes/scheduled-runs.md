@@ -36,6 +36,11 @@ the timer and the tasks on the Ubuntu laptop on 19 November.
   - A run that starts as the laptop wakes has no network for 5 seconds: a first run's fetch
     failed, the task showed `failed`, the thread ran 6 minutes later. Read the thread.
   - A run loads everything a session loads. Keep the prompt to one job and name its stops.
+  - T3 Code's Beta "Workflows" (files in `~/.t3/workflows`) ran the AgentShield scan beside
+    its task for a week (24 November to 1 December 2026) and were dropped, the setting off: a
+    `daily` trigger drops a run late by ten minutes by the same rule, leaving no trace; an
+    hourly make-up worked but took 100 lines of code and 127 empty runs a week; the triage
+    cost more tokens (807,145 input against 640,915 on 30 November) and missed a new server.
 - **No task runs in Claude Desktop any more** (owner, 19 November 2026). Of the three that
   ran there on the Windows PC, the standard's daily run and the AgentShield scan are T3
   tasks, and the clean-up of the desktop app's own sidebar is dropped.
