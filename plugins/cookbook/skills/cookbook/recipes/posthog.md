@@ -85,6 +85,6 @@ card), so a second product needs a second organisation or a card: the card is th
   visual check or the owner's yes, as any live change ([visual-check](visual-check.md)).
 - A real email from a workflow (a message to other people), and the verified sending
   domain it needs.
-- Deleting recordings, persons or events, except a capture that leaked: delete that at
-  once and say so.
+- Deleting recordings, persons or events, a capture that leaked included: stop sending at
+  once (turn capture or replay off in the project) and ask the owner straight away.
 - Installing PostHog's GitHub app or the self-driving agents.

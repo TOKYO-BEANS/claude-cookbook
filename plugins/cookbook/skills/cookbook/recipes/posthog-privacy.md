@@ -35,7 +35,8 @@ test can read what is sent.
 
 - Capture every request the page sends (the harness's network log or a local proxy),
   decompress each body and search it for addresses, titles, names, emails and form input.
-  A finding is a leak: delete the data in PostHog at once, fix, capture again.
+  A finding is a leak: stop sending at once (turn capture or replay off in the project),
+  ask the owner straight away before deleting anything, fix, capture again.
 - Playwright's request blocking does not catch `navigator.sendBeacon`: a harness meant to
   send nothing still sends on unload. Block at the network (a proxy or a CSP), not only in
   the browser driver.
