@@ -17,7 +17,7 @@ import { isMain, readKey as readStored, reason } from "./with-key.mjs";
 // The keys this helper may print: the ones an MCP client sends as a header, and no other
 // key in the store. The list is here, in the source, so that neither an argument nor the
 // environment can widen it: a new name is a reviewed change to this file.
-export const HEADER_KEYS = new Set(["firecrawl"]);
+export const HEADER_KEYS = new Set(["firecrawl", "posthog-personal"]);
 
 const USAGE = "usage: node key-header.mjs <key-name>\n";
 
