@@ -52,19 +52,17 @@ test("a key that cannot be read prints nothing, says why on stderr and ends with
 });
 
 test("only a key the source lists for a header is printed: any other name is refused and not read", async () => {
-  assert.deepEqual([...HEADER_KEYS], ["firecrawl", "posthog-personal"], "a new name here is a decision: the helper can print that key");
+  assert.deepEqual([...HEADER_KEYS], ["firecrawl"], "a new name here is a decision: the helper can print that key");
   const read = [];
   const readKey = async (name) => { read.push(name); return { key: "synthetic-key" }; };
-  for (const name of ["parallel-api", "k", "FIRECRAWL", "firecrawl ", "posthog", "posthog-personal "]) {
+  for (const name of ["parallel-api", "k", "FIRECRAWL", "firecrawl "]) {
     const got = await run([name], { allowed: undefined, readKey });
     assert.equal(got.code, 2, name);
     assert.equal(got.out, "");
-    assert.match(got.err, /key-header: ".*" is not a key this helper prints \(it prints: firecrawl, posthog-personal\)\n$/);
+    assert.match(got.err, /key-header: ".*" is not a key this helper prints \(it prints: firecrawl\)\n$/);
   }
   assert.deepEqual(read, []);
   assert.deepEqual(await run(["firecrawl"], { allowed: undefined, readKey }), { code: 0, out: "{\"Authorization\":\"Bearer synthetic-key\"}\n", err: "" });
-  assert.deepEqual(await run(["posthog-personal"], { allowed: undefined, readKey }), { code: 0, out: "{\"Authorization\":\"Bearer synthetic-key\"}\n", err: "" });
-  assert.deepEqual(read, ["firecrawl", "posthog-personal"]);
 });
 
 test("the helper refuses to print to a terminal, and reads no key for it", async () => {

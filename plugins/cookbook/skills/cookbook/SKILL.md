@@ -63,7 +63,7 @@ fallback and say that you did.
 | Hosting, edge, storage, access control | **Cloudflare** with Wrangler or `cf`; **Vercel** for Next.js | — | [cloudflare](recipes/cloudflare.md), [vercel](recipes/vercel.md) |
 | A site that lives on Wix | the **Wix** MCP | the built-in browser on the Wix dashboard | [wix](recipes/wix.md) |
 | A Shopify store or theme | the **Shopify CLI** and the **Shopify theme skills** | the built-in browser on the Shopify admin | — |
-| A product's analytics, replays, flags, surveys, errors | **PostHog**, its MCP server | — | [posthog](recipes/posthog.md) |
+| A product's analytics, replays, flags, surveys, errors | **PostHog**, `posthog-exec.mjs` | — | [posthog](recipes/posthog.md) |
 | Bring a repository onto the standard | **sa-onboard** | — | [workflows](recipes/workflows.md) |
 | **Reach outside** | | | |
 | A current fact, docs lookup, comparison | **Parallel** Search | native web search, said aloud | [research](recipes/research.md) |

@@ -25,35 +25,32 @@ that tried every product on the free plan (owner: "utilise all PostHog's abiliti
   days, expires 1 March 2027). A product's project token is public by design (it ships in
   the page); its project id goes in that product's own repository, never here.
 
-## How Claude reaches it: the MCP server
+## How Claude reaches it: `posthog-exec.mjs`
 
-PostHog's own MCP server, `https://mcp.posthog.com/mcp`, with the personal key as a Bearer
-header from `key-header.mjs posthog-personal` ([keys](keys.md)); no OAuth. It has one tool,
-`exec`, over a catalog of about 880 commands (`help`, `search <words>`, `info <tool>`,
-`call <tool> <json>`, `learn <topic>`), and 305 skill and doc resources. Its instructions
-are 1,807 characters; the tool's definition waits behind tool search.
+`node ~/.local/bin/posthog-exec.mjs '<command>'` sends one command to PostHog's own MCP
+server (`https://mcp.posthog.com/mcp`, fixed in the script) as its one tool, `exec`, and
+prints the answer; exit 1 on an error. The personal key is read from the key store in that
+process ([keys](keys.md)) and never printed. The catalog has about 880 commands: start with
+`help`, `search <words>`, `info <tool>`, then `call <tool> <json>`; `learn <topic>` loads
+PostHog's own skills. Example: `posthog-exec.mjs 'call execute-sql {"query":"select
+count() from events"}'`. Proved 1 December 2026 against the pilot project: a HogQL count,
+a catalog search, and exit 1 on an unknown tool.
 
-Proved 1 December 2026: `initialize`, `tools/list`, `resources/list` and `call execute-sql`
-(an event count of the pilot project) answered through the helper.
-
-- **Which case applied** ([connecting](connecting.md)): the maker's official connector. The
-  maker's CLI (`@posthog/cli` 0.20.2) gives the same catalog as shell commands, but is not
-  installed: OSV-Scanner found advisories in 20 of the 446 crates of its `cli/Cargo.lock`
-  (`rustls`, `quinn-proto`, `zip` among them; a scan of the npm wrapper parses none of
-  them), and it sends a usage event (command name, project id) to PostHog's own project on
-  every run, with no opt-out in 0.20.2. Weigh it again when a release scans clean.
-- **Only in product repositories** (project scope, [connecting-load](connecting-load.md)):
-  a tracked `.mcp.json` with
-
-  ```json
-  {"mcpServers": {"posthog": {"type": "http", "url": "https://mcp.posthog.com/mcp",
-    "headersHelper": "/usr/bin/node /home/<user>/.local/bin/key-header.mjs posthog-personal"}}}
-  ```
-
-  and `"enabledMcpjsonServers": ["posthog"]` in the tracked `.claude/settings.json`, so a T3
-  worktree has both. The update check gets the same pair in `~/.local/share/stack-updates`.
-- With several projects in the org, name the project first (`switch-project`); the server
-  asks when it is unclear.
+- **Which case applied** ([connecting](connecting.md)): the API, from a small script, over
+  the maker's own server.
+  - The maker's CLI (`@posthog/cli` 0.20.2), the same catalog as shell commands, is not
+    installed: OSV-Scanner found advisories in 20 of the 446 crates of its
+    `cli/Cargo.lock` (`rustls`, `quinn-proto`, `zip` among them; a scan of the npm wrapper
+    parses none of them), and it sends a usage event (command name, project id) to
+    PostHog's own project on every run, with no opt-out. Weigh it again when a release
+    scans clean.
+  - The server as an MCP entry: user scope adds its 1,807 characters of instructions to
+    every session, products only or not. Project scope fails twice: a tracked
+    `.claude/settings.json` cannot approve a `.mcp.json` server, and Claude Code (also
+    `claude -p`) runs a project server's `headersHelper` only in a folder with persisted
+    trust, which a T3 worktree never has (1 December 2026).
+- With several projects in the org, name the project first (`call switch-project`); the
+  server asks when it is unclear.
 
 ## What it holds (free plan, per month)
 
