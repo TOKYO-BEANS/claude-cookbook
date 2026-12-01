@@ -18,8 +18,8 @@ One store, and helpers that read it. Linux since 19 November 2026.
   prints `{"Authorization":"Bearer ..."}`. It is the one helper that prints a key: a client
   reads the helper's stdout. Never run it in a shell whose output is shown: it refuses a
   console window, but cannot tell an agent's shell from a client. It prints only the keys
-  its source lists (now `firecrawl` and `posthog-personal`); a new name is a pull request.
-  A script that needs a key in its own process imports `readKey` from `with-key.mjs`.
+  its source lists (now `firecrawl`); a new name is a pull request. A script that needs a
+  key in its own process imports `readKey` from `with-key.mjs`.
 - **How it reads:** on Linux `secret-tool lookup` (package `libsecret-tools`), ended after
   15 seconds (a locked keyring waits on a prompt); with no D-Bus address
   via `/run/user/<uid>/bus`. Linux only: on another platform no key is read (the
@@ -39,9 +39,10 @@ One store, and helpers that read it. Linux since 19 November 2026.
   (GHSA-mrhx-c7xc-m3w5). Scrape, map, search and crawl answered with it; a scrape with a
   schema is not proven. Drop it once the CLI resolves to a fixed version.
 - **Where the helpers live.** This skill's `scripts/`: `with-key.mjs`, `key-header.mjs`,
-  and the launchers `firecrawl-secure.mjs` and `parallel-secure.mjs`.
-  Tests: `scripts/with-key.test.mjs`, `scripts/key-header.test.mjs`. Callers use the copies
-  in `~/.local/bin`, which stay put when the plugin updates; the other three `.mjs` files
-  import `with-key.mjs` from their own folder. After a change: merge it, copy all four,
+  the launchers `firecrawl-secure.mjs` and `parallel-secure.mjs`, and `posthog-exec.mjs`.
+  Tests: `scripts/with-key.test.mjs`, `scripts/key-header.test.mjs`,
+  `scripts/posthog-exec.test.mjs`. Callers use the copies in `~/.local/bin`, which stay put
+  when the plugin updates; the other four `.mjs` files import `with-key.mjs` from their own
+  folder. After a change: merge it, copy all five,
   then prove it with a real call through a copy: a program that needs the key answers,
   and stderr has no `with-key:` line.
