@@ -52,7 +52,7 @@ fallback and say that you did.
 | Dependency updates | Dependabot version updates | — | [security](recipes/security.md) |
 | Open CodeQL alerts and Semgrep findings | **sa-triage** | — | [workflows](recipes/workflows.md) |
 | Vet outside code before an install | the vetting scripts: **Gitleaks**, **OSV-Scanner**, **Trivy**, then a **Depot** sandbox run | none: "no result" stops the install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
-| Visual check of a live site before a customer-visible change | the site's own check script, in its repository: capture, pixels, layout rules, a judge on another model | none: no check recorded and approved for the site, or no pass, means ask the owner | [visual-check](recipes/visual-check.md) |
+| Visual check of a live site before a customer-visible change | the site's own check script, in its repository | none: no check recorded and approved for the site, or no pass, means ask the owner | [visual-check](recipes/visual-check.md) |
 | Agent configuration: permissions, hooks, MCP servers | **AgentShield** on a sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
 | Health of the Claude setup and its instruction files | **doctor-plus** | Claude Code's own `/doctor` | [add-ons](recipes/add-ons.md) |
 | **Ship** | | | |
@@ -63,6 +63,7 @@ fallback and say that you did.
 | Hosting, edge, storage, access control | **Cloudflare** with Wrangler or `cf`; **Vercel** for Next.js | — | [cloudflare](recipes/cloudflare.md), [vercel](recipes/vercel.md) |
 | A site that lives on Wix | the **Wix** MCP | the built-in browser on the Wix dashboard | [wix](recipes/wix.md) |
 | A Shopify store or theme | the **Shopify CLI** and the **Shopify theme skills** | the built-in browser on the Shopify admin | — |
+| A product's analytics, replays, flags, surveys, errors | **PostHog**, its MCP server | — | [posthog](recipes/posthog.md) |
 | Bring a repository onto the standard | **sa-onboard** | — | [workflows](recipes/workflows.md) |
 | **Reach outside** | | | |
 | A current fact, docs lookup, comparison | **Parallel** Search | native web search, said aloud | [research](recipes/research.md) |
@@ -71,7 +72,7 @@ fallback and say that you did.
 | A solved technical problem; code in public repositories | **Firecrawl** developer search | `gh search` | [research](recipes/research.md) |
 | Papers and studies | **Firecrawl** research index | Parallel Search | [research](recipes/research.md) |
 | Typed records: companies, people, jobs, filings, places | **Firecrawl** Alexandria | Parallel FindAll | [firecrawl](recipes/firecrawl.md) |
-| One question across 10 to 50 pages | the web batch script (**Parallel**, **Firecrawl**, **TypeSafe / Jev**) | Parallel Search excerpts | [web-batch](recipes/web-batch.md) |
+| One question across 10 to 50 pages | the web batch script | Parallel Search excerpts | [web-batch](recipes/web-batch.md) |
 | A cited answer that needs several sources | **sa-research** | Parallel `web_research` | [workflows](recipes/workflows.md) |
 | Several steps on a public page: click, fill, screenshot | **Stagehand**, in a child session | the `browse` CLI, a command per step | [stagehand](recipes/stagehand.md) |
 | A public page from a script, or one step | **Browserbase**, the `browse` CLI | Firecrawl, when reading is enough | [cloud-browser](recipes/cloud-browser.md) |
@@ -80,7 +81,7 @@ fallback and say that you did.
 | Keys and tokens | the OS key store, read by `with-key.mjs` and `key-header.mjs` | — | [keys](recipes/keys.md) |
 | The owner's Proton mail | **Proton Mail Bridge** | the web app | [proton-mail](recipes/proton-mail.md) |
 | Google Drive, Sheets, Docs, Calendar, Search Console, Analytics | the **Google Workspace CLI**, through `google` | OpenSEO, for Search Console on a connected project | [google](recipes/google.md) |
-| Run code away from this laptop: tests before a push, a long or parallel job | **Depot** sandboxes (`sandbox-run.mjs`) | Depot CI, for a repository's own checks | [sandboxes](recipes/sandboxes.md) |
+| Run code away from this laptop: tests before a push, a long or parallel job | **Depot** sandboxes | Depot CI, for a repository's own checks | [sandboxes](recipes/sandboxes.md) |
 | SEO research for a website | **OpenSEO** | Firecrawl scrape, for one page | [seo](recipes/seo.md) |
 | Connect a new app or service | the **Cookbook** first, then the lightest route | — | [connecting](recipes/connecting.md) |
 | Office files; editing PDFs | the bundled `docx`, `pdf`, `pptx` and `xlsx` skills | — | — |

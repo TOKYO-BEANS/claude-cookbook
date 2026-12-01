@@ -18,8 +18,8 @@ One store, and helpers that read it. Linux since 19 November 2026.
   prints `{"Authorization":"Bearer ..."}`. It is the one helper that prints a key: a client
   reads the helper's stdout. Never run it in a shell whose output is shown: it refuses a
   console window, but cannot tell an agent's shell from a client. It prints only the keys
-  its source lists (now `firecrawl`); a new name is a pull request. A script that needs a
-  key in its own process imports `readKey` from `with-key.mjs`.
+  its source lists (now `firecrawl` and `posthog-personal`); a new name is a pull request.
+  A script that needs a key in its own process imports `readKey` from `with-key.mjs`.
 - **How it reads:** on Linux `secret-tool lookup` (package `libsecret-tools`), ended after
   15 seconds (a locked keyring waits on a prompt); with no D-Bus address
   via `/run/user/<uid>/bus`. Linux only: on another platform no key is read (the
