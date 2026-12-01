@@ -130,6 +130,7 @@
     { "name": "key-header.mjs", "reason": "prints one stored key as a header for an MCP client's headers helper, a copy of the cookbook skill's scripts/key-header.mjs" },
     { "name": "firecrawl-secure.mjs", "reason": "the program behind the firecrawl launcher, a copy of the cookbook skill's scripts/firecrawl-secure.mjs" },
     { "name": "parallel-secure.mjs", "reason": "the program behind the parallel-cli launcher, a copy of the cookbook skill's scripts/parallel-secure.mjs" },
+    { "name": "posthog-exec.mjs", "reason": "sends one command to PostHog's MCP server's exec tool with the stored key, a copy of the cookbook skill's scripts/posthog-exec.mjs" },
     { "name": "claude-pool.mjs", "reason": "launcher for Claude Code through CLIProxyAPI (the T3 instance \"Claude (pool)\" runs it), a copy of the cookbook skill's scripts/claude-pool.mjs" },
     { "name": "codex-pool.mjs", "reason": "launcher for Codex through CLIProxyAPI (the T3 instance \"Codex (pool)\" runs it), a copy of the cookbook skill's scripts/codex-pool.mjs" },
     { "name": "proton-mail.py", "reason": "the mail command of the Proton Mail Bridge tool, a copy of the cookbook skill's scripts/proton-mail.py" },

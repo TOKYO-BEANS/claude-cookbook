@@ -20,8 +20,10 @@ answered, a catalog search answered, an unknown tool ended with exit 1. Release 
 `sa-release` run of this pull request.
 
 **Outstanding.**
-- After the merge: copy `posthog-exec.mjs` and `key-header.mjs` to `~/.local/bin` and run
-  one command through the copy (Claude, this job).
+- Done after the merge (e68cb0d): both copied to `~/.local/bin`; a HogQL count answered
+  through the copy, and `key-header.mjs` there prints `firecrawl` only. The review's one
+  low finding (the copy was missing from `catalog.json`'s `ignored`) was fixed in the next
+  pull request.
 - A `mail-code` command beside `mail-link` (from #317's entry), and the CLI when a release
   scans clean, stay open.
 
