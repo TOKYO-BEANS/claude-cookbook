@@ -289,7 +289,9 @@ function holdsObject(top, sha) {
 // under a folder with a settings folder's name. `found` holds the paths under `top`;
 // `outside` is true when one is reached through a link that leads out of the checkout or
 // into its `.git`. A link to a folder inside the checkout is not entered: that folder is
-// walked under its own path. The checkout's own `.git` is not entered.
+// walked under its own path. The checkout's own `.git` and top-level `.claude/worktrees`
+// (separate Claude Code worktree checkouts, never loaded by Codex or Antigravity from the
+// root checkout; a linked worktree checked directly has its own `top`) are not entered.
 function onDisk(top, inTime) {
   const found = [];
   let outside = false;
@@ -305,6 +307,7 @@ function onDisk(top, inTime) {
       if (rel === "" && entry.name === ".git") continue;
       const path = rel === null ? null : rel === "" ? entry.name : `${rel}/${entry.name}`;
       const name = entry.name.toLowerCase();
+      if (rel !== null && rel.toLowerCase() === ".claude" && name === "worktrees" && entry.isDirectory()) continue;
       const inSettings = settings || SETTINGS_FOLDERS.has(name);
       if (INSTRUCTION_FILES.has(name) || (inSettings && !entry.isDirectory())) {
         if (path === null) outside = true;

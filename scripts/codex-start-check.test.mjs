@@ -859,3 +859,32 @@ test("the hook's entry denies when its own code cannot be loaded", (t) => {
   assert.equal(r.status, 0);
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
+
+test("top-level .claude/worktrees is skipped on disk, but symlinks, nested folders, and direct worktree checks are still enforced", (t) => {
+  const s = scene(t);
+  // Real top-level .claude/worktrees holding older instruction/settings files does not block the root checkout.
+  put(s.checkout, ".claude/worktrees/old-branch/CLAUDE.md", "stale worktree copy\n");
+  put(s.checkout, ".claude/worktrees/old-branch/AGENTS.md", "stale agents\n");
+  put(s.checkout, ".claude/worktrees/old-branch/.gemini/settings.json", "{}\n");
+  assert.equal(check(s).start, true);
+
+  // A nested .claude/worktrees is NOT skipped.
+  const sNested = scene(t);
+  put(sNested.checkout, "sub/.claude/worktrees/x/AGENTS.md", "nested\n");
+  refused(check(sNested), "differs");
+
+  // A symlink at .claude/worktrees pointing outside is NOT skipped.
+  const sLink = scene(t);
+  const outside = tmp(t, "outside-wt-");
+  put(outside, "AGENTS.md", "outside\n");
+  link(outside, join(sLink.checkout, ".claude", "worktrees"));
+  refused(check(sLink), "differs");
+
+  // Checking a real linked worktree inside .claude/worktrees directly still validates its own instruction files.
+  const sDirect = scene(t);
+  const wt = join(sDirect.checkout, ".claude", "worktrees", "wt1");
+  git(sDirect.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+  assert.equal(check(sDirect, { checkout: wt }).start, true);
+  put(wt, "AGENTS.md", "modified in worktree\n");
+  refused(check(sDirect, { checkout: wt }), "differs");
+});
