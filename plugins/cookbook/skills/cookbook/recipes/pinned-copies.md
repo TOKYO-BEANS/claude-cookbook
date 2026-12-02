@@ -7,7 +7,8 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
 - **A first copy** (no install folder yet): write `<folder>/package.json` (`"private": true`,
   the package and its exact version under `dependencies`). Run `pinned-vet.sh <folder>
   <package> <version>` ([vetting-sandbox.md](vetting-sandbox.md)) with `npm_config_before` set
-  to 24 hours ago, or to the stricter cutoff in the owner's machine rules. Read the report. Take that
+  to 24 hours ago by default. Apply exceptions only as authorized by the owner's machine rules.
+  Read the report. Take that
   `package.json` out again, then `pinned-install.sh <folder> <version>` installs the vetted
   pair as a first install. Two packages in one folder: one vetting each, one install.
 - **The launcher** takes an old link's place by a rename (`mv -fT`), never by writing through
@@ -15,7 +16,8 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
   write it again afterwards.
 - **On this PC since 19 November 2026** (npm globals without a vetting before that):
   - Codex CLI, `@openai/codex` 0.173.0 (2 December 2026), folder `codex-cli`, command `codex`: what T3 Code
-    starts. There is no Codex desktop app on Linux.
+    starts. OSV-Scanner 2.7.1, Gitleaks 8.30.1 and Trivy 0.76.2 found nothing in the
+    2 December vetting. T3 Code started the pinned 0.173.0 app-server.
   - TypeScript server: `typescript-language-server` 6.1.0 and `typescript` 6.0.3 in the
     folder `typescript-language-server`. The server starts the `tsserver` beside it;
     `typescript` 7 ships none, so it stays on 6.x, has no feed and moves with the server.
