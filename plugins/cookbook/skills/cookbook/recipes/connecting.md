@@ -28,9 +28,15 @@
   `--exclude-newer`, Rust through `rustup`, an npm CLI as a pinned copy from a vetted
   lockfile, never `npm install -g`. The 24-hour rule picks the version, never the day: install at once
   the newest release that is over 24 hours old, by publish time, not by calendar day. An apt
-  package needs the owner's password. Standing exception (owner, 20 November 2026): Ubuntu's
-  own updates, snap apps, the apt apps from the added sources and the apps that update
-  themselves (T3 Code, Claude Code) update with no age rule; npm, uv, mise and GitHub releases take the newest one over 24 hours old.
+  package needs the owner's password. Standing exception (owner, 20 November 2026, in line with
+  the machine rules): Ubuntu's own updates, snap apps, the apt apps from the added sources and
+  the self-updating apps (T3 Code, Claude Code) update with no wait and no age rule; npm, uv,
+  mise and GitHub releases take the newest one over 24 hours old. Standing exception (owner,
+  2 December 2026): a stable release of an official coding-agent CLI (`@openai/codex`) may be
+  installed the day it is published. For Codex, only lockfile entries that resolve to the
+  official npm tarball for that stable release or one of its declared platform builds qualify.
+  Check each resolved URL as described in [pinned-copies.md](pinned-copies.md).
+  Every other dependency keeps the 24-hour rule.
 - A scan proves only what it parsed. An ad-hoc OSV-Scanner run passes `--no-ignore` and `--config` with
   a file you control (otherwise it skips git-ignored files and reads a planted `osv-scanner.toml`); 0
   packages parsed or exit code 128 ("No package sources found") is no result, not a clean one.
