@@ -28,7 +28,8 @@ fallback and say that you did.
 | A long job a program can check: run until the check passes | **Claude Code** `/goal` | a Stop hook with a script check | [goal-runs](recipes/goal-runs.md) |
 | Several agents on one job | the named **`sa-*`** workflows, within their budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
 | One bounded side piece: an edit, a cited answer, a read-only review, a step that only reads | a Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only for a piece that needs its own checkout | [dispatch](recipes/dispatch.md) |
-| A second opinion (a consult) on our own work from a model that is not Claude | **Codex**, a T3 `delegate_task` run, unattended on our own repositories after the checks, or supervised; never on text from outside | a `cookbook:review` subagent | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
+| Coding beside Claude, or when Claude's budget is spent | **Gemini** (Antigravity, Gemini 4 Neon High) in T3 Code | **Claude Code** | [gemini](recipes/gemini.md) |
+| A second opinion (consult) on our work from a non-Claude model | **Codex**, via T3 `delegate_task` on our repos after checks; never on outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
 | Where X is defined, who calls Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |
 | A literal string, comment or config value | `rg` | — | — |
 | A judgement inside product code: classify, route, rank, match, extract | **TypeSafe / Jev** | a plan-token `claude -p` with a typed answer | [judgement](recipes/judgement.md) |
@@ -38,11 +39,11 @@ fallback and say that you did.
 | Long English prose | the **stop-slop** skill | — | — |
 | How shipped software works without its source | **REA** | the `rea` command line | [rea](recipes/rea.md) |
 | Write or change a skill | **Superpowers** `writing-skills` | the bundled `skill-creator` | — |
-| The model for a session or a piece: Fable or Opus, and when a banked limit reset is used | the model budget script and hook, which set the thread's model in **T3 Code**; a dispatch profile per piece | the thread's model as it is, said aloud | [model-budget](recipes/model-budget.md) |
+| The model for a Claude session: Fable, Opus, and banked resets | model budget script and hook in **T3 Code**; dispatch profiles | current thread model, said aloud | [model-budget](recipes/model-budget.md) |
 | Several Claude or Codex subscriptions behind one local address, always on | **CLIProxyAPI** | one subscription as it is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
 | Tests, builds and container images | **Depot** CI | GitHub Actions, only as a documented exception | [ci-releases](recipes/ci-releases.md) |
-| Review of every pull request | the `ai-review` Depot job, once, when the pull request is marked ready | a **fallback review** of the head by a reviewer that did not write it, when its reviewer's API could not serve the call | [ai-review](recipes/ai-review.md) |
+| Review of every pull request | `ai-review` Depot job, once when marked ready | fallback review by another reviewer if its API fails | [ai-review](recipes/ai-review.md) |
 | Review of a commit range with no pull request | **sa-review** | a `cookbook:review` subagent | [workflows](recipes/workflows.md) |
 | A whole repository's structure: where to deepen | **architecture-review** | a `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |
 | Scan our code | the **Depot** `codeql` job | — | [codeql](recipes/codeql.md) |

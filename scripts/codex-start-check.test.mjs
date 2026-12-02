@@ -352,8 +352,8 @@ test("a link to a folder is followed when it leads out of the checkout or into i
   refused(check(s4), "differs");
 });
 
-test("a .codex or .agents folder is compared file by file: Codex finds settings, hooks and skills there", (t) => {
-  for (const rel of [".codex/config.toml", ".agents/skills/x/SKILL.md", "src/.codex/hooks.json", ".Codex/config.toml", ".agents"]) {
+test("a .codex, .agents or Antigravity settings folder or GEMINI.md is compared file by file", (t) => {
+  for (const rel of [".codex/config.toml", ".agents/skills/x/SKILL.md", "src/.codex/hooks.json", ".Codex/config.toml", ".agents", "GEMINI.md", "src/gemini.md", ".agent/rules/x.md", "_agents/hooks.json", "_agent/skills/s/SKILL.md"]) {
     const s = scene(t);
     put(s.checkout, rel, "planted\n");
     refused(check(s), "differs");
@@ -653,6 +653,9 @@ test("the hook says when the Cookbook Codex reads is not main's, and decides not
 test("anything that is not plainly Claude counts as Codex", () => {
   const targets = [
     { providerInstanceId: "codex" },
+    { providerInstanceId: "antigravity", model: "gemini-4-neon" },
+    { driverKind: "antigravity" },
+    { model: "gemini-4-neon" },
     { providerInstanceId: "codex_5edf9bf8-b8ef-4610-a0ef-1c446a994110" },
     { driverKind: "codex" },
     { providerInstanceId: "claudeAgent", driverKind: "codex" },
