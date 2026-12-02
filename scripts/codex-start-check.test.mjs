@@ -860,31 +860,61 @@ test("the hook's entry denies when its own code cannot be loaded", (t) => {
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
 
-test("top-level .claude/worktrees is skipped on disk, but symlinks, nested folders, and direct worktree checks are still enforced", (t) => {
+test("only registered linked worktrees under top-level .claude/worktrees are skipped; plain folders, forged pointers, wrong case, symlinks, nested folders, and direct worktree checks are still enforced", (t) => {
+  // 1. A real registered linked worktree under .claude/worktrees holding older instruction/settings files does not block the root checkout.
   const s = scene(t);
-  // Real top-level .claude/worktrees holding older instruction/settings files does not block the root checkout.
-  put(s.checkout, ".claude/worktrees/old-branch/CLAUDE.md", "stale worktree copy\n");
-  put(s.checkout, ".claude/worktrees/old-branch/AGENTS.md", "stale agents\n");
-  put(s.checkout, ".claude/worktrees/old-branch/.gemini/settings.json", "{}\n");
+  const wt = join(s.checkout, ".claude", "worktrees", "agent-1");
+  git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+  put(wt, "CLAUDE.md", "older worktree copy\n");
+  put(wt, "AGENTS.md", "older worktree agents\n");
+  put(wt, ".gemini/settings.json", "{}\n");
   assert.equal(check(s).start, true);
+  // Checking that linked worktree directly STILL enforces its own instruction files.
+  refused(check(s, { checkout: wt }), "differs");
 
-  // A nested .claude/worktrees is NOT skipped.
+  // Clean linked worktree checked directly passes.
+  const sCleanWt = scene(t);
+  const wtClean = join(sCleanWt.checkout, ".claude", "worktrees", "wt-clean");
+  git(sCleanWt.checkout, "worktree", "add", "-q", "--detach", wtClean, "HEAD");
+  assert.equal(check(sCleanWt, { checkout: wtClean }).start, true);
+
+  // 2. A plain untracked folder (not a registered worktree) under .claude/worktrees is refused.
+  const sPlain = scene(t);
+  put(sPlain.checkout, ".claude/worktrees/not-a-worktree/AGENTS.md", "unreviewed\n");
+  refused(check(sPlain), "differs");
+
+  // 3. A forged .git pointer file pointing to an unregistered path or outside is refused.
+  const sForged = scene(t);
+  put(sForged.checkout, ".claude/worktrees/forged/.git", `gitdir: ${join(sForged.checkout, ".git", "worktrees", "nope")}\n`);
+  put(sForged.checkout, ".claude/worktrees/forged/AGENTS.md", "forged\n");
+  refused(check(sForged), "differs");
+
+  // 4. A tracked instruction file committed under .claude/worktrees is still walked and matched against GitHub's head.
+  const sTracked = scene(t);
+  put(sTracked.checkout, ".claude/worktrees/tracked/AGENTS.md", "tracked agents\n");
+  git(sTracked.checkout, "add", ".claude/worktrees/tracked/AGENTS.md");
+  git(sTracked.checkout, "commit", "-q", "-m", "track file under .claude/worktrees");
+  const trackedSha = git(sTracked.checkout, "rev-parse", "HEAD");
+  assert.equal(check(sTracked, {}, { sha: trackedSha, origin: sTracked.checkout }).start, true);
+
+  // 5. Wrong-case folder on a case-sensitive filesystem (Linux) is NOT skipped.
+  if (process.platform !== "win32" && process.platform !== "darwin") {
+    const sCase = scene(t);
+    const wtCase = join(sCase.checkout, ".CLAUDE", "worktrees", "x");
+    git(sCase.checkout, "worktree", "add", "-q", "--detach", wtCase, "HEAD");
+    put(wtCase, "AGENTS.md", "wrong case\n");
+    refused(check(sCase), "differs");
+  }
+
+  // 6. A nested .claude/worktrees is NOT skipped.
   const sNested = scene(t);
   put(sNested.checkout, "sub/.claude/worktrees/x/AGENTS.md", "nested\n");
   refused(check(sNested), "differs");
 
-  // A symlink at .claude/worktrees pointing outside is NOT skipped.
+  // 7. A symlink at .claude/worktrees pointing outside is NOT skipped.
   const sLink = scene(t);
   const outside = tmp(t, "outside-wt-");
   put(outside, "AGENTS.md", "outside\n");
   link(outside, join(sLink.checkout, ".claude", "worktrees"));
   refused(check(sLink), "differs");
-
-  // Checking a real linked worktree inside .claude/worktrees directly still validates its own instruction files.
-  const sDirect = scene(t);
-  const wt = join(sDirect.checkout, ".claude", "worktrees", "wt1");
-  git(sDirect.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
-  assert.equal(check(sDirect, { checkout: wt }).start, true);
-  put(wt, "AGENTS.md", "modified in worktree\n");
-  refused(check(sDirect, { checkout: wt }), "differs");
 });

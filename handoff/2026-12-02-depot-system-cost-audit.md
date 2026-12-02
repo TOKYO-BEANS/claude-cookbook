@@ -27,7 +27,7 @@
   - Cancelled `boat.dev` (`boat billing cancel --yes`; ends 16 December 2026, saves USD 20/mo).
   - Disabled stale `adobe-for-creativity@synced` plugin in Claude Code.
 - **This repository (`claude-cookbook`):**
-  - Updated `plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs` so `onDisk()` skips a real top-level `.claude/worktrees` directory (separate Claude Code worktrees that caused false `exit=1` failures on root checkouts), while still enforcing symlinks, nested `.claude/worktrees`, and direct worktree checks. Added unit tests in `scripts/codex-start-check.test.mjs`.
+  - Updated `plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs` so `onDisk()` skips only registered linked worktrees directly under top-level `.claude/worktrees` (verified bidirectionally through plain `.git` and `.git/worktrees/<id>/gitdir` files, with OS-appropriate case matching), while still enforcing plain folders, forged pointers, tracked files, symlinks, nested `.claude/worktrees`, and direct worktree checks. Added unit tests in `scripts/codex-start-check.test.mjs`.
 
 **Verification.**
 - `node scripts/check.mjs --room` passed and full `npm ci --ignore-scripts && npm test` passed in a Depot sandbox (`sandbox-run.mjs`) on the committed branch.
