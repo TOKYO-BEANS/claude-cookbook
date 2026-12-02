@@ -8,8 +8,9 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
   the package and its exact version under `dependencies`). Run `pinned-vet.sh <folder>
   <package> <version>` ([vetting-sandbox.md](vetting-sandbox.md)) with `npm_config_before` set
   to 24 hours ago by default. Under the same-day exception for a coding-agent CLI
-  ([connecting.md](connecting.md), 2 December 2026) only the CLI package and its own platform
-  binary may be younger: before the install, check in the vetted lockfile that every other
+  ([connecting.md](connecting.md), 2 December 2026) only the `@openai/codex` package and its
+  same-version `@openai/codex-*` platform packages may be younger: before the install, check
+  in the vetted lockfile that every other
   package was published over 24 hours ago, or the vetting fails. Read the report. Take that
   `package.json` out again, then `pinned-install.sh <folder> <version>` installs the vetted
   pair as a first install. Two packages in one folder: one vetting each, one install.
