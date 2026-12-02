@@ -28,6 +28,10 @@ that project's `CLAUDE.md` and the owner has said yes to it once, always ask."
   pages it photographs (prices, products, booking rules, a host's dashboard); a person's
   approval of texts and designs; whatever the project's `CLAUDE.md` lists as still asking;
   and every other stop in the ground rules.
+- **Cross-model visual judge.** A site's check may use the opposite model as its judge (Claude
+  builds, Gemini judges; or Gemini builds, Claude judges; [gemini-teaming](gemini-teaming.md))
+  only after the site's check script and its `CLAUDE.md` record are changed to say so and the
+  owner has said yes to that change. Until then the recorded judge stays.
 - **The check is the gate.** A change to its thresholds, its route list, what its capture
   hides or skips, the judge's instructions or its pass rule needs the owner's yes, like any
   change that weakens a check. A false alarm is investigated, never waved through.

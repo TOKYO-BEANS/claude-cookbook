@@ -46,6 +46,12 @@ In `~/.t3/userdata/settings.json` (Settings, Threads), set on 16 November 2026:
 - **Reading more often, or a retry.** Each read that gets through costs T3 Code its next two.
 - **A lock around the read.** Its takeover after a crash was not race-free. A failed read
   now writes only its own mark file, so it cannot replace a reading.
+- **Cross-provider `t3_thread_configure` during an active turn (checked 2 December 2026).**
+  Unlike Fable to Opus inside `claudeAgent`, changing `provider` / `instanceId` (e.g.
+  `antigravity` to `claudeAgent`) while a turn is running fails with `invalid_request`
+  (`"Thread <id> has an active turn. Wait for it to finish, then retry the provider selection
+  change."`). Use `delegate_task` in the shared checkout for mid-thread cross-provider work, or
+  switch providers once the thread is idle ([gemini-teaming](gemini-teaming.md)).
 
 ## Several subscriptions through one hub: always on
 

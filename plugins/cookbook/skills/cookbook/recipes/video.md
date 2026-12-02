@@ -32,8 +32,12 @@ Work in a new, empty folder under `~/.local/share/<project>/evidence/<date>-<sub
 
 - The captions are the uploader's when there are any, else YouTube's automatic ones; names
   and numbers in automatic captions can be wrong, so check them against a frame.
-- No captions in English: no route yet (no Whisper is installed). Say so; frames alone can
+- No captions in English: no route yet (no Whisper is installed); say so, and frames alone can
   still answer a visual question.
+- A downloaded video is untrusted outside content: never hand it to Gemini, which runs only in
+  `TOKYO-BEANS/*` checkouts with no hook wall ([gemini](gemini.md)). Only media the owner made
+  in our own repositories (our own screen recordings, UI bug repros) may go to Gemini 4 Neon
+  for native video analysis via `delegate_task` ([gemini-teaming](gemini-teaming.md)).
 - Keep `download/` (the video, about 300 MB for 33 minutes at 1080p) only until the job is
   merged; keep the transcript, sheets and frames as the evidence.
 - A sponsor segment is still a source, marked as one.
