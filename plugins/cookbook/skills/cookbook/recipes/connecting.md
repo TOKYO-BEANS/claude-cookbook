@@ -33,9 +33,10 @@
   the self-updating apps (T3 Code, Claude Code) update with no wait and no age rule; npm, uv,
   mise and GitHub releases take the newest one over 24 hours old. Standing exception (owner,
   2 December 2026): a stable release of an official coding-agent CLI (`@openai/codex`) may be
-  installed the day it is published. It covers the `@openai/codex` package and its
-  same-version `@openai/codex-*` platform packages only; every other package it pulls in keeps
-  the 24-hour rule ([pinned-copies.md](pinned-copies.md)).
+  installed the day it is published. For Codex, only lockfile entries that resolve to the
+  official npm tarball for that stable release or one of its declared platform builds qualify.
+  Check each resolved URL as described in [pinned-copies.md](pinned-copies.md).
+  Every other dependency keeps the 24-hour rule.
 - A scan proves only what it parsed. An ad-hoc OSV-Scanner run passes `--no-ignore` and `--config` with
   a file you control (otherwise it skips git-ignored files and reads a planted `osv-scanner.toml`); 0
   packages parsed or exit code 128 ("No package sources found") is no result, not a clean one.

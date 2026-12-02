@@ -7,11 +7,13 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
 - **A first copy** (no install folder yet): write `<folder>/package.json` (`"private": true`,
   the package and its exact version under `dependencies`). Run `pinned-vet.sh <folder>
   <package> <version>` ([vetting-sandbox.md](vetting-sandbox.md)) with `npm_config_before` set
-  to 24 hours ago by default. Under the same-day exception for a coding-agent CLI
-  ([connecting.md](connecting.md), 2 December 2026) only the `@openai/codex` package and its
-  same-version `@openai/codex-*` platform packages may be younger: before the install, check
-  in the vetted lockfile that every other
-  package was published over 24 hours ago, or the vetting fails. Read the report. Take that
+  to 24 hours ago by default. For a same-day Codex update, get the selected stable release's
+  platform versions from its `optionalDependencies` on registry.npmjs.org. A lockfile entry
+  qualifies only if its version is the stable version or a platform-suffixed build of that
+  version declared there as `npm:@openai/codex@<version>`, and its `resolved` URL exactly matches
+  `https://registry.npmjs.org/@openai/codex/-/codex-<version>.tgz` for that entry.
+  Check every other entry's registry publish time before installing. It must be over 24 hours
+  old or vetting fails. Read the report. Take that
   `package.json` out again, then `pinned-install.sh <folder> <version>` installs the vetted
   pair as a first install. Two packages in one folder: one vetting each, one install.
 - **The launcher** takes an old link's place by a rename (`mv -fT`), never by writing through
