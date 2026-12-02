@@ -35,5 +35,7 @@ GitHub's default setup, which runs on GitHub Actions. GitHub code scanning keeps
   standard version. Raising a suite is its own step with its own triage.
 - **History.** Alerts keep their numbers, states and dismissals. Default setup's old analyses
   stay as a stale configuration; deleting it deletes history and is the owner's call.
-- **Cost.** About a minute a scan for this repository on a Depot sandbox, billed by Depot; a
-  public repository loses the free GitHub minutes default setup used.
+- **Cost.** About a minute a scan on a Depot sandbox in private repositories, billed by Depot.
+  Public `TOKYO-BEANS/claude-cookbook` runs the same pinned `.depot/codeql/scan.sh` bundle on
+  free GitHub Actions `ubuntu-latest` runners (owner, 2 December 2026;
+  [security-costs](security-costs.md)).

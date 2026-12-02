@@ -2,6 +2,12 @@
 
 Measured on 17 November 2026: one committer, seven private repositories and one public.
 
+- **Public-repository CI runs on free GitHub Actions (`TOKYO-BEANS/claude-cookbook`, owner,
+  2 December 2026).** Public GitHub-hosted `ubuntu-latest` runners cost USD 0, whereas running
+  `claude-cookbook` on Depot CI cost about USD 25 a month inc-VAT. Its `test`, `codeql` and
+  `semgrep` jobs live in `.github/workflows/ci.yml` (documented exception in
+  [ci-releases](ci-releases.md)), with `Stack Atlas checks` requiring GitHub Actions
+  (integration id `15368`) instead of Depot CI (`219785`). Private repositories stay on Depot CI.
 - **Default setup runs CodeQL on Depot runners in the private repositories** (owner,
   17 November 2026), until onboarding moves a repository to the Depot `codeql` job ([codeql](codeql.md)):
   `gh api -X PATCH repos/<owner>/<repo>/code-scanning/default-setup -f runner_type=labeled -f runner_label=depot-ubuntu-24.04`.
