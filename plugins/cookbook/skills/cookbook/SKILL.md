@@ -28,7 +28,7 @@ fallback and say that you did.
 | A long job a program can check: run until the check passes | **Claude Code** `/goal` | a Stop hook with a script check | [goal-runs](recipes/goal-runs.md) |
 | Several agents on one job | the named **`sa-*`** workflows, within their budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
 | One bounded side piece: an edit, a cited answer, a read-only review, a step that only reads | a Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only for a piece that needs its own checkout | [dispatch](recipes/dispatch.md) |
-| Coding beside Claude, or when Claude's budget is spent | **Gemini** (Antigravity, Gemini 4 Neon High) in T3 Code | **Claude Code** | [gemini](recipes/gemini.md) |
+| Coding beside Claude, or when Claude's budget is spent | **Gemini** (Gemini 4 Neon High) in T3 Code | **Claude Code** | [gemini](recipes/gemini.md) |
 | A second opinion (consult) on our work from a non-Claude model | **Codex**, via T3 `delegate_task` on our repos after checks; never on outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
 | Where X is defined, who calls Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |
 | A literal string, comment or config value | `rg` | — | — |
@@ -43,7 +43,7 @@ fallback and say that you did.
 | Several Claude or Codex subscriptions behind one local address, always on | **CLIProxyAPI** | one subscription as it is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
 | Tests, builds and container images | **Depot** CI | GitHub Actions, only as a documented exception | [ci-releases](recipes/ci-releases.md) |
-| Review of every pull request | `ai-review` Depot job, once when marked ready | fallback review by another reviewer if its API fails | [ai-review](recipes/ai-review.md) |
+| Review of every pull request | `ai-review` Depot job, once when marked ready | a **fallback review** of the head by a reviewer that did not write it, when its API fails | [ai-review](recipes/ai-review.md) |
 | Review of a commit range with no pull request | **sa-review** | a `cookbook:review` subagent | [workflows](recipes/workflows.md) |
 | A whole repository's structure: where to deepen | **architecture-review** | a `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |
 | Scan our code | the **Depot** `codeql` job | — | [codeql](recipes/codeql.md) |
