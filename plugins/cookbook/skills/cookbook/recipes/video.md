@@ -32,8 +32,13 @@ Work in a new, empty folder under `~/.local/share/<project>/evidence/<date>-<sub
 
 - The captions are the uploader's when there are any, else YouTube's automatic ones; names
   and numbers in automatic captions can be wrong, so check them against a frame.
-- No captions in English: no route yet (no Whisper is installed). Say so; frames alone can
-  still answer a visual question.
+- No captions in English: no route yet for Claude alone (no Whisper is installed). When Gemini 4
+  Neon is available in T3 Code, delegate native video or audio inspection (`read_file` on the local
+  download) to Gemini via `delegate_task` ([gemini-teaming](gemini-teaming.md)); otherwise say so,
+  and frames alone can still answer a visual question.
+- For screen recordings, UI bug repros or fast-moving demos where watching motion matters as much
+  as words, Claude can also delegate the downloaded clip straight to Gemini 4 Neon for timestamped
+  native video analysis ([gemini-teaming](gemini-teaming.md)).
 - Keep `download/` (the video, about 300 MB for 33 minutes at 1080p) only until the job is
   merged; keep the transcript, sheets and frames as the evidence.
 - A sponsor segment is still a source, marked as one.

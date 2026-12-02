@@ -28,6 +28,10 @@ that project's `CLAUDE.md` and the owner has said yes to it once, always ask."
   pages it photographs (prices, products, booking rules, a host's dashboard); a person's
   approval of texts and designs; whatever the project's `CLAUDE.md` lists as still asking;
   and every other stop in the ground rules.
+- **Cross-model visual judge.** When both Claude Code and Gemini 4 Neon have usage available in
+  T3 Code, prefer delegating the independent screenshot judgement to the opposite model (Claude
+  builds, Gemini judges; or Gemini builds, Claude judges) in the shared checkout
+  ([gemini-teaming](gemini-teaming.md)).
 - **The check is the gate.** A change to its thresholds, its route list, what its capture
   hides or skips, the judge's instructions or its pass rule needs the owner's yes, like any
   change that weakens a check. A false alarm is investigated, never waved through.

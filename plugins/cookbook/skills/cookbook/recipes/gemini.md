@@ -45,6 +45,10 @@ weekly usage budget is spent — with Gemini 4 Neon High as the standard.
     write there.
 - **Claude budget.** Never start Claude agents or `sa-*` workflows when Claude's usage budget is
   paused or spent.
+- **Teaming when both budgets are available.** Use each runtime for what it does best and pass
+  bounded specialist pieces mid-thread with `delegate_task` (native video/audio analysis, built-in
+  `image-generator`, cross-model visual judging and fan-out to Gemini; `sa-*`, `/goal`, Claude
+  Design and untrusted code to Claude): [gemini-teaming](gemini-teaming.md).
 
 ## Security, scope and start check
 
