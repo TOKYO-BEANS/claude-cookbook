@@ -12,11 +12,11 @@ the plan, owns the merge and settles the chat) and calls the other in for bounde
     images and PDFs directly. Delegate only media the owner made in our own `TOKYO-BEANS/*`
     repositories (our own screen recordings and bug-repro videos); downloaded or outside media
     (talks, demos, third-party audio) never goes to Gemini ([video](video.md)).
-  - **Image generation fallback.** **ArtCraft Studio** ([artcraft](artcraft.md)) remains the
-    Cookbook owner for generative images; when ArtCraft is unavailable, signed out or has zero
-    credits, delegate quick asset generation or edits to Antigravity's built-in `image-generator`
-    subagent as the fallback and say that you did (never a generative edit of a photo of a real
-    person, [photos](photos.md)).
+  - **Generative images stay with ArtCraft.** **ArtCraft Studio** ([artcraft](artcraft.md)) owns
+    generative images with no fallback in the Cookbook map; do not route generative images to
+    Antigravity's built-in `image-generator` unless it is added to `catalog.json`, the map and
+    `artcraft.md` first (and never a generative edit of a photo of a real person,
+    [photos](photos.md)).
   - **Independent cross-model visual judging.** For UI design reviews Claude built
     ([visual-design](visual-design.md)), delegate judging the 1440 px and 390 px screenshots
     against the design and UI checklist to Gemini. For a live site's recorded check, keep its
