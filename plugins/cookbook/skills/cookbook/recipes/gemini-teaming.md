@@ -12,10 +12,11 @@ the plan, owns the merge and settles the chat) and calls the other in for bounde
     images and PDFs directly. Delegate only media the owner made in our own `TOKYO-BEANS/*`
     repositories (our own screen recordings and bug-repro videos); downloaded or outside media
     (talks, demos, third-party audio) never goes to Gemini ([video](video.md)).
-  - **Image generation and quick asset edits.** Antigravity's built-in `image-generator` subagent
-    creates or edits images directly to disk without spending paid ArtCraft credits (use
-    [artcraft](artcraft.md) only when ArtCraft's own models or pipeline are needed; never a
-    generative edit of a photo of a real person, [photos](photos.md)).
+  - **Image generation fallback.** **ArtCraft Studio** ([artcraft](artcraft.md)) remains the
+    Cookbook owner for generative images; when ArtCraft is unavailable, signed out or has zero
+    credits, delegate quick asset generation or edits to Antigravity's built-in `image-generator`
+    subagent as the fallback and say that you did (never a generative edit of a photo of a real
+    person, [photos](photos.md)).
   - **Independent cross-model visual judging.** For UI design reviews Claude built
     ([visual-design](visual-design.md)), delegate judging the 1440 px and 390 px screenshots
     against the design and UI checklist to Gemini. For a live site's recorded check, keep its
@@ -49,7 +50,9 @@ the plan, owns the merge and settles the chat) and calls the other in for bounde
   - **Gemini to Claude:** run `model-budget.mjs --json` first (never start Claude when
     `decision.model === "wait"` or the week is spent), run
     `node ~/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs <repo> <folder>`
-    first (stop on exit `1`), then call `delegate_task` with the model `model-budget.mjs` recommends.
+    first and proceed only on exit `0` or `3` (stop on any other exit; on exit `3`, do not lean
+    on a Cookbook page changed since), then call `delegate_task` with the model `model-budget.mjs`
+    recommends.
 - **Mid-thread provider switch (`t3_thread_configure`) is idle-only (verified 2 December 2026).**
   Unlike same-provider Fable to Opus switches ([model-budget-setup](model-budget-setup.md)), T3
   Code rejects a cross-provider `t3_thread_configure` call while the thread has an active turn
