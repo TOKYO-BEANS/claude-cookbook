@@ -9,9 +9,9 @@ the plan, owns the merge and settles the chat) and calls the other in for bounde
 - **Call Gemini 4 Neon High from Claude** (`providerInstanceId: "antigravity"`,
   `model: "gemini-4-neon"`, `options: { thought_level: "high" }`):
   - **Native video, audio and dense visual PDFs.** Antigravity's `read_file` ingests video, audio,
-    images and PDFs directly. Delegate screen recordings, bug-repro videos, talks, demos and
-    non-English audio to Gemini instead of relying only on captions and sparse frames
-    ([video](video.md)).
+    images and PDFs directly. Delegate only media the owner made in our own `TOKYO-BEANS/*`
+    repositories (our own screen recordings and bug-repro videos); downloaded or outside media
+    (talks, demos, third-party audio) never goes to Gemini ([video](video.md)).
   - **Image generation and quick asset edits.** Antigravity's built-in `image-generator` subagent
     creates or edits images directly to disk without spending paid ArtCraft credits (use
     [artcraft](artcraft.md) only when ArtCraft's own models or pipeline are needed).
