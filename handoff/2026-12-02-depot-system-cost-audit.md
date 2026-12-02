@@ -27,11 +27,11 @@
   - Cancelled `boat.dev` (`boat billing cancel --yes`; ends 16 December 2026, saves USD 20/mo).
   - Disabled stale `adobe-for-creativity@synced` plugin in Claude Code.
 - **This repository (`claude-cookbook`):**
-  - Updated `plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs` so `onDisk()` skips only registered linked worktrees directly under top-level `.claude/worktrees` (verified bidirectionally through plain `.git` and `.git/worktrees/<id>/gitdir` files, with OS-appropriate case matching), while still enforcing plain folders, forged pointers, tracked files, symlinks, nested `.claude/worktrees`, and direct worktree checks. Added unit tests in `scripts/codex-start-check.test.mjs`.
+  - Updated `plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs` so `onDisk()` skips registered linked worktrees directly under top-level `.claude/worktrees` only when verified bidirectionally through plain `.git` / `.git/worktrees/<id>/gitdir` files (OS-appropriate case folding) AND when the root `.gitignore` or `.geminiignore`, verified byte-for-byte against GitHub's head with no negation rule, ignores `.claude/worktrees/`. Documented the condition in `plugins/cookbook/skills/cookbook/recipes/codex.md` and added comprehensive unit tests in `scripts/codex-start-check.test.mjs`.
 
 **Verification.**
-- `node scripts/check.mjs --room` passed and full `npm ci --ignore-scripts && npm test` passed in a Depot sandbox (`sandbox-run.mjs`) on the committed branch.
-- Verified `codex-start-check.mjs` passes (`exit=0`) on root checkouts that contain `.claude/worktrees/`.
+- `node scripts/check.mjs --room` and full `npm ci --ignore-scripts && npm test` in a Depot sandbox (`sandbox-run.mjs`) on the final head commit (exact run ID and output recorded on the pull request).
+- Verified `codex-start-check.mjs` passes (`exit=0`) on root checkouts whose reviewed `.gitignore` ignores `.claude/worktrees/` and fails closed (`exit=1`) when `.gitignore` does not ignore `.claude/worktrees/`.
 - Verified `boat billing` (`ends Dec 16, 2026`), `t3_mcp_servers_read`, and T3 `scheduled_tasks` state.
 - Release check log after merge: `~/.local/share/claude-cookbook/evidence/2026-12-02-depot-audit/release-<sha>.log`.
 

@@ -7,13 +7,14 @@
 // every AGENTS.md and AGENTS.override.md on its path by itself, and Antigravity/Gemini load
 // GEMINI.md, AGENTS.md, .gemini/, .agents/, .agent/, _agents/ and _agent/, so the answer is yes
 // only when every AGENTS.md, AGENTS.override.md, CLAUDE.md and GEMINI.md on disk, at any depth
-// outside registered linked worktrees under top-level `.claude/worktrees`, and in any spelling of
-// the name, is byte for byte (line endings aside) the file at GitHub's default head of
-// TOKYO-BEANS/<repo>, and the checkout's object files name that head. The same holds for every
-// file under a folder named .codex, .gemini, .agents, .agent, _agents or _agent, where Codex or
-// Antigravity/Gemini can find project settings, hooks, rules and skills. It also compares the
-// commit of the marketplace clone Codex and Gemini read the Cookbook from with main's head: the
-// plugin has no version number, its commit is its version.
+// outside registered linked worktrees under top-level `.claude/worktrees` (skipped only when
+// GitHub's head `.gitignore`/`.geminiignore`, matching disk, ignores `.claude/worktrees/`), and
+// in any spelling of the name, is byte for byte (line endings aside) the file at GitHub's default
+// head of TOKYO-BEANS/<repo>, and the checkout's object files name that head. The same holds for
+// every file under a folder named .codex, .gemini, .agents, .agent, _agents or _agent, where
+// Codex or Antigravity/Gemini can find project settings, hooks, rules and skills. It also compares
+// the commit of the marketplace clone Codex and Gemini read the Cookbook from with main's head:
+// the plugin has no version number, its commit is its version.
 //
 // The checkout may be hostile, so nothing of it is run and its Git is never asked: no `git`
 // command (a checkout's Git configuration can run programs), and `gh` is taken from an
@@ -286,6 +287,49 @@ function holdsObject(top, sha) {
   return false;
 }
 
+// Does an ignore file's text ignore `.claude/worktrees/` without a negation line that could
+// re-include anything under it? Conservative: recognizes only explicit `.claude` or
+// `.claude/worktrees` patterns, and any `!` negation touching `.claude`, `worktree` or `*`
+// clears the match.
+const IGNORE_WORKTREES_LINES = new Set([
+  ".claude",
+  ".claude/",
+  "/.claude",
+  "/.claude/",
+  ".claude/*",
+  "/.claude/*",
+  ".claude/**",
+  "/.claude/**",
+  ".claude/worktrees",
+  ".claude/worktrees/",
+  "/.claude/worktrees",
+  "/.claude/worktrees/",
+  ".claude/worktrees/*",
+  "/.claude/worktrees/*",
+  ".claude/worktrees/**",
+  "/.claude/worktrees/**",
+]);
+function ignoresWorktrees(contents) {
+  let ignored = false;
+  for (const raw of contents.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (line.startsWith("!")) {
+      if (/\.claude|worktree|\*/i.test(line)) ignored = false;
+      continue;
+    }
+    if (IGNORE_WORKTREES_LINES.has(line)) ignored = true;
+  }
+  return ignored;
+}
+function negatesWorktrees(contents) {
+  for (const raw of contents.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("!") && /\.claude|worktree|\*/i.test(line)) return true;
+  }
+  return false;
+}
+
 // Is `childDir` a linked worktree registered in `top`'s own `.git/worktrees/<id>`?
 // Both directions must agree through plain files (no symlinks) and stay strictly inside
 // `<top>/.git/worktrees/<single-segment>`:
@@ -317,10 +361,10 @@ function registeredWorktree(top, childDir) {
 // under a folder with a settings folder's name. `found` holds the paths under `top`;
 // `outside` is true when one is reached through a link that leads out of the checkout or
 // into its `.git`. A link to a folder inside the checkout is not entered: that folder is
-// walked under its own path. The checkout's own `.git` and registered linked worktree
-// directories directly under top-level `.claude/worktrees` (separate Claude Code worktree
-// checkouts; a linked worktree checked directly has its own `top`) are not entered.
-function onDisk(top, inTime) {
+// walked under its own path. The checkout's own `.git` and (when `canSkipWorktrees()` is
+// true) registered linked worktree directories directly under top-level `.claude/worktrees`
+// are not entered.
+function onDisk(top, inTime, canSkipWorktrees = () => false) {
   const found = [];
   let outside = false;
   const seen = new Set();
@@ -335,7 +379,7 @@ function onDisk(top, inTime) {
       if (rel === "" && entry.name === ".git") continue;
       const path = rel === null ? null : rel === "" ? entry.name : `${rel}/${entry.name}`;
       const name = entry.name.toLowerCase();
-      if (rel !== null && fold(rel) === fold(".claude/worktrees") && entry.isDirectory() && registeredWorktree(top, join(dir, entry.name))) continue;
+      if (rel !== null && fold(rel) === fold(".claude/worktrees") && entry.isDirectory() && registeredWorktree(top, join(dir, entry.name)) && canSkipWorktrees()) continue;
       const inSettings = settings || SETTINGS_FOLDERS.has(name);
       if (INSTRUCTION_FILES.has(name) || (inSettings && !entry.isDirectory())) {
         if (path === null) outside = true;
@@ -365,7 +409,8 @@ function onDisk(top, inTime) {
 
 // The same files at the head, as GitHub lists them: path to blob id, or to null for an
 // entry that is not a file. A folder is listed too; only one with an instruction file's name
-// is kept (as null).
+// is kept (as null). Also records root `.gitignore` / `.geminiignore` blob ids for the
+// registered-worktree skip check.
 function atHeadOf(json) {
   let listing;
   try {
@@ -375,14 +420,18 @@ function atHeadOf(json) {
   }
   if (listing?.truncated !== false || !Array.isArray(listing.tree)) return null;
   const files = new Map();
+  const ignores = new Map();
   for (const entry of listing.tree) {
     if (typeof entry?.path !== "string") return null;
+    if ((entry.path === ".gitignore" || entry.path === ".geminiignore") && entry.type === "blob" && HEX.test(entry.sha)) {
+      ignores.set(entry.path, entry.sha);
+    }
     const parts = entry.path.toLowerCase().split("/");
     const named = INSTRUCTION_FILES.has(parts.at(-1));
     if (!named && (entry.type === "tree" || !parts.some((part) => SETTINGS_FOLDERS.has(part)))) continue;
     files.set(entry.path, entry.type === "blob" && HEX.test(entry.sha) ? entry.sha : null);
   }
-  return files;
+  return { files, ignores };
 }
 
 function inner({ repo, checkout, home, gh, path, now, maxMs }) {
@@ -413,12 +462,51 @@ function inner({ repo, checkout, home, gh, path, now, maxMs }) {
   if (!held) return no("head-missing");
 
   const listing = api(`${repo}/git/trees/${sha}?recursive=1`);
-  const atHead = listing.status === 0 ? atHeadOf(text(listing)) : null;
-  if (atHead === null || atHead.size > MAX_FILES) return no("compare-failed");
+  const parsedHead = listing.status === 0 ? atHeadOf(text(listing)) : null;
+  if (parsedHead === null || parsedHead.files.size > MAX_FILES) return no("compare-failed");
+  const { files: atHead, ignores: headIgnores } = parsedHead;
+
+  // Lazy check: only fetch root ignore blobs when a registered linked worktree is actually
+  // found under `.claude/worktrees`. Both `.gitignore` and `.geminiignore` are verified
+  // byte-for-byte against GitHub's head so a local edit cannot hide unreviewed instructions.
+  let worktreesIgnoredCache = null;
+  const canSkipWorktrees = () => {
+    if (worktreesIgnoredCache !== null) return worktreesIgnoredCache;
+    worktreesIgnoredCache = false;
+    const readReviewedIgnore = (name) => {
+      const full = join(top, name);
+      let stat;
+      try {
+        stat = lstatSync(full);
+      } catch {
+        return { present: false, ok: true, text: "" };
+      }
+      const oid = headIgnores.get(name);
+      if (!oid || !stat.isFile() || stat.size > MAX_BYTES) return { present: true, ok: false, text: "" };
+      const blob = api(`${repo}/git/blobs/${oid}`, RAW);
+      if (blob.status !== 0) return { present: true, ok: false, text: "" };
+      const local = readFileSync(full);
+      if (!sameText(local, blob.stdout)) return { present: true, ok: false, text: "" };
+      return { present: true, ok: true, text: blob.stdout.toString("utf8") };
+    };
+    const gem = readReviewedIgnore(".geminiignore");
+    if (!gem.ok || (gem.present && negatesWorktrees(gem.text))) return false;
+    if (gem.present && ignoresWorktrees(gem.text)) {
+      worktreesIgnoredCache = true;
+      return true;
+    }
+    const git = readReviewedIgnore(".gitignore");
+    if (!git.ok) return false;
+    if (git.present && ignoresWorktrees(git.text)) {
+      worktreesIgnoredCache = true;
+      return true;
+    }
+    return false;
+  };
 
   let disk;
   try {
-    disk = onDisk(top, inTime);
+    disk = onDisk(top, inTime, canSkipWorktrees);
   } catch (error) {
     if (error instanceof TooSlow) throw error;
     disk = null;

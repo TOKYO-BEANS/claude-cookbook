@@ -12,8 +12,11 @@ job here is narrow: a second opinion on our own work from a model that is not Cl
   its path by itself, before it reads any rule of ours. Before every start, in the checkout:
   `node <skill folder>/scripts/codex-start-check.mjs <repo>`, with `<repo>` the
   repository's plain name from the task, never from the checkout. It compares
-  every `AGENTS.md`, `AGENTS.override.md` and `CLAUDE.md` on disk, and every file under a
-  `.codex` or `.agents` folder, with GitHub's default head of `TOKYO-BEANS/<repo>`:
+  every `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` and `GEMINI.md` on disk, and every file
+  under `.codex`, `.gemini`, `.agents`, `.agent`, `_agents` or `_agent`, with GitHub's default
+  head of `TOKYO-BEANS/<repo>` (skipping registered linked worktrees under top-level
+  `.claude/worktrees` only when the reviewed root `.gitignore` or `.geminiignore` ignores them,
+  matching Gemini/Antigravity's ignore-respecting scan):
   - exit 0, `start Codex here: yes`: start it.
   - exit 3, yes and `not main's version`: the marketplace clone Codex reads the Cookbook
     from is behind `main`. Start it only for a piece that leans on no page changed since, or

@@ -860,61 +860,151 @@ test("the hook's entry denies when its own code cannot be loaded", (t) => {
   assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny");
 });
 
-test("only registered linked worktrees under top-level .claude/worktrees are skipped; plain folders, forged pointers, wrong case, symlinks, nested folders, and direct worktree checks are still enforced", (t) => {
-  // 1. A real registered linked worktree under .claude/worktrees holding older instruction/settings files does not block the root checkout.
-  const s = scene(t);
-  const wt = join(s.checkout, ".claude", "worktrees", "agent-1");
-  git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
-  put(wt, "CLAUDE.md", "older worktree copy\n");
-  put(wt, "AGENTS.md", "older worktree agents\n");
-  put(wt, ".gemini/settings.json", "{}\n");
-  assert.equal(check(s).start, true);
-  // Checking that linked worktree directly STILL enforces its own instruction files.
-  refused(check(s, { checkout: wt }), "differs");
+test("only registered linked worktrees under top-level .claude/worktrees ignored by the reviewed root .gitignore/.geminiignore are skipped; plain folders, forged pointers, unignored or tampered ignore files, wrong case, symlinks, nested folders, and direct worktree checks are still enforced", (t) => {
+  const makeIgnoredScene = (ignoreFile, ignoreText) => {
+    const s = scene(t);
+    put(s.checkout, ignoreFile, ignoreText);
+    git(s.checkout, "add", ignoreFile);
+    git(s.checkout, "commit", "-q", "-m", `add ${ignoreFile}`);
+    const sha = git(s.checkout, "rev-parse", "HEAD");
+    return { s, sha };
+  };
+
+  // 1. A registered linked worktree under .claude/worktrees passes when reviewed root .gitignore ignores it.
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-1");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "CLAUDE.md", "older worktree copy\n");
+    put(wt, "AGENTS.md", "older worktree agents\n");
+    put(wt, "GEMINI.md", "older worktree gemini\n");
+    put(wt, ".gemini/settings.json", "{}\n");
+    assert.equal(check(s, {}, { sha, origin: s.checkout }).start, true);
+    // Checking that linked worktree directly STILL enforces its own instruction files.
+    refused(check(s, { checkout: wt }, { sha, origin: s.checkout }), "differs");
+  }
+
+  // 1b. Root .geminiignore on GitHub's head also authorizes skipping registered linked worktrees.
+  {
+    const { s, sha } = makeIgnoredScene(".geminiignore", ".claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-gem");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "GEMINI.md", "older worktree gemini\n");
+    assert.equal(check(s, {}, { sha, origin: s.checkout }).start, true);
+  }
+
+  // 1c. Refused when root .gitignore does NOT ignore .claude/worktrees/ (default template).
+  {
+    const s = scene(t);
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-unignored");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "AGENTS.md", "unignored worktree\n");
+    refused(check(s), "differs");
+  }
+
+  // 1d. Refused when .gitignore is edited locally to add .claude/worktrees/ without matching GitHub's head.
+  {
+    const s = scene(t);
+    put(s.checkout, ".gitignore", "ignored/\n.claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-local-edit");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "AGENTS.md", "tampered gitignore\n");
+    refused(check(s), "differs");
+  }
+
+  // 1e. Refused when .gitignore has a negation re-including .claude/worktrees/, or an untracked .geminiignore negates it.
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n!.claude/worktrees/keep/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-neg");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "AGENTS.md", "negated\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n");
+    put(s.checkout, ".geminiignore", "!.claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-untracked-gem");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "GEMINI.md", "untracked gemignore\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
 
   // Clean linked worktree checked directly passes.
-  const sCleanWt = scene(t);
-  const wtClean = join(sCleanWt.checkout, ".claude", "worktrees", "wt-clean");
-  git(sCleanWt.checkout, "worktree", "add", "-q", "--detach", wtClean, "HEAD");
-  assert.equal(check(sCleanWt, { checkout: wtClean }).start, true);
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const wtClean = join(s.checkout, ".claude", "worktrees", "wt-clean");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wtClean, "HEAD");
+    assert.equal(check(s, { checkout: wtClean }, { sha, origin: s.checkout }).start, true);
+  }
 
-  // 2. A plain untracked folder (not a registered worktree) under .claude/worktrees is refused.
-  const sPlain = scene(t);
-  put(sPlain.checkout, ".claude/worktrees/not-a-worktree/AGENTS.md", "unreviewed\n");
-  refused(check(sPlain), "differs");
+  // 2. A plain untracked folder (not a registered worktree) under .claude/worktrees is refused even when ignored.
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    put(s.checkout, ".claude/worktrees/not-a-worktree/AGENTS.md", "unreviewed\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
 
-  // 3. A forged .git pointer file pointing to an unregistered path or outside is refused.
-  const sForged = scene(t);
-  put(sForged.checkout, ".claude/worktrees/forged/.git", `gitdir: ${join(sForged.checkout, ".git", "worktrees", "nope")}\n`);
-  put(sForged.checkout, ".claude/worktrees/forged/AGENTS.md", "forged\n");
-  refused(check(sForged), "differs");
+  // 3. Forged .git pointers with a real .git/worktrees directory present:
+  //    (a) pointing at a real worktree's .git/worktrees/<id> fails on the reverse gitdir back-pointer check;
+  //    (b) traversal (`..`) and nested (`a/b`) ids fail the single-segment check.
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const realWt = join(s.checkout, ".claude", "worktrees", "real");
+    git(s.checkout, "worktree", "add", "-q", "--detach", realWt, "HEAD");
+    put(s.checkout, ".claude/worktrees/forged-back/.git", `gitdir: ${join(s.checkout, ".git", "worktrees", "real")}\n`);
+    put(s.checkout, ".claude/worktrees/forged-back/AGENTS.md", "forged back-pointer\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const realWt = join(s.checkout, ".claude", "worktrees", "real");
+    git(s.checkout, "worktree", "add", "-q", "--detach", realWt, "HEAD");
+    put(s.checkout, ".claude/worktrees/forged-dotdot/.git", `gitdir: ${join(s.checkout, ".git", "worktrees", "..")}\n`);
+    put(s.checkout, ".claude/worktrees/forged-dotdot/AGENTS.md", "dotdot\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const realWt = join(s.checkout, ".claude", "worktrees", "real");
+    git(s.checkout, "worktree", "add", "-q", "--detach", realWt, "HEAD");
+    mkdirSync(join(s.checkout, ".git", "worktrees", "a", "b"), { recursive: true });
+    put(s.checkout, ".claude/worktrees/forged-nested/.git", `gitdir: ${join(s.checkout, ".git", "worktrees", "a", "b")}\n`);
+    put(s.checkout, ".claude/worktrees/forged-nested/AGENTS.md", "nested id\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
 
   // 4. A tracked instruction file committed under .claude/worktrees is still walked and matched against GitHub's head.
-  const sTracked = scene(t);
-  put(sTracked.checkout, ".claude/worktrees/tracked/AGENTS.md", "tracked agents\n");
-  git(sTracked.checkout, "add", ".claude/worktrees/tracked/AGENTS.md");
-  git(sTracked.checkout, "commit", "-q", "-m", "track file under .claude/worktrees");
-  const trackedSha = git(sTracked.checkout, "rev-parse", "HEAD");
-  assert.equal(check(sTracked, {}, { sha: trackedSha, origin: sTracked.checkout }).start, true);
+  {
+    const sTracked = scene(t);
+    put(sTracked.checkout, ".claude/worktrees/tracked/AGENTS.md", "tracked agents\n");
+    git(sTracked.checkout, "add", ".claude/worktrees/tracked/AGENTS.md");
+    git(sTracked.checkout, "commit", "-q", "-m", "track file under .claude/worktrees");
+    const trackedSha = git(sTracked.checkout, "rev-parse", "HEAD");
+    assert.equal(check(sTracked, {}, { sha: trackedSha, origin: sTracked.checkout }).start, true);
+  }
 
   // 5. Wrong-case folder on a case-sensitive filesystem (Linux) is NOT skipped.
   if (process.platform !== "win32" && process.platform !== "darwin") {
-    const sCase = scene(t);
-    const wtCase = join(sCase.checkout, ".CLAUDE", "worktrees", "x");
-    git(sCase.checkout, "worktree", "add", "-q", "--detach", wtCase, "HEAD");
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const wtCase = join(s.checkout, ".CLAUDE", "worktrees", "x");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wtCase, "HEAD");
     put(wtCase, "AGENTS.md", "wrong case\n");
-    refused(check(sCase), "differs");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
   }
 
   // 6. A nested .claude/worktrees is NOT skipped.
-  const sNested = scene(t);
-  put(sNested.checkout, "sub/.claude/worktrees/x/AGENTS.md", "nested\n");
-  refused(check(sNested), "differs");
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    put(s.checkout, "sub/.claude/worktrees/x/AGENTS.md", "nested\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
 
   // 7. A symlink at .claude/worktrees pointing outside is NOT skipped.
-  const sLink = scene(t);
-  const outside = tmp(t, "outside-wt-");
-  put(outside, "AGENTS.md", "outside\n");
-  link(outside, join(sLink.checkout, ".claude", "worktrees"));
-  refused(check(sLink), "differs");
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const outside = tmp(t, "outside-wt-");
+    put(outside, "AGENTS.md", "outside\n");
+    link(outside, join(s.checkout, ".claude", "worktrees"));
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
 });
