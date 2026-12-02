@@ -14,10 +14,13 @@ the plan, owns the merge and settles the chat) and calls the other in for bounde
     (talks, demos, third-party audio) never goes to Gemini ([video](video.md)).
   - **Image generation and quick asset edits.** Antigravity's built-in `image-generator` subagent
     creates or edits images directly to disk without spending paid ArtCraft credits (use
-    [artcraft](artcraft.md) only when ArtCraft's own models or pipeline are needed).
-  - **Independent cross-model visual judging.** For UI or live-site changes Claude built, delegate
-    judging the 1440 px and 390 px screenshots against the design and UI checklist to Gemini
-    ([visual-check](visual-check.md), [visual-design](visual-design.md)).
+    [artcraft](artcraft.md) only when ArtCraft's own models or pipeline are needed; never a
+    generative edit of a photo of a real person, [photos](photos.md)).
+  - **Independent cross-model visual judging.** For UI design reviews Claude built
+    ([visual-design](visual-design.md)), delegate judging the 1440 px and 390 px screenshots
+    against the design and UI checklist to Gemini. For a live site's recorded check, keep its
+    recorded judge until that site's check script and `CLAUDE.md` record approve a cross-model
+    judge with the owner's yes ([visual-check](visual-check.md)).
   - **Large fan-outs and conserving Claude's Fable share.** Antigravity's `run_workflow` fans out
     across many independent files or modules, and Gemini can take self-contained coding slices in
     `TOKYO-BEANS/*` repositories so Claude's weekly and Fable budget lasts the week
