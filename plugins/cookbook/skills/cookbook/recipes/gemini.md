@@ -46,14 +46,23 @@ weekly usage budget is spent — with Gemini 4 Neon High as the standard.
 - **Claude budget.** Never start Claude agents or `sa-*` workflows when Claude's usage budget is
   paused or spent.
 
-## Security and start check
+## Security, scope and start check
 
+- **Own repositories only (owner's yes, 2 December 2026).** Gemini runs only in `TOKYO-BEANS/*`
+  checkouts, never on untrusted third-party repositories, forks or downloads.
+- **Known limits accepted by the owner (2 December 2026, question dialog):** T3 Code's
+  Antigravity ACP harness runs no `PreToolUse` hooks (`codex-start-gate`, `sandbox-route`,
+  `owner-answers`) and has no Claude deny-list enforcement, so safety rules, sandbox routing and
+  running `codex-start-check.mjs` inside a Gemini session hold by `<RULE[user_global]>` and
+  `CLAUDE.md` rather than a hook wall — the same limit accepted for unattended Codex on our own
+  repositories ([codex-decisions](codex-decisions.md)). Loosening the `TOKYO-BEANS/*`-only scope
+  or opening an outside checkout requires a new owner yes.
 - Antigravity auto-loads `GEMINI.md`, `AGENTS.md`, `.agents/`, `.agent/`, `_agents/` and
   `_agent/` from a repository checkout. `scripts/codex-start-check.mjs` compares all of those
   paths against GitHub's default head of `TOKYO-BEANS/<repo>`.
-- **Only starts made by Claude are gated automatically by the `codex-start-gate` hook.** Because
-  T3 Code's ACP harness runs no `PreToolUse` hooks inside a Gemini session, Gemini itself must
-  run `node ~/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs <repo> <folder>`
+- **Only starts made by Claude are gated automatically by the `codex-start-gate` hook.** Inside
+  a Gemini session, Gemini must run
+  `node ~/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs <repo> <folder>`
   and stop on exit `1` before every `delegate_task`, `create_threads`, or `t3_thread_launch` into
   a checkout (exit `0` or `3` passes; for exit `3`, do not lean on a Cookbook page changed since).
 - Project instruction files in `TOKYO-BEANS/*` repositories count only from `origin/HEAD`; outside

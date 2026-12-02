@@ -28,7 +28,7 @@ fallback and say that you did.
 | A long job a program can check: run until the check passes | **Claude Code** `/goal` | a Stop hook with a script check | [goal-runs](recipes/goal-runs.md) |
 | Several agents on one job | the named **`sa-*`** workflows, within their budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
 | One bounded side piece: an edit, a cited answer, a read-only review, a step that only reads | a Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only for a piece that needs its own checkout | [dispatch](recipes/dispatch.md) |
-| Coding beside Claude, or when Claude's budget is spent | **Gemini** (Gemini 4 Neon High) in T3 Code | **Claude Code** | [gemini](recipes/gemini.md) |
+| Coding beside Claude on our own repos (`TOKYO-BEANS/*`) | **Gemini** (Gemini 4 Neon High) in T3 Code, own repos only | **Claude Code** or **Codex** | [gemini](recipes/gemini.md) |
 | A second opinion (consult) on our work from a non-Claude model | **Codex**, via T3 `delegate_task` on our repos after checks; never on outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
 | Where X is defined, who calls Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |
 | A literal string, comment or config value | `rg` | — | — |
