@@ -7,7 +7,7 @@ the end state.
 | Job | Owner |
 | --- | --- |
 | Baseline rules (pull request required, no force-push, no deletion) | organisation ruleset `TOKYO-BEANS baseline`, every repository, future ones included; no bypass on either ruleset |
-| Checks a repository must pass before merging | per-repository ruleset `Stack Atlas checks`, written by the standard: the Depot CI checks (integration id 219785; `Depot CI / codeql` once moved; Probiz's Windows exception check from GitHub Actions on a Depot Windows runner, 15368), the Semgrep check, and the CodeQL code-scanning rule (errors, and security alerts high or higher, block) |
+| Checks a repository must pass before merging | per-repository ruleset `Stack Atlas checks`, written by the standard: the Depot CI checks (integration id 219785; `Depot CI / codeql` once moved; Probiz's Windows exception check and `claude-cookbook`'s public-repo GitHub Actions exception, integration id 15368), the Semgrep check, and the CodeQL code-scanning rule (errors, and security alerts high or higher, block) |
 | Scanning our code | **CodeQL** in the Depot CI `codeql` job (standard v28), uploading to GitHub code scanning; until a repository's onboarding moves it, default setup through the organisation security configuration `TOKYO-BEANS standard` (the default for new repositories): [codeql.md](codeql.md) |
 | Blocking leaked keys at push, validity checks | **GitHub Secret Protection**, in both configurations |
 | Vulnerable dependencies | **Semgrep** Supply Chain only: the Depot `semgrep` job runs `semgrep ci --supply-chain` and fails on a high or critical one not classed unreachable |

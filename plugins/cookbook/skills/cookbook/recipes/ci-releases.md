@@ -1,6 +1,19 @@
 # CI and releases
 
 - Depot CI with `.depot/workflows`; read failures with `depot ci logs` / `depot ci diagnose`.
+- **Public-repository exception (`TOKYO-BEANS/claude-cookbook`, owner's yes, 2 December 2026).**
+  Public GitHub-hosted `ubuntu-latest` runners are free, so `claude-cookbook` runs its `test`,
+  `codeql` and `semgrep` jobs in `.github/workflows/ci.yml` instead of `.depot/workflows/ci.yml`
+  (saving about USD 25 a month inc-VAT; [security-costs](security-costs.md)). It keeps the same
+  controls: full-SHA pinned actions (`checkout`, `setup-node`, `setup-python`), Aikido Safe Chain
+  (`SAFE_CHAIN_MINIMUM_PACKAGE_AGE_HOURS=24`) before installs, hash-locked Semgrep Supply Chain on
+  manifest/lockfile changes plus a daily `main` schedule (skipped on fork pull requests), a fast
+  Markdown/handoff-only `test` path that still runs `node scripts/check.mjs --room` and
+  `node scripts/agents.mjs`, and pinned CodeQL SARIF upload (`.depot/codeql/scan.sh`,
+  `security-events: write`) on every same-repo pull request and push to `main` (never path-filtered
+  because GitHub's `code_scanning` ruleset rule blocks pull requests with no CodeQL upload). Its
+  required checks report under GitHub Actions (integration id `15368`) as `test`, `codeql` and
+  `semgrep`. Private repositories stay on Depot CI.
 - GitHub goes through `gh` and Git only: pull requests, checks, the API (`gh api`), search.
 - **The merge condition.** A pull request merges, without asking the owner, when every check on
   its head commit has passed, an `ai-review` comment for that commit exists and is not
