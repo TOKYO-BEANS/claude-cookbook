@@ -352,8 +352,8 @@ test("a link to a folder is followed when it leads out of the checkout or into i
   refused(check(s4), "differs");
 });
 
-test("a .codex, .agents or Antigravity settings folder or GEMINI.md is compared file by file", (t) => {
-  for (const rel of [".codex/config.toml", ".agents/skills/x/SKILL.md", "src/.codex/hooks.json", ".Codex/config.toml", ".agents", "GEMINI.md", "src/gemini.md", ".agent/rules/x.md", "_agents/hooks.json", "_agent/skills/s/SKILL.md"]) {
+test("a .codex, .gemini, .agents or Antigravity settings folder or GEMINI.md is compared file by file", (t) => {
+  for (const rel of [".codex/config.toml", ".gemini/settings.json", ".gemini/GEMINI.md", ".agents/skills/x/SKILL.md", "src/.codex/hooks.json", ".Codex/config.toml", ".agents", "GEMINI.md", "src/gemini.md", ".agent/rules/x.md", "_agents/hooks.json", "_agent/skills/s/SKILL.md"]) {
     const s = scene(t);
     put(s.checkout, rel, "planted\n");
     refused(check(s), "differs");

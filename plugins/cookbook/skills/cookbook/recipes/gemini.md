@@ -57,9 +57,9 @@ weekly usage budget is spent — with Gemini 4 Neon High as the standard.
   `CLAUDE.md` rather than a hook wall — the same limit accepted for unattended Codex on our own
   repositories ([codex-decisions](codex-decisions.md)). Loosening the `TOKYO-BEANS/*`-only scope
   or opening an outside checkout requires a new owner yes.
-- Antigravity auto-loads `GEMINI.md`, `AGENTS.md`, `.agents/`, `.agent/`, `_agents/` and
-  `_agent/` from a repository checkout. `scripts/codex-start-check.mjs` compares all of those
-  paths against GitHub's default head of `TOKYO-BEANS/<repo>`.
+- Antigravity and Gemini CLI auto-load `GEMINI.md`, `AGENTS.md`, `.gemini/`, `.agents/`,
+  `.agent/`, `_agents/` and `_agent/` from a repository checkout. `scripts/codex-start-check.mjs`
+  compares all of those paths against GitHub's default head of `TOKYO-BEANS/<repo>`.
 - **Start check before every Gemini thread or delegation.** Every checkout must pass
   `node ~/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs <repo> <folder>`
   (exit `0` or `3`; stop on exit `1`; on exit `3`, do not lean on a Cookbook page changed since)

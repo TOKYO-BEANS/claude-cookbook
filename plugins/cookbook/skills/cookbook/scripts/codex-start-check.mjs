@@ -4,15 +4,15 @@
 //   node codex-start-check.mjs <repo> [<folder>]
 //
 // <repo> is the repository's name from the task, never read from the checkout. Codex loads
-// every AGENTS.md and AGENTS.override.md on its path by itself, and Antigravity loads GEMINI.md,
-// AGENTS.md, .agents/, .agent/, _agents/ and _agent/, so the answer is yes only when every
-// AGENTS.md, AGENTS.override.md, CLAUDE.md and GEMINI.md on disk, at any depth and in any
-// spelling of the name, is byte for byte (line endings aside) the file at GitHub's default head
-// of TOKYO-BEANS/<repo>, and the checkout's object files name that head. The same holds for every
-// file under a folder named .codex, .agents, .agent, _agents or _agent, where Codex or
-// Antigravity can find project settings, hooks, rules and skills. It also compares the commit of
-// the marketplace clone Codex and Gemini read the Cookbook from with main's head: the plugin has
-// no version number, its commit is its version.
+// every AGENTS.md and AGENTS.override.md on its path by itself, and Antigravity/Gemini load
+// GEMINI.md, AGENTS.md, .gemini/, .agents/, .agent/, _agents/ and _agent/, so the answer is yes
+// only when every AGENTS.md, AGENTS.override.md, CLAUDE.md and GEMINI.md on disk, at any depth
+// and in any spelling of the name, is byte for byte (line endings aside) the file at GitHub's
+// default head of TOKYO-BEANS/<repo>, and the checkout's object files name that head. The same
+// holds for every file under a folder named .codex, .gemini, .agents, .agent, _agents or _agent,
+// where Codex or Antigravity/Gemini can find project settings, hooks, rules and skills. It also
+// compares the commit of the marketplace clone Codex and Gemini read the Cookbook from with
+// main's head: the plugin has no version number, its commit is its version.
 //
 // The checkout may be hostile, so nothing of it is run and its Git is never asked: no `git`
 // command (a checkout's Git configuration can run programs), and `gh` is taken from an
@@ -32,7 +32,7 @@ const COOKBOOK = "claude-cookbook";
 const CLONE = [".claude", "plugins", "marketplaces", COOKBOOK];
 const MAX_PACKED_REFS = 1024 * 1024;
 const INSTRUCTION_FILES = new Set(["agents.md", "agents.override.md", "claude.md", "gemini.md"]);
-const SETTINGS_FOLDERS = new Set([".codex", ".agents", ".agent", "_agents", "_agent"]);
+const SETTINGS_FOLDERS = new Set([".codex", ".gemini", ".agents", ".agent", "_agents", "_agent"]);
 const MAX_FOLDERS = 200_000;
 const MAX_FILES = 60;
 const MAX_BYTES = 1024 * 1024;
