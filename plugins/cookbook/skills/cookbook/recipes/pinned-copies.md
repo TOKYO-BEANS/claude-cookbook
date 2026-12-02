@@ -7,7 +7,7 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
 - **A first copy** (no install folder yet): write `<folder>/package.json` (`"private": true`,
   the package and its exact version under `dependencies`). Run `pinned-vet.sh <folder>
   <package> <version>` ([vetting-sandbox.md](vetting-sandbox.md)) with `npm_config_before` set
-  to the cutoff in the owner's machine rules when an install age applies. Read the report. Take that
+  to 24 hours ago, or to the stricter cutoff in the owner's machine rules. Read the report. Take that
   `package.json` out again, then `pinned-install.sh <folder> <version>` installs the vetted
   pair as a first install. Two packages in one folder: one vetting each, one install.
 - **The launcher** takes an old link's place by a rename (`mv -fT`), never by writing through
