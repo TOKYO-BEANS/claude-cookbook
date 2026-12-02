@@ -15,6 +15,10 @@ fair trial; they never pick an owner.
 - **One side piece: the Cookbook dispatch profiles.** A fixed model, effort and tool list per
   kind of piece. Weighed: an untyped subagent (inherits every tool and the session's model); a
   T3 delegate (a whole thread for a small piece).
+- **Peer agent beside Claude: Gemini 4 Neon High (Antigravity).** Runs directly in T3 Code on
+  the owner's Antigravity sign-in, loads the same global rules and Cookbook skills through
+  `~/.gemini/config/`, and carries full threads when Claude's weekly budget is spent
+  ([gemini](../recipes/gemini.md)).
 - **A second opinion: Codex.** Another vendor's model, already in T3 Code on a paid account, and
   it reads the same rules. Weighed: a second Claude model (shares Claude's blind spots); a
   hosted reviewer (see "check"); tstack's `sol-loop` and `council` (see "ship").
