@@ -18,8 +18,9 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
   write it again afterwards.
 - **On this PC since 19 November 2026** (npm globals without a vetting before that):
   - Codex CLI, `@openai/codex` 0.173.0 (2 December 2026), folder `codex-cli`, command `codex`: what T3 Code
-    starts. OSV-Scanner 2.7.1, Gitleaks 8.30.1 and Trivy 0.76.2 found nothing in the
-    2 December vetting. T3 Code started the pinned 0.173.0 app-server.
+    starts. OSV-Scanner 2.7.1 read seven packages and found no advisories. Gitleaks 8.30.1
+    with `--config` reported zero findings. Trivy 0.76.2 reported zero vulnerabilities and
+    secrets. T3 Code started the pinned 0.173.0 app-server.
   - TypeScript server: `typescript-language-server` 6.1.0 and `typescript` 6.0.3 in the
     folder `typescript-language-server`. The server starts the `tsserver` beside it;
     `typescript` 7 ships none, so it stays on 6.x, has no feed and moves with the server.
@@ -31,7 +32,7 @@ copy's program. The rule and the scanners: [connecting.md](connecting.md).
   sandbox run per package). OSV-Scanner read 7, 2, 2 and 82 packages and found no advisory;
   Trivy found none and no secret. Every sandbox run asked only the npm registry and left no
   process; Shopify's ran the `esbuild` install script; Codex wrote a lock file in its own
-  `~/.codex`. Gitleaks: 0 in Codex and the TypeScript folder; 6 in the Shopify CLI (an
+  `~/.codex`. Gitleaks: 0 in Codex 0.170.0 and the TypeScript folder; 6 in the Shopify CLI (an
   `apiKey` string in its error-reporting setup, five long identifiers in bundled code); 19 in
   pyright (lines of bundled type stubs: pywin32 18, paramiko 1). All are rule
   `generic-api-key`. The owner accepted both sets for these versions on 19 November 2026
