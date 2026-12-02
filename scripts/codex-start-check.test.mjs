@@ -929,6 +929,24 @@ test("only registered linked worktrees under top-level .claude/worktrees ignored
     refused(check(s, {}, { sha, origin: s.checkout }), "differs");
   }
 
+  // 1f. Refused when a nested .gitignore or .geminiignore exists in .claude/ or .claude/worktrees/,
+  //     or when the root ignore pattern has leading whitespace.
+  for (const nested of [".claude/.gitignore", ".claude/.geminiignore", ".claude/worktrees/.gitignore", ".claude/worktrees/.geminiignore"]) {
+    const { s, sha } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-nested-ignore");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "AGENTS.md", "nested ignore\n");
+    put(s.checkout, nested, "!worktrees/\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
+  {
+    const { s, sha } = makeIgnoredScene(".gitignore", " .claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "agent-leading-space");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "AGENTS.md", "leading space\n");
+    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+  }
+
   // Clean linked worktree checked directly passes.
   {
     const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");

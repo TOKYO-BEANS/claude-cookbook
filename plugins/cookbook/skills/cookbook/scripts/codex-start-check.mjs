@@ -312,7 +312,8 @@ const IGNORE_WORKTREES_LINES = new Set([
 function ignoresWorktrees(contents) {
   let ignored = false;
   for (const raw of contents.split(/\r?\n/)) {
-    const line = raw.trim();
+    // Gitignore ignores trailing unescaped spaces/tabs, never leading whitespace.
+    const line = raw.replace(/[ \t]+$/, "");
     if (!line || line.startsWith("#")) continue;
     if (line.startsWith("!")) {
       if (/\.claude|worktree|\*/i.test(line)) ignored = false;
@@ -324,7 +325,7 @@ function ignoresWorktrees(contents) {
 }
 function negatesWorktrees(contents) {
   for (const raw of contents.split(/\r?\n/)) {
-    const line = raw.trim();
+    const line = raw.replace(/[ \t]+$/, "");
     if (line.startsWith("!") && /\.claude|worktree|\*/i.test(line)) return true;
   }
   return false;
@@ -468,11 +469,20 @@ function inner({ repo, checkout, home, gh, path, now, maxMs }) {
 
   // Lazy check: only fetch root ignore blobs when a registered linked worktree is actually
   // found under `.claude/worktrees`. Both `.gitignore` and `.geminiignore` are verified
-  // byte-for-byte against GitHub's head so a local edit cannot hide unreviewed instructions.
+  // byte-for-byte against GitHub's head so a local edit cannot hide unreviewed instructions,
+  // and any nested ignore file in `.claude/` or `.claude/worktrees/` refuses the skip.
   let worktreesIgnoredCache = null;
   const canSkipWorktrees = () => {
     if (worktreesIgnoredCache !== null) return worktreesIgnoredCache;
     worktreesIgnoredCache = false;
+    for (const nested of [".claude/.gitignore", ".claude/.geminiignore", ".claude/worktrees/.gitignore", ".claude/worktrees/.geminiignore"]) {
+      try {
+        lstatSync(join(top, nested));
+        return false;
+      } catch (error) {
+        if (error?.code !== "ENOENT") return false;
+      }
+    }
     const readReviewedIgnore = (name) => {
       const full = join(top, name);
       let stat;
