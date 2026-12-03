@@ -520,6 +520,8 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     console.log(`Context-density check: ${report.files_scanned} files (${report.exempt_count} exempt) | hard_errors=${report.hard_errors} | drift_or_new=${report.drift_or_new} | needs_audit=${report.needs_audit} | bloat_warnings=${report.bloat_warnings}`);
     for (const f of report.findings) {
       if (f.errors.length) for (const e of f.errors) errors.push(`plugins/cookbook/${f.rel}: ${e}`);
+      else if (f.status === "UNTRACKED_NEW") errors.push(`plugins/cookbook/${f.rel}: untracked new Markdown file (compress, semantically audit per recipes/context-compression.md, and update plugins/cookbook/compression-manifest.json)`);
+      else if (f.status === "NEEDS_AUDIT") errors.push(`plugins/cookbook/${f.rel}: marked audited=false in plugins/cookbook/compression-manifest.json`);
       else console.log(`  [${f.status}] plugins/cookbook/${f.rel} (${f.est_tokens} tok, filler=${f.filler_hits})`);
     }
   }

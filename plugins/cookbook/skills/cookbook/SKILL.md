@@ -19,7 +19,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Plan, build, debug change | **Superpowers** skills | same steps inline | [building](recipes/building.md), [debugging](recipes/debugging.md) |
 | Long program-checked job: run until pass | **Claude Code** `/goal` | Stop hook with script check | [goal-runs](recipes/goal-runs.md) |
 | Several agents on one job | named **`sa-*`** workflows, within budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
-| Bounded side piece: edit, cited answer, read-only review or step | Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only if needing own checkout | [dispatch](recipes/dispatch.md) |
+| Bounded side piece: edit, cited answer, read-only review, read-only step | Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only if needing own checkout | [dispatch](recipes/dispatch.md) |
 | Teaming beside Claude (`TOKYO-BEANS/*`) | **Gemini** (4 Neon High), start check | **Claude Code** or **Codex** | [gemini](recipes/gemini.md), [teaming](recipes/gemini-teaming.md) |
 | Non-Claude second opinion (consult) on our work | **Codex**, T3 `delegate_task`: unattended on our repos after checks, or supervised. NEVER on outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
 | Where X defined, callers of Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |

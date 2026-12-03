@@ -11,8 +11,8 @@
   - `ai-review` comment for head commit exists & is != `review unavailable` (or fallback review of that commit stands in when reviewer API fails: [ai-review-fallback](ai-review-fallback.md); review runs once when asked & merge cmds ask: [ai-review](ai-review.md)).
   - Every high/medium finding is fixed or answered in PR.
   - No security review thread on PR is open.
-  - High finding still disputed after 2 replies -> owner.
-  - NEVER skip, weaken, or reword a check to get through.
+- **Disputed high finding:** still disputed after 2 replies -> owner.
+- **Checks inviolable:** NEVER skip, weaken, or reword a check to get through.
 - **Security findings:** FIXED in PR, NEVER answered away ("answered" is ONLY for non-security findings). Applies to review & scanner findings. Any security finding Claude would dispute, dismiss, or accept -> owner before merge. Model judgement NEVER clears a security finding.
 - **Security review threads stop merge:**
   - GitHub security review (`github-advanced-security`; turned off 17 November 2026, [review-threads](review-threads.md)) writes findings as PR review threads.
