@@ -1,17 +1,7 @@
 # Research across many pages (web batch): measuring a run
 
-6. Stages for checking a run: `search`, `fetch`, `judge`, `report` on one `--out` folder. To
-   measure it, label the fetched pages before `judge` (the labels never go to Jev), then
-   `score --out <run> --labels <labels.json>` (`{ "<url>": true | false }`) reports recall and
-   false `answers`.
+6. Check stages on one `--out` dir: `search`, `fetch`, `judge`, `report`. Measure: label fetched pages pre-`judge` (labels NEVER go to Jev), then `score --out <run> --labels <labels.json>` (`{ "<url>": true | false }`) -> recall & false `answers`.
 
-Tested on 5 November 2026 (jev-1.14.0): 20 URLs from one search, 19 scraped for 19 credits (one
-site failed and showed as an `error` row), two questions over the same pages, 38 labels made by a
-separate agent before judging. Recall was 18 of 18 and 12 of 12 relevant pages, with no false
-`answers`. In the second question 3 of the 15 pages to open were not relevant, all `uncertain`.
-The pages held about 460k tokens; the parts to open held 51k and 41k. Each judge pass used about
-630k Jev input tokens (about 160 requests). Two questions are a small test: before automating on
-the verdicts, score a labelled run in the new domain.
-
-A new domain was scored on 17 November 2026: the same judge on local logs, long files and chat
-transcripts missed its bar in four attempts and is not in the map ([pre-read](pre-read.md)).
+- **Test (5 November 2026, `jev-1.14.0`):** 20 URLs (1 search), 19 scraped / 19 credits (1 failed -> `error` row), 2 questions on same pages, 38 labels by separate agent pre-judge. Recall: 18/18 & 12/12 relevant, 0 false `answers`. Q2: 3/15 pages to open irrelevant, all `uncertain`. Volume: ~460k page tokens -> 51k & 41k to open; ~630k Jev input tokens (~160 req)/judge pass.
+- **Caveat:** 2 questions = small test -> score a labelled run in new domain before automating on verdicts.
+- **New domain (17 November 2026):** same judge on local logs, long files & chat transcripts missed its bar in 4 attempts -> NOT in map ([pre-read](pre-read.md)).

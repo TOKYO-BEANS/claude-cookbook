@@ -1,41 +1,19 @@
 # Agent configuration audit (AgentShield)
 
-- Scan a sanitized copy of the agent configuration, never the live one with secrets in it.
-- Findings are advisory: report what is new since the baseline; change nothing automatically.
-- **The scan** is `scripts/agentshield/` in the skill's folder (tests:
-  `scripts/agentshield.test.mjs` in the repository). `install.sh` copies it to
-  `~/.local/share/stack-atlas/agentshield`; the T3 task "AgentShield weekly scan" (Mondays
-  09:30) runs `scan.sh` there and triages by the rules in its prompt. A run checks the
-  installed copy against its pin (version, lockfile, every file); copies a fixed list of files
-  (own settings and instructions, MCP servers, installed plugins, each Desktop project's
-  instruction and settings files) with credential values taken out; puts the copy through
-  the sanitizer again, and anything it would still change stops the run; starts AgentShield
-  under Node's permission model (Node 25 or newer: no network, no child process, one output
-  folder), with `net-guard.mjs` counting the attempts it stops; deletes the copy; and writes
-  `new-findings.md`, which starts with `NEW_FINDINGS`, `RESOLVED_FINDINGS` and `MODE`
-  (`failed` from a run's start until it ends). One of the user's own four files left out
-  of the copy fails the run; any other file left out is counted in `SKIPPED`.
-- **No list of credential shapes is complete.** The copy is best effort; what the scanner
-  quotes is masked again, more strictly, before anything is written (`maskOutput`).
-- **AgentShield is a pinned copy** in `~/.local/share/agentshield`: `ecc-agentshield@1.6.0`
-  with zod, glob and minimatch overridden to their fixed versions (owner, 19 November 2026).
-  An update: `pinned-vet.sh`, `pinned-install.sh`, the version line in `scan.mjs` through a
-  pull request, then `scan.sh --pin`.
-- **The baseline is the owner's:** `scan.sh --rebaseline` only on the owner's yes, never in
-  a scheduled run (`--pin` neither). Without one a run reports the totals, the change since
-  the run before and the critical and high findings (`MODE: no-baseline`): the state since
-  19 November 2026, while the laptop is still being set up.
-- MCP servers, connectors and skills: `connector-register.md` in the skill's folder (read it 30
-  lines at a time) lists what loads in
-  every session, its calls over 30 days and the route from the order in [connecting.md](connecting.md). Redo it once a quarter and after adding a plugin or connector, with
-  `scripts/usage-census.mjs` in the skill's folder (each `tool_use` id once: a count without that ran
-  42.5% high). Flag a server that loads twice (a plugin copy and a connector copy), a server whose
-  own instructions say it is deprecated, a large server only some projects use, and a server whose
-  job a CLI already in the stack does (`gh` instead of the GitHub MCP; the `rea`, `firecrawl` and
-  `parallel-cli` command lines). Each removal or scope change is standing configuration: the owner
-  decides it. Measure the start before and after, as the register's last section says.
-- Skills cost their description in every session: propose `"name-only"` in `skillOverrides` for a
-  rarely used personal or bundled skill. A plugin's skills follow the plugin's scope
-  (`enabledPlugins`, with `"<name>@synced"` for a plugin synced from claude.ai); `skillOverrides`
-  does not reach them. The owner decides.
-- Flag any `Write(...)` allow rule in a settings file: it never matches ([scripted-runs-rules.md](scripted-runs-rules.md)).
+- Scan a sanitized copy of agent cfg, NEVER live cfg w/ secrets.
+- Advisory only: report findings new since baseline; change nothing automatically.
+- **Scan (`scripts/agentshield/` in skill folder; tests `scripts/agentshield.test.mjs` in repo):** `install.sh` copies to `~/.local/share/stack-atlas/agentshield`. T3 task "AgentShield weekly scan" (Mondays 09:30) runs `scan.sh` there & triages per its prompt:
+  1. Verifies installed copy vs pin (version, lockfile, every file).
+  2. Copies fixed file list (own settings/instructions, MCP servers, installed plugins, each Desktop project's instruction/settings files) w/ cred values stripped.
+  3. Re-runs sanitizer on copy -> anything it would still change stops run.
+  4. Runs AgentShield under Node permission model (Node 25+: no network, no child process, 1 output folder); `net-guard.mjs` counts blocked attempts.
+  5. Deletes copy; writes `new-findings.md` starting w/ `NEW_FINDINGS`, `RESOLVED_FINDINGS`, `MODE` (`failed` from run start until end).
+  - Omitting any of user's own 4 files FAILS run; any other omitted file counts in `SKIPPED`.
+- **Masking caveat:** No cred-shape list is complete. Copy is best effort; scanner quotes are masked more strictly pre-write (`maskOutput`).
+- **Pinned copy (`~/.local/share/agentshield`):** `ecc-agentshield@1.6.0` w/ `zod`, `glob`, `minimatch` overridden to fixed versions (owner, 19 November 2026). Update: `pinned-vet.sh` -> `pinned-install.sh` -> `scan.mjs` version line via PR -> `scan.sh --pin`.
+- **Baseline (owner-owned):** `scan.sh --rebaseline` ONLY on owner's yes. NEVER run `scan.sh --rebaseline` or `scan.sh --pin` in a scheduled run. Without baseline (`MODE: no-baseline`, state since 19 November 2026 while laptop setup continues), run reports totals, delta vs prior run, and critical + high findings.
+- **MCP servers, connectors, & skills:** `connector-register.md` in skill folder (read 30 lines at a time) lists every-session loads, 30-day calls, and route per [connecting.md](connecting.md). Redo quarterly & after adding a plugin/connector w/ `scripts/usage-census.mjs` in skill folder (count each `tool_use` id once; w/o that, ran 42.5% high).
+  - Flag: server loaded twice (plugin + connector copy), server whose instructions say deprecated, large server only some projects use, server duplicated by stack CLI (`gh` vs GitHub MCP; `rea`, `firecrawl`, `parallel-cli`).
+  - Removal/scope change = standing cfg -> owner decides. Measure startup before & after (per register's last section).
+- **Skill cost:** Skills cost `description` every session -> propose `"name-only"` in `skillOverrides` for rarely used personal/bundled skills. Plugin skills follow `enabledPlugins` (`"<name>@synced"` for claude.ai-synced plugins); `skillOverrides` does NOT reach them. Owner decides.
+- **Settings check:** Flag any `Write(...)` allow rule in settings: NEVER matches ([scripted-runs-rules.md](scripted-runs-rules.md)).

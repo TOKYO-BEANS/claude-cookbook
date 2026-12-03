@@ -1,58 +1,34 @@
 # PostHog: the privacy setup for any product
 
-The rule for every product that sends to PostHog ([posthog](posthog.md)), from the pilot of
-1 December 2026. By default the browser SDK sends page addresses and titles, and replays
-carry every element attribute. A setup counts only once a test has captured every request
-the page made and read it, decompressed, with nothing private in it.
+Rule for every product sending to PostHog ([posthog](posthog.md)), from 1 December 2026 pilot. Default browser SDK sends page URLs & titles, and replays carry all element attributes. Setup counts ONLY after a test captures every page request, decompresses it, and verifies zero private data.
 
 ## The big lesson
 
-`posthog-js` compresses full replay snapshots **before** `before_send` runs, so a scrub in
-`before_send` never sees them. The pilot caught a leak that way and deleted the recording.
-Masking has to happen where the replay is recorded, and compression has to be off so the
-test can read what is sent.
+`posthog-js` compresses full replay snapshots **before** `before_send` runs, so `before_send` NEVER sees them (pilot caught a leak this way & deleted the recording). Mask where replay is recorded AND turn compression off so tests can read payloads.
 
 ## The setup (all of it, in every product)
 
-- **Page addresses:** `get_current_url` returns a page name, never `location.href`.
-- **`before_send`:** scrubs addresses, titles, referrers and any free text from every
-  event it sees (it does not see compressed replays, above).
-- **Text and attributes:** `mask_all_text: true`, `mask_all_element_attributes: true`.
-- **Replay:** `session_recording` with `maskAllInputs: true`, `maskTextSelector: '*'`, a
-  `maskAttributeFn` that keeps only layout attributes and blanks the rest, and
-  `compress_events: false`.
-- **Logs and metrics:** `logs: { beforeSend: () => null }` and
-  `metrics: { beforeSend: () => null }`. The project's remote config can switch console-log
-  capture on, and that path reads `location.href`.
-- **Flags on first load:** `advanced_disable_feature_flags_on_first_load: true`, with the
-  initial person properties overwritten, so the first flag request carries no address.
-- **The script:** the `array.full.no-external.js` bundle, at a pinned version, served from
-  our own folder with an SRI hash. No loader that fetches more code from PostHog.
-- **CSP:** `script-src` names only the pinned folder; `connect-src` only PostHog EU's hosts.
-  Nothing else.
+- **Page URLs:** `get_current_url` returns page name, NEVER `location.href`.
+- **`before_send`:** scrubs URLs/addresses, titles, referrers, and free text from every event it sees (does NOT see compressed replays).
+- **Text & attributes:** `mask_all_text: true`, `mask_all_element_attributes: true`.
+- **Replay:** `session_recording` w/ `maskAllInputs: true`, `maskTextSelector: '*'`, `maskAttributeFn` keeping ONLY layout attributes (blanking rest), and `compress_events: false`.
+- **Logs & metrics:** `logs: { beforeSend: () => null }`, `metrics: { beforeSend: () => null }` (why: remote project cfg can switch console-log capture on, which reads `location.href`).
+- **Flags on first load:** `advanced_disable_feature_flags_on_first_load: true` + overwrite initial person properties (why: keeps URL out of first flag request).
+- **Script:** pinned `array.full.no-external.js` bundle served from our own dir w/ SRI hash. NO loader fetching more code from PostHog.
+- **CSP:** `script-src` = ONLY pinned dir; `connect-src` = ONLY PostHog EU hosts. Nothing else.
 
 ## Proving it
 
-- Capture every request the page sends (the harness's network log or a local proxy),
-  decompress each body and search it for addresses, titles, names, emails and form input.
-  A finding is a leak: stop sending at once (turn capture or replay off in the project),
-  ask the owner straight away before deleting anything, fix, capture again.
-- Playwright's request blocking does not catch `navigator.sendBeacon`: a harness meant to
-  send nothing still sends on unload. Block at the network (a proxy or a CSP), not only in
-  the browser driver.
-- Every SDK update and every new PostHog product switched on in a project (replay, logs,
-  surveys, flags) is captured and read again before it ships.
+- Capture every request (harness network log or local proxy), decompress every body, and search for URLs/addresses, titles, names, emails, form input.
+- **Leak found -> STOP:** stop sending immediately (disable capture/replay in project), ask owner straight away BEFORE deleting anything, fix, then re-capture.
+- Playwright request blocking does NOT catch `navigator.sendBeacon` (why: send-nothing harness still sends on unload) -> block at network (proxy or CSP), NOT only browser driver.
+- Re-capture & inspect before shipping EVERY SDK update and EVERY newly enabled PostHog product (replay, logs, surveys, flags).
 
 ## Consent on customer sites
 
-- A site for customers asks before anything that follows one visitor. With no banner, use
-  `cookieless_mode: "always"`: no cookies or browser storage, visitors counted by a hash
-  made on PostHog's servers. With a banner, `cookieless_mode: "on_reject"`, and the
-  banner's choice calls `posthog.opt_in_capturing()` or `opt_out_capturing()`. Until one
-  runs, nothing is sent. Never combine it with `opt_out_capturing_by_default: true`: a
-  visitor with no choice then sends cookieless events at once.
-- Cookieless mode also has to be switched on in the project's settings, or PostHog drops
-  those events.
-- Replays, surveys and per-person flags follow one visitor: only after the yes.
-- Which mode a site uses, and the banner's text, is a change customers see: the site's
-  visual check or the owner, as [visual-check](visual-check.md) says.
+- Customer site MUST ask before anything tracking 1 visitor:
+  - No banner: `cookieless_mode: "always"` (no cookies or browser storage; visitors counted by PostHog server-side hash).
+  - With banner: `cookieless_mode: "on_reject"`, banner calls `posthog.opt_in_capturing()` or `opt_out_capturing()`. Nothing is sent until one runs. NEVER combine w/ `opt_out_capturing_by_default: true` (why: visitor w/ no choice then sends cookieless events immediately).
+- Also enable cookieless mode in project settings (why: otherwise PostHog drops those events).
+- Replays, surveys, per-person flags follow 1 visitor -> ONLY after yes.
+- Mode choice & banner text = customer-visible change -> site visual check or owner per [visual-check](visual-check.md).

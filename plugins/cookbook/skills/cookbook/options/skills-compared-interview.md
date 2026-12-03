@@ -1,44 +1,27 @@
 # Options weighed: the `mattpocock/skills` interview, read against the numbers
 
-The third page of [skills compared](skills-compared.md). The author spoke about the set for
-two hours (NetworkChuck, published 20 November 2026, `youtube.com/watch?v=mU8WKII1gpk`).
-Read whole on 23 November 2026 from the video's captions. A number in brackets is the
-minute.
+Page 3 of [skills compared](skills-compared.md). Author's 2-hr interview (NetworkChuck, pub 20 Nov 2026, `youtube.com/watch?v=mU8WKII1gpk`), read whole from captions 23 Nov 2026; `(N)` = minute.
 
-**What he claims:**
+**His claims:**
+- Agents excel at single tasks (sergeant's battle) but fail long-view (general's war): trained/scored on single tasks -> long-view mistakes return months later (5-8); code degrades run by run unless kept in order.
+- Skills make agents do that upkeep; a harness could do it w/o a person (73).
+- Does not measure skills (too hard, too dear). Relies on user reports (81-83).
 
-- An agent is good at the task in hand (the sergeant's battle) and poor at the long view
-  (the general's war): it is trained and scored on single tasks, and a long-view mistake
-  comes back months later (5 to 8). The code is what the next agent works in, so it gets
-  worse run by run unless someone keeps it in order.
-- The skills are there to make the agent do that keeping. A harness could do it with no
-  person, he adds (73).
-- He does not measure the skills: too hard and too dear. His check is what users report
-  (81 to 83).
-
-**What that does to our result.** No number in the table changes, and no skill replaces an
-owner. But one-task runs are the scoring he describes: they show what a skill adds to one
-task, nothing about a repository a year on. Neither side has numbers for that.
+**Impact on our result:** no table number changes, no skill replaces an owner. 1-task runs match his critique: show 1-task gain, nothing about a repo a year on. Neither side has numbers for that.
 
 | His long-run habit | Here |
 | --- | --- |
-| A review comment becomes a lint rule or a test before a rule to read (51, 85) | The same order: [learning-loop](../recipes/learning-loop.md) |
-| A pull request names its merge danger: the door, the blast radius (40) | `pr-text` |
-| Small contexts: a session per ticket (25 to 28) | One job per chat, the owner's rule |
-| Types, tests and linters as the agent's own feedback (48 to 50) | CI and CodeQL on every pull request |
-| A structure review that finds shallow modules (56, 61) | [architecture-review](../recipes/architecture-review.md): its first candidate is built |
-| That review daily, opening a pull request, one in five sampled (62) | Not taken: ours starts on a sign in the code, a walk is about 142,000 tokens, and the first repository has candidates waiting |
-| A word list and decision records per repository (14 to 23) | Not taken: `domain-modeling` showed no gain on one task and was not run for longer. A handoff holds the decisions |
-| Medium effort for all but verification, web research and debugging (30 to 32, 47) | Not measured here: [model-budget](../recipes/model-budget.md) decides |
+| Review comment -> lint rule or test before rule to read (51, 85) | Same order: [learning-loop](../recipes/learning-loop.md) |
+| PR names merge danger: door, blast radius (40) | `pr-text` |
+| Small contexts: 1 session/ticket (25-28) | 1 job/chat (owner rule) |
+| Types, tests, linters as agent feedback (48-50) | CI & CodeQL on every PR |
+| Structure review finding shallow modules (56, 61) | [architecture-review](../recipes/architecture-review.md): 1st candidate built |
+| Daily structure review opening PR, 1-in-5 sampled (62) | Not taken: ours triggers on code sign, 1 walk ~142,000 tokens, 1st repo has candidates waiting |
+| Word list & decision records/repo (14-23) | Not taken: `domain-modeling` showed no 1-task gain & was not run longer. Handoff holds decisions |
+| Medium effort except verification, web research, debugging (30-32, 47) | Not measured here: [model-budget](../recipes/model-budget.md) decides |
 
-**His setting is not ours:** personal software, no security work of his own, and a person
-who reads the one-way doors (47, 80). Here no person reads the code, so the keeping is a
-tool's job and needs a trigger. That makes the structure review's built result worth more
-than the table.
+**Setting gap:** his = personal software, no security work, person reads one-way doors (47, 80). Ours = no person reads code -> upkeep is a tool's job and needs a trigger, making structure review's built result worth more than the table.
 
-**What would measure the long run:** the same files before and after a built candidate:
-tokens per pull request, files the review could not read, defects found later. Nobody is on
-it.
+**To measure long run:** same files before/after a built candidate (tokens/PR, files review could not read, defects found later). Nobody is on it.
 
-Evidence: `~/.local/share/claude-cookbook/evidence/2026-11-23-skills-compare/interview/`
-(the captions, the video's details and `transcript.txt`, a time mark per minute).
+Evidence: `~/.local/share/claude-cookbook/evidence/2026-11-23-skills-compare/interview/` (captions, video details, `transcript.txt` w/ 1 mark/min).

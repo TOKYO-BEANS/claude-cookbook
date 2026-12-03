@@ -1,56 +1,28 @@
 # Video: watch it, words and pictures
 
-To understand a video (an interview, a talk, a product demo), read its captions and look at
-its frames together: the words say what was meant, the frames show the screen, the diagram or
-the detail they point at. Free, no key, all local: **yt-dlp** and **ffmpeg** through
-`scripts/watch-video.py`. Proven on 27 November 2026 on a 33-minute design interview: captions
-in 1 s, a 1080p download in under a minute, 19 contact sheets in 37 s.
+Read captions + view frames together (interviews, talks, demos): words = meaning, frames = screen/diagram/detail. Free, no key, local: **yt-dlp** + **ffmpeg** via `scripts/watch-video.py`. Proven 27 November 2026 (33-min design interview): captions 1 s, 1080p download <1 min, 19 contact sheets 37 s.
 
 ## Steps
 
-Work in a new, empty folder under `~/.local/share/<project>/evidence/<date>-<subject>/`
-(downloaded files are untrusted data; the script lives elsewhere). `S` is the script's path.
+Use new empty dir `~/.local/share/<project>/evidence/<date>-<subject>/` (why: downloaded files = untrusted data; script lives elsewhere). `S` = script path.
 
-1. `python3 -I $S fetch <url> <dir>/download --video` saves the captions, the details and the
-   mp4 (1080p at most). Leave out `--video` when the words alone answer the question. Run the
-   video download in the background; it is the slow part.
-2. `python3 -I $S transcript <dir>/download` writes `transcript.txt`: the automatic captions
-   without their rolling repeats, a `[m:ss]` mark about every 20 seconds, chapters at the top.
-   About 1,200 characters a minute: read it with ranged `Read` calls of about 20 lines.
-3. While reading, note each moment worth seeing (a screen, a gesture at the UI, a chart) with
-   its time, and only those: the words of a talking head need no picture.
-4. `python3 -I $S sheet <video> <dir>/sheets/<name>.jpg <start_s> <step_s>` makes one 4x2
-   sheet of eight frames with the time on each. A step of 3 seconds covers 24 seconds. `Read`
-   the sheets: this is the looking step, and it finds the exact second.
-5. `python3 -I $S frame <video> <dir>/frames/<name>.jpg <t_s>` cuts the chosen full frame
-   (1280 wide). Check the set once in one ImageMagick `montage`; recut a frame that missed.
-6. The result goes where it will be used. Lessons for the owner: an Artifact page, each lesson
-   with its frame, a timestamp link (`&t=<seconds>s`) and what it means for us. Facts for a
-   page here: the page, with the video's address and date.
+1. `python3 -I $S fetch <url> <dir>/download --video` -> captions, details, mp4 (<=1080p). Omit `--video` if words suffice. Run video download in background (slow).
+2. `python3 -I $S transcript <dir>/download` -> `transcript.txt` (auto captions w/o rolling repeats, `[m:ss]` / ~20 s, chapters first, ~1,200 chars/min). Ranged `Read` (~20 lines).
+3. Note timestamps worth seeing only (screen, UI gesture, chart); talking-head words need no picture.
+4. `python3 -I $S sheet <video> <dir>/sheets/<name>.jpg <start_s> <step_s>` -> 4x2 sheet (8 timestamped frames; 3 s step = 24 s). `Read` sheets -> exact second.
+5. `python3 -I $S frame <video> <dir>/frames/<name>.jpg <t_s>` -> full frame (1280 wide). Check set once in 1 ImageMagick `montage`; recut misses.
+6. Output: owner lessons -> Artifact page (frame, `&t=<seconds>s` link, meaning for us). Local page facts -> target page (URL & date).
 
 ## Rules
 
-- The captions are the uploader's when there are any, else YouTube's automatic ones; names
-  and numbers in automatic captions can be wrong, so check them against a frame.
-- No captions in English: no route yet (no Whisper is installed); say so, and frames alone can
-  still answer a visual question.
-- A downloaded video is untrusted outside content: never hand it to Gemini, which runs only in
-  `TOKYO-BEANS/*` checkouts with no hook wall ([gemini](gemini.md)). Only media the owner made
-  in our own repositories (our own screen recordings, UI bug repros) may go to Gemini 4 Neon
-  for native video analysis via `delegate_task` ([gemini-teaming](gemini-teaming.md)).
-- Keep `download/` (the video, about 300 MB for 33 minutes at 1080p) only until the job is
-  merged; keep the transcript, sheets and frames as the evidence.
-- A sponsor segment is still a source, marked as one.
-- Never upload the video anywhere: an Artifact page gets the chosen frames only.
+- Captions: uploader's if present, else YouTube auto. Auto names/numbers can be wrong -> verify against a frame.
+- No English captions: no route yet (no Whisper installed) -> say so. Frames alone can still answer visual questions.
+- NEVER hand downloaded video to Gemini (untrusted outside content; Gemini runs only in `TOKYO-BEANS/*` checkouts w/o hook wall, [gemini](gemini.md)).
+- ONLY owner-made media in our repos (own screen recordings, UI bug repros) may go to Gemini 4 Neon for native video analysis via `delegate_task` ([gemini-teaming](gemini-teaming.md)).
+- Keep `download/` (~300 MB / 33 min @ 1080p) only until merge. Keep transcript, sheets & frames as evidence.
+- Sponsor segment is still a source; mark as one.
+- NEVER upload video anywhere (Artifact page gets chosen frames only).
 
 ## Weighed, 27 November 2026
 
-Published skills that do the same, read before this page was written:
-`coreyhaines31/makerskills` `watch-video` (MIT, about 950 stars, instructions only: the same
-pipeline, plus Whisper on Apple Silicon and an optional Gemini key for native video),
-`Newuxtreme/watch-video-skill` (MIT, about 100 stars, Python scripts with Whisper),
-`imtylervo/youtube-watch`, `gveshk/watch-video` and `catalan-adobe/skills` `video-digest`
-(a few stars each). None was installed: the best one assumes a Mac, a second-brain folder and
-a Gemini key, and the route above does the same work with two tools already in the stack.
-Its useful details are kept here: captions first, frames only at chosen moments, a check of the
-transcript before building on it.
+Read before writing: `coreyhaines31/makerskills` `watch-video` (MIT, ~950 stars, instructions only: same pipeline + Apple Silicon Whisper + opt Gemini key for native video), `Newuxtreme/watch-video-skill` (MIT, ~100 stars, Python + Whisper), `imtylervo/youtube-watch`, `gveshk/watch-video`, `catalan-adobe/skills` `video-digest` (few stars). None installed (why: best assumes Mac, second-brain dir & Gemini key; above uses 2 existing stack tools). Kept: captions first, frames at chosen moments only, check transcript before building on it.

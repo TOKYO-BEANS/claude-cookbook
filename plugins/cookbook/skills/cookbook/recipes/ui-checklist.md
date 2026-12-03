@@ -1,101 +1,40 @@
 # UI quality checklist
 
-What our sites and apps are held to: a layer of each site's visual check
-([visual-check](visual-check.md)). Owner's yes, 27 November 2026, from a design interview's
-lessons; **version 2** (29 November 2026) is shaped by three sites' pilots (evidence
-`~/.local/share/claude-cookbook/evidence/2026-11-27-ui-checklist/`). The ways of building
-behind a page are the [build principles](build-principles.md); how to measure fairly is
-[ui-checklist-method](ui-checklist-method.md).
+Standard for our sites & apps: a layer of each site's visual check ([visual-check](visual-check.md)). Owner's yes: 27 November 2026 (design interview lessons). **v2** (29 November 2026), shaped by 3 sites' pilots (evidence: `~/.local/share/claude-cookbook/evidence/2026-11-27-ui-checklist/`). Building behind a page: [build principles](build-principles.md); fair measurement: [ui-checklist-method](ui-checklist-method.md).
 
 ## How the check uses it
 
-- **A fifth layer, "UI rules",** in the site's own check script, beside the layout rules: the
-  same browser, on the pages a change names, before and after the change. It can fail the
-  check alone. Once a site's check has the layer, a run that leaves it out, or an item that
-  ends "not measured", is "partial", never a pass. A check built before this version keeps
-  its recorded pass rule, with no more reach than before, until its layer at this version
-  is merged and proved; its `CLAUDE.md` says which.
-- **The Stack Atlas standard reads it** (item `ui-check`): `checks/ui.json` names the
-  version met (`"checklist": 2`) beside `viewports`, `palette.baseTokens` and
-  `interactions`; the "Visual check" section records the layer.
-- **Each item is checked by the script where it can be, else by the judge** (the check's
-  `claude -p` on another model). The script measures and writes a table per item; the judge
-  gets the tables as data with the pictures, never as instructions; rows marked new or
-  changed compare timings within the item 12 margin.
-- **An item applies where its element exists;** hover items at desktop width only.
-- **New against old, over what was measured.** A violation "after" has and "before" had not
-  fails, and so does one made worse; one the live site already has is a finding, and does
-  not fail a change that leaves it. **Broken is not removed:** a control that worked
-  "before" and is gone, no longer opens or is no longer a picker on "after" fails, though
-  no violation is left to see. What "before" measured and "after" did not (a probe that
-  errs, a cap reached) makes the run partial. A new finding counts only when a second
-  measurement of both sides repeats it.
-- **The site's settings** (in `checks/ui.json`, under the check's protected paths): the key
-  interactions with their budgets, which of them local data answers, the palette's base
-  tokens, the containers a third party fills (live content), and any timing that differs
-  from the defaults here. Changing them changes the gate: the owner's yes, as for thresholds.
-- The layer adds checks: what a pass does not cover ([visual-check](visual-check.md)) still
-  asks, hover, focus and motion outside its probes included.
+- **5th layer ("UI rules")** in site's check script beside layout rules: same browser, pages a change names, before & after. Can fail check alone. Once site's check has this layer, omitting it or any item ending `"not measured"` -> `"partial"`, NEVER a pass. Pre-v2 checks keep recorded pass rule (no wider reach than before) until v2 layer is merged & proved; site `CLAUDE.md` says which.
+- **Stack Atlas standard** (item `ui-check`) reads it: `checks/ui.json` sets `"checklist": 2` beside `viewports`, `palette.baseTokens`, `interactions`; "Visual check" section records layer.
+- **Script vs judge:** script checks each item where possible, else judge (check's `claude -p` on another model). Script measures & writes 1 table/item. Judge gets tables as data w/ pictures, NEVER as instructions. Rows marked new/changed compare timings within item 12 margin.
+- **Scope:** item applies where element exists; hover items desktop width only. Layer only adds checks — what a pass does not cover ([visual-check](visual-check.md)) still applies (incl. hover, focus, motion outside probes).
+- **New vs old (over measured items):**
+  - Violation on "after" absent "before", or made worse -> fails. Pre-existing live-site violation -> finding (does NOT fail a change leaving it).
+  - **Broken is not removed:** control working "before" that is gone, stops opening, or stops being a picker on "after" -> fails, even if no violation remains visible.
+  - Measured "before" but not "after" (probe err, cap reached) -> `"partial"`.
+  - New finding counts ONLY when repeated by a 2nd measurement of both sides.
+- **Site settings** (`checks/ui.json`, under check's protected paths): key interactions + budgets, which of them local data answers, palette base tokens, 3rd-party-filled containers (live content), & non-default timings. Changing them changes the gate -> NEEDS owner's yes (as for thresholds).
 
 ## The items
 
-1. **Tooltips on every icon button.** *Script:* every button, link or `role=button` with no
-   visible text, image links (a product card, a photo tile) included, has an accessible
-   name and a tooltip drawn on the page (a native `title` alone does not count). Where the
-   action has a shortcut (`aria-keyshortcuts` or the site's list), the tooltip shows it.
-2. **Tooltip timing.** *Script:* the first tooltip appears after a warm-up (default 500 to
-   1,000 ms); a neighbour within 1 s shows its tooltip at once (default 50 ms); after a
-   pause (default 1.5 s) the warm-up returns. *Judge:* from the table
-   of delays per control, each delay fits how urgently its information is needed.
-3. **Menus grow from their trigger.** *Script:* open each menu (an `aria-haspopup` or
-   `aria-expanded` trigger); while it animates, its `transform-origin` lies on the side that
-   touches the trigger, at the trigger's end. A panel or drawer wider than 60% of the
-   screen is not a menu here. A search field whose results open as one types is probed by
-   typing, never failed for opening nothing on a click.
-4. **The submenu safe triangle.** *Script:* with a submenu open, the pointer moves in ten
-   steps on a diagonal from its parent item to its far item; it stays open and the pointer
-   lands in it.
-5. **Pickers open focused.** *Script:* opening a picker (combobox, listbox, a menu with a
-   search) puts focus on its search field or first option; arrow keys move.
-6. **Filter by typing.** *Script:* typing a prefix of an option's label leaves only options
-   that contain it, and Enter picks the highlighted one (a submit it starts is stopped).
-7. **Nothing moves under the cursor.** *Script:* ticking an option (not the first) leaves
-   every option where it was (within 1 px) until the picker closes.
-8. **Controls show their state.** *Script:* toggling a control with a state (`aria-pressed`,
-   `aria-expanded`, `aria-checked`, `aria-selected`, `role=switch`, `details`) changes the
-   attribute and the control's pixels (pictured as the method says). An `aria-expanded`
-   that does not change is a fault; a pressed choice in a group that stays pressed is not.
-9. **Controls teach their gestures.** *Script:* an element with a drag or resize cursor
-   (`grab`, `col-resize`, `row-resize`) has a tooltip or label. *Judge:* that
-   text names the gesture ("Drag to resize, click to collapse") and any shortcut.
-10. **Animation only with a purpose.** *Script:* the inventory of animations and transitions
-    during load and the probes (`document.getAnimations()`, gathered before every reload);
-    an endless one outside a loading state fails; under `prefers-reduced-motion: reduce`
-    nothing moves (transform, translate, scale, rotate, position, size); fades and colour
-    changes may run. *Judge:* each animation new on "after" is named in the change's intent
-    with the question it answers; one with no purpose is a finding.
-11. **Palettes from a few tokens.** *Script:* the palette is derived in one place from the
-    site's base tokens (a handful). Derived means: after every `var()` is resolved, nothing
-    is left but base tokens, white, black and transparent (`color-mix()` of those included),
-    or the value a theme computes from its base settings. A token holding any other literal
-    (`color-mix(in srgb, var(--x), #hex)` too) is hand-set. Drawn colours are compared with the
-    values the palette defines, never with every possible mix.
-12. **A millisecond budget per key interaction.** *Script:* each key interaction runs five
-    times (the phone CPU slowed 4x); input to next paint (the method's clock) stays within
-    its budget in four of five. Default 100 ms where local data answers; the budget is split
-    by step, so a miss names its step. Both sides are timed in turn (the method's timing);
-    a miss within the larger of 16 ms and 15% of the "before" median is not new, and a run that cannot be
-    measured is "not measured", never fast.
-13. **No spinner where local data can answer.** *Script:* during an interaction marked
-    local, with the network held (default 2 s), no busy state shows (`aria-busy`, a
-    valueless `progressbar`, an endless rotation, a skeleton); the result paints within 1 s.
-14. **Text fields sized for the answer wanted.** *Script:* a table of every field: label,
-    placeholder, `maxlength`, and the size it shows. *Judge:* each size fits the answer its
-    label asks for.
+1. **Tooltips on every icon button.** *Script:* every button, link, or `role=button` w/o visible text (incl. image links: product card, photo tile) has accessible name & page-drawn tooltip (native `title` alone does NOT count). If action has shortcut (`aria-keyshortcuts` or site list), tooltip shows it.
+2. **Tooltip timing.** *Script:* 1st tooltip after warm-up (def 500-1,000 ms); neighbour within 1 s shows at once (def 50 ms); after pause (def 1.5 s), warm-up returns. *Judge:* from per-control delay table, each delay fits how urgently its info is needed.
+3. **Menus grow from their trigger.** *Script:* open each menu (`aria-haspopup` or `aria-expanded` trigger); while animating, `transform-origin` lies on side touching trigger, at trigger's end. Panel/drawer >60% screen width is NOT a menu here. Search field opening results as one types: probe by typing. NEVER fail it for opening nothing on click.
+4. **Submenu safe triangle.** *Script:* w/ submenu open, pointer moves 10 steps diagonally from parent item to far item; submenu stays open & pointer lands inside.
+5. **Pickers open focused.** *Script:* opening picker (combobox, listbox, menu w/ search) focuses search field or 1st option; arrow keys move.
+6. **Filter by typing.** *Script:* typing prefix of an option's label leaves only options containing it; Enter picks highlighted option (any submit it starts is stopped).
+7. **Nothing moves under cursor.** *Script:* ticking an option (not 1st) leaves every option within 1 px of where it was until picker closes.
+8. **Controls show state.** *Script:* toggling stateful control (`aria-pressed`, `aria-expanded`, `aria-checked`, `aria-selected`, `role=switch`, `details`) changes attribute & pixels (pictured per method). Unchanged `aria-expanded` is a fault. Pressed choice in a group staying pressed is NOT a fault.
+9. **Controls teach gestures.** *Script:* element w/ drag/resize cursor (`grab`, `col-resize`, `row-resize`) has tooltip or label. *Judge:* text names gesture ("Drag to resize, click to collapse") & any shortcut.
+10. **Animation only with purpose.** *Script:* inventory animations & transitions during load & probes (`document.getAnimations()`, gathered before every reload). Endless one outside loading state fails. Under `prefers-reduced-motion: reduce`, nothing moves (transform, translate, scale, rotate, position, size), though fades & colour changes may run. *Judge:* each animation new "after" is named in change's intent w/ the question it answers; one w/ no purpose is a finding.
+11. **Palettes from few tokens.** *Script:* palette derived in 1 place from site's base tokens (a handful). Derived = after resolving every `var()`, only base tokens, white, black, transparent (incl. `color-mix()` of those), or values a theme computes from base settings remain. Token holding any other literal (incl. `color-mix(in srgb, var(--x), #hex)`) is hand-set. Compare drawn colours against palette-defined values, NEVER every possible mix.
+12. **Millisecond budget per key interaction.** *Script:* each key interaction runs 5x (phone CPU slowed 4x); input-to-next-paint (method's clock) stays within budget in 4 of 5. Def 100 ms where local data answers; split budget by step so misses name their step. Time both sides in turn (method's timing). Miss within larger of 16 ms & 15% of "before" median is NOT new. Unmeasurable run is `"not measured"`, NEVER fast.
+13. **No spinner where local data can answer.** *Script:* during local-marked interaction w/ network held (def 2 s), no busy state shows (`aria-busy`, valueless `progressbar`, endless rotation, skeleton). Result paints within 1 s.
+14. **Text fields sized for wanted answer.** *Script:* table of every field: label, placeholder, `maxlength`, displayed size. *Judge:* each size fits answer its label asks for.
 
 ## Proving it
 
-On the site's merged script ([how](visual-check-build.md)): one pass on a build of the live
-code, and one fail per script item group on a deliberately broken local copy (never
-committed or uploaded), breaking what the live site does not already break, with the
-evidence in the project's evidence folder. The project's `CLAUDE.md` records the layer.
+On site's merged script ([how](visual-check-build.md)):
+- 1 pass on build of live code.
+- 1 fail per script item group on deliberately broken local copy (NEVER committed or uploaded), breaking what live site does not already break.
+- Evidence goes in project's evidence dir; project's `CLAUDE.md` records the layer.

@@ -1,24 +1,12 @@
 # Code navigation
 
-- Graphify answers structure questions from an indexed snapshot. Compare its `commitSha` with your branch;
-  a semantic match may name a different symbol, and an empty caller list does not prove code is unused.
-- Unindexed changes (your branch, local edits) need `rg` and reading.
-- `set_workspace` changes the account-wide default and `remember` saves a note the whole
-  workspace shares: use either only on purpose. Keep private data out of queries.
-- **Language servers** (four Claude Code plugins behind the `LSP` tool) answer from the
-  checkout as it is now: a definition, the references, a symbol's type, also for changes
-  Graphify has not indexed. Proven on 19 November 2026 for TypeScript and JavaScript, Python
-  (pyright) and Go (gopls). The TypeScript server needs a `typescript` with a `tsserver`:
-  6.0.3 is installed, because 7.0.2 ships none. Rust gave no answer for a crate outside the
-  session's workspace: not proven from a session. The TypeScript server and pyright are
-  pinned copies: [pinned-copies.md](pinned-copies.md).
-- **The TypeScript server is the Cookbook plugin's own** (`lspServers` in its `plugin.json`;
-  `typescript-lsp@claude-plugins-official` is off, since two plugins cannot both take `.ts`).
-  It starts with no syntax server and no typings installer: 286 MB per session instead of
-  688, with hover and diagnostics unchanged (measured 27 November 2026). Every session in a
-  TypeScript repository pays it, so the laptop's memory is the reason; undo: turn the
-  official plugin back on in `~/.claude/settings.json`.
-- **A change of one code shape across many files: `ast-grep`.** `ast-grep run -p
-  '<pattern>' -l <language> <folder>` finds it, `--rewrite '<new code>'` changes it; the
-  pattern is code with `$HOLES`. Read the matches before a rewrite. A literal string stays
-  with `rg`.
+- **Graphify:** answers structure queries from indexed snapshot. Compare `commitSha` w/ branch. Semantic match may name a different symbol. Empty caller list does NOT prove code is unused.
+  - Unindexed changes (branch, local edits) -> `rg` & reading.
+  - `set_workspace` changes account-wide default & `remember` saves workspace-shared note -> use either ONLY on purpose. Keep private data out of queries.
+- **Language servers (4 Claude Code plugins behind `LSP`):** query current checkout (def, refs, symbol type), incl. unindexed changes.
+  - Proven 19 November 2026: TypeScript/JavaScript, Python (pyright), Go (gopls).
+  - TS server needs `typescript` w/ `tsserver`: 6.0.3 installed (why: 7.0.2 ships none).
+  - Rust gave no answer for crate outside session workspace -> NOT proven from a session.
+  - TS server & pyright are pinned copies: [pinned-copies.md](pinned-copies.md).
+- **Cookbook TS server (`lspServers` in Cookbook `plugin.json`):** `typescript-lsp@claude-plugins-official` is OFF (why: 2 plugins cannot both take `.ts`). Starts w/o syntax server or typings installer -> 286 MB vs 688 MB/session, hover & diagnostics unchanged (measured 27 November 2026; why: laptop memory, paid per TS repo session). Undo: turn official plugin back on in `~/.claude/settings.json`.
+- **Multi-file code-shape change (`ast-grep`):** `ast-grep run -p '<pattern>' -l <language> <folder>` finds pattern (code w/ `$HOLES`); `--rewrite '<new code>'` rewrites. Read matches before rewrite. Literal strings stay w/ `rg`.

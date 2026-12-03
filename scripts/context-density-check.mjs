@@ -1,0 +1,292 @@
+#!/usr/bin/env node
+// Zero-dependency context-density and compression-drift checker (Node >=24).
+// Verifies YAML frontmatter safety, typed-only skill flags, prose-bloat warnings,
+// and manifest hash tracking for owned instruction/recipe/skill Markdown files.
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+export const SPEC_VERSION = "lossless-pareto-v2";
+
+export const FILLER_PATTERNS = Object.freeze([
+  /\bin order to\b/gi,
+  /\bmake sure that you\b/gi,
+  /\byou should always make sure\b/gi,
+  /\bit is important to note that\b/gi,
+  /\bplease note that\b/gi,
+  /\bfor the purpose of\b/gi,
+  /\bwhen you need to\b/gi,
+  /\bwhenever you are about to\b/gi,
+]);
+
+export const TYPED_ONLY_ALLOWLIST = new Set(["ctx-doctor", "ctx-stats", "ctx-upgrade", "swarm"]);
+const EXCLUDE_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "dist", "build", "worktrees"]);
+
+export function normalizeLf(text) {
+  return String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+export function sha16(text) {
+  return createHash("sha256").update(normalizeLf(text), "utf8").digest("hex").slice(0, 16);
+}
+
+export function approxTokens(text) {
+  return Math.ceil(Buffer.byteLength(normalizeLf(text), "utf8") / 4);
+}
+
+export function checkFrontmatter(text) {
+  const errors = [];
+  const clean = normalizeLf(text);
+  const match = /^---\n([\s\S]*?)\n---\n/.exec(clean);
+  if (!match) return errors;
+  const fm = match[1];
+  const nameMatch = /^name:\s*(.*)$/m.exec(fm);
+  const skillName = nameMatch ? nameMatch[1].trim().replace(/^["']|["']$/g, "") : "";
+  if (/^disable-model-invocation:\s*true\s*$/m.test(fm) && !TYPED_ONLY_ALLOWLIST.has(skillName)) {
+    errors.push("frontmatter sets disable-model-invocation: true (owner types no skill names)");
+  }
+  const descMatch = /^description:\s*(.*)$/m.exec(fm);
+  if (descMatch) {
+    const val = descMatch[1].trim();
+    if (val && !/^["'>|]/.test(val) && (val.includes(": ") || val.includes(" #"))) {
+      errors.push("unquoted YAML description contains ': ' or ' #' (breaks YAML parsers)");
+    }
+  }
+  return errors;
+}
+
+export function countFillerHits(text) {
+  const clean = normalizeLf(text);
+  let hits = 0;
+  for (const re of FILLER_PATTERNS) {
+    const found = clean.match(re);
+    if (found) hits += found.length;
+  }
+  return hits;
+}
+
+export function walkMd(rootDir) {
+  const out = [];
+  function walk(dir) {
+    for (const ent of readdirSync(dir, { withFileTypes: true })) {
+      if (EXCLUDE_DIRS.has(ent.name)) continue;
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) walk(full);
+      else if (ent.isFile() && (ent.name.endsWith(".md") || ent.name.endsWith(".mdc"))) out.push(full);
+    }
+  }
+  walk(rootDir);
+  return out.sort();
+}
+
+export function parseManifest(manifestText) {
+  let parsed;
+  try {
+    parsed = JSON.parse(manifestText);
+  } catch {
+    return { manifest: null, errors: ["compression manifest does not parse as JSON"] };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { manifest: null, errors: ["compression manifest must be a JSON object"] };
+  }
+  if (!parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
+    return { manifest: null, errors: ["compression manifest must contain an 'entries' object"] };
+  }
+  const exempt = parsed.exempt && typeof parsed.exempt === "object" && !Array.isArray(parsed.exempt) ? parsed.exempt : {};
+  return {
+    manifest: {
+      version: parsed.version ?? 1,
+      spec: parsed.spec ?? SPEC_VERSION,
+      exempt,
+      entries: parsed.entries,
+    },
+    errors: [],
+  };
+}
+
+export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = false, today = new Date().toISOString().slice(0, 10) }) {
+  const exemptSet = new Set([...Object.keys(manifest.exempt ?? {}), ...cliExempt]);
+  const findings = [];
+  const nextEntries = {};
+  let totalBytes = 0;
+
+  for (const { rel, text } of files) {
+    const clean = normalizeLf(text);
+    const bytes = Buffer.byteLength(clean, "utf8");
+    totalBytes += bytes;
+    const hash = sha16(clean);
+    const estTok = approxTokens(clean);
+    const fmErrors = checkFrontmatter(clean);
+    const isExempt = exemptSet.has(rel);
+    const fillerHits = isExempt ? 0 : countFillerHits(clean);
+
+    let status = "OK";
+    if (isExempt) {
+      status = "EXEMPT";
+    } else {
+      const rec = manifest.entries[rel];
+      if (!rec) status = "UNTRACKED_NEW";
+      else if (rec.compressed_sha !== hash) status = "MODIFIED_OR_UPSTREAM_DRIFT";
+      else if (!rec.audited) status = "NEEDS_AUDIT";
+
+      if (initManifest) {
+        nextEntries[rel] = {
+          compressed_sha: hash,
+          bytes,
+          est_tokens: estTok,
+          audited: true,
+          updated_at: today,
+        };
+      }
+    }
+
+    const bloat = !isExempt && estTok >= 400 && fillerHits >= 3;
+    if (fmErrors.length || (!initManifest && !isExempt && status !== "OK") || bloat) {
+      findings.push({
+        rel,
+        status: initManifest && !isExempt ? "INITIALIZED" : status,
+        bytes,
+        est_tokens: estTok,
+        filler_hits: fillerHits,
+        errors: fmErrors,
+      });
+    }
+  }
+
+  const untrackedNew = findings.filter((f) => f.status === "UNTRACKED_NEW").length;
+  const modifiedDrift = findings.filter((f) => f.status === "MODIFIED_OR_UPSTREAM_DRIFT").length;
+  const report = {
+    files_scanned: files.length,
+    exempt_count: files.filter((f) => exemptSet.has(f.rel)).length,
+    total_bytes: totalBytes,
+    hard_errors: findings.filter((f) => f.errors.length > 0).length,
+    untracked_new: untrackedNew,
+    modified_drift: modifiedDrift,
+    drift_or_new: untrackedNew + modifiedDrift,
+    needs_audit: findings.filter((f) => f.status === "NEEDS_AUDIT").length,
+    bloat_warnings: findings.filter((f) => f.filler_hits >= 3).length,
+    findings,
+  };
+
+  const updatedManifest = initManifest
+    ? {
+        version: manifest.version ?? 1,
+        spec: SPEC_VERSION,
+        exempt: manifest.exempt ?? {},
+        entries: Object.fromEntries(Object.keys(nextEntries).sort().map((k) => [k, nextEntries[k]])),
+      }
+    : null;
+
+  return { report, updatedManifest };
+}
+
+function collectInputFiles({ roots, extraFiles, baseDir }) {
+  const seen = new Set();
+  const absFiles = [];
+  for (const r of roots) {
+    const absRoot = resolve(r);
+    if (!existsSync(absRoot)) throw new Error(`root does not exist: ${r}`);
+    for (const f of walkMd(absRoot)) {
+      if (!seen.has(f)) {
+        seen.add(f);
+        absFiles.push(f);
+      }
+    }
+  }
+  for (const f of extraFiles) {
+    const absFile = resolve(f);
+    if (!existsSync(absFile) || !statSync(absFile).isFile()) throw new Error(`file does not exist: ${f}`);
+    if (!seen.has(absFile)) {
+      seen.add(absFile);
+      absFiles.push(absFile);
+    }
+  }
+  const resolvedBase = resolve(baseDir ?? (roots.length === 1 && extraFiles.length === 0 ? roots[0] : "."));
+  return absFiles
+    .map((abs) => ({
+      rel: relative(resolvedBase, abs).replace(/\\/g, "/"),
+      text: readFileSync(abs, "utf8"),
+    }))
+    .sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+function parseArgs(argv) {
+  const opts = { roots: [], files: [], baseDir: null, manifestPath: null, cliExempt: [], initManifest: false, strict: false, asJson: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--root") opts.roots.push(argv[++i]);
+    else if (arg === "--file") opts.files.push(argv[++i]);
+    else if (arg === "--base") opts.baseDir = argv[++i];
+    else if (arg === "--manifest") opts.manifestPath = argv[++i];
+    else if (arg === "--exempt") opts.cliExempt.push(argv[++i]);
+    else if (arg === "--init-manifest") opts.initManifest = true;
+    else if (arg === "--strict") opts.strict = true;
+    else if (arg === "--json") opts.asJson = true;
+    else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (!opts.roots.length && !opts.files.length) opts.roots.push(".");
+  return opts;
+}
+
+function main() {
+  let opts;
+  try {
+    opts = parseArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`Context-density check error: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let manifest = { version: 1, spec: SPEC_VERSION, exempt: {}, entries: {} };
+  if (opts.manifestPath && existsSync(opts.manifestPath)) {
+    const parsed = parseManifest(readFileSync(opts.manifestPath, "utf8"));
+    if (parsed.errors.length) {
+      for (const e of parsed.errors) console.error(e);
+      process.exitCode = 1;
+      return;
+    }
+    manifest = parsed.manifest;
+  }
+
+  let inputFiles;
+  try {
+    inputFiles = collectInputFiles({ roots: opts.roots, extraFiles: opts.files, baseDir: opts.baseDir });
+  } catch (err) {
+    console.error(`Context-density check error: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const { report, updatedManifest } = evaluateFiles({
+    files: inputFiles,
+    manifest,
+    cliExempt: opts.cliExempt,
+    initManifest: opts.initManifest,
+  });
+
+  if (opts.initManifest && opts.manifestPath && updatedManifest) {
+    writeFileSync(opts.manifestPath, JSON.stringify(updatedManifest, null, 2) + "\n", "utf8");
+  }
+
+  const outputReport = { ...report, findings: report.findings.slice(0, 50) };
+  if (opts.asJson) {
+    console.log(JSON.stringify(outputReport, null, 2));
+  } else {
+    console.log(
+      `Context-density check: ${report.files_scanned} files (${report.exempt_count} exempt) | hard_errors=${report.hard_errors} | drift_or_new=${report.drift_or_new} | needs_audit=${report.needs_audit} | bloat_warnings=${report.bloat_warnings}`
+    );
+    for (const f of report.findings.slice(0, 20)) {
+      const msg = f.errors.length ? ` ${f.errors.join("; ")}` : "";
+      console.log(`  [${f.status}] ${f.rel} (${f.est_tokens} tok, filler=${f.filler_hits})${msg}`);
+    }
+  }
+
+  const strictFail = opts.strict && (report.drift_or_new > 0 || report.needs_audit > 0);
+  if (report.hard_errors > 0 || strictFail) process.exitCode = 1;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  main();
+}

@@ -1,45 +1,13 @@
 # Options weighed: reach outside
 
-Chosen by fit for the job on 15 November 2026.
+Chosen by fit, 15 Nov 2026.
 
-- **Facts and lookups: Parallel Search.** Several queries in one call, and excerpts that
-  usually answer without a fetch. Weighed: native web search (the fallback: no excerpts
-  ranked for the question); Exa, Tavily, Brave and Perplexity (the same job, another
-  vendor).
-- **Pages, PDFs, crawls, developer and paper indexes, typed records: Firecrawl.** One service
-  renders a JS-heavy page, parses a PDF, maps a site and holds the developer and research
-  indexes and Alexandria. Weighed: Parallel `web_fetch` (the fallback for one page); Jina
-  Reader (single pages only); `gh search` (the fallback for public code); Apify (outside
-  scrapers, same jobs).
-- **A cited answer from several sources: `sa-research`.** Parallel first, Firecrawl for gaps,
-  inside an agent budget. Weighed: Parallel Task and deep research (one vendor's synthesis,
-  priced per run: the fallback is its quick `web_research`); the bundled deep-research skill
-  (no budget).
-- **Operating a public page: Browserbase, by two routes.** The page runs in a cloud browser,
-  away from this PC and from any signed-in profile. From a script, or for one step: the
-  `browse` CLI, which adds nothing to a session. Several steps: Stagehand, the same cloud
-  browser as an MCP server, in a child session since 17 November 2026. On the same four screenshots one Stagehand call
-  took 8 seconds and one browser minute; nine `browse` commands took 137 seconds and two.
-  Its price: a child session's start-up, and a source build the update check cannot follow. The visual check uses neither. The owner chose on
-  15 November 2026 to keep Stagehand for "In-session browser work". Weighed:
-  - the built-in browser (holds the owner's signed-in sessions: keep unknown pages out of it);
-  - Playwright MCP and Chrome DevTools MCP (a local browser on this PC, and a server in every
-    session);
-  - the Chrome extension and computer use (they act in the owner's own browser and desktop).
-- **A site that needs a sign-in: agent-browser with the Proton Pass vault.** Its own local
-  browser profile, a login filled without the secret entering the conversation, and a vault
-  that holds only what Claude may use. Weighed: the built-in browser (the fallback, when only
-  the owner can sign in); a cloud browser (never: a login does not go into a recorded cloud
-  session); 1Password and Bitwarden CLIs (the same job; the owner already uses Proton).
-- **Keys and tokens: the OS key store** (GNOME Keyring; DPAPI on Windows before). Unlocked
-  at sign-in, then any process of this user can read it, as with DPAPI; a key reaches one
-  process at run time. Weighed: `.env` files and environment variables (plain text); a
-  hosted secrets manager (production secrets).
-- **Google accounts: the `google` command with gws.** One consent per account, then
-  short-lived tokens, for any Google API. Weighed: Google's MCP connectors (a server per
-  product); gws's own sign-in (keeps a second copy of the grant, one account only).
-- **Code away from this PC: Depot sandboxes**, billed per vCPU-second on the CI plan, through
-  one script ([why](sandboxes.md)). Weighed: boat (until 26 November 2026); Cloudflare
-  Sandbox (needs a Worker); E2B, Daytona, Modal (an SDK); Codespaces; Docker here.
-- **SEO: OpenSEO.** Keyword, backlink and audit data with Search Console intake, in skills.
-  Weighed: Ahrefs and Semrush (subscriptions for the same data).
+- **Facts & lookups: Parallel Search** — several queries/call; excerpts usually answer without fetch. Alt: native web search (fallback: no question-ranked excerpts); Exa, Tavily, Brave, Perplexity (same job, other vendor).
+- **Pages, PDFs, crawls, dev/paper indexes, typed records: Firecrawl** — 1 service renders JS-heavy pages, parses PDFs, maps sites, holds dev/research indexes & Alexandria. Alt: Parallel `web_fetch` (1-page fallback); Jina Reader (single pages only); `gh search` (public-code fallback); Apify (outside scrapers, same jobs).
+- **Multi-source cited answer: `sa-research`** — Parallel first, Firecrawl for gaps, inside agent budget. Alt: Parallel Task & deep research (1-vendor synthesis, priced/run; fallback: quick `web_research`); bundled deep-research skill (no budget).
+- **Operating public page: Browserbase (2 routes)** — cloud browser away from this PC & any signed-in profile. Script or 1 step: `browse` CLI (adds nothing to session). Several steps: Stagehand (same cloud browser as MCP, child session since 17 Nov 2026). Same 4 screenshots: 1 Stagehand call = 8s, 1 browser min vs 9 `browse` cmds = 137s, 2 min. Price: child startup & source build update check cannot follow. Visual check uses neither. Owner kept Stagehand (15 Nov 2026) for "In-session browser work". Alt: built-in browser (holds owner's signed-in sessions -> keep unknown pages out); Playwright & Chrome DevTools MCPs (local browser on this PC, server every session); Chrome extension & computer use (act in owner's browser & desktop).
+- **Sign-in site: agent-browser + Proton Pass vault** — own local profile, fills login without secret entering conversation, vault holds only what Claude may use. Alt: built-in browser (fallback when only owner can sign in); cloud browser (NEVER because login must not enter recorded cloud session); 1Password & Bitwarden CLIs (same job; owner uses Proton).
+- **Keys & tokens: OS key store** (GNOME Keyring; Windows DPAPI before) — unlocked at sign-in so any process of this user can read it (as with DPAPI); key reaches 1 process at runtime. Alt: `.env` files & env vars (plain text); hosted secrets manager (production secrets).
+- **Google accounts: `google` cmd + gws** — 1 consent/account -> short-lived tokens for any Google API. Alt: Google MCP connectors (server/product); gws own sign-in (2nd grant copy, 1 account only).
+- **Off-PC code: Depot sandboxes** — billed per vCPU-s on CI plan via 1 script ([why](sandboxes.md)). Alt: boat (until 26 Nov 2026); Cloudflare Sandbox (needs Worker); E2B, Daytona, Modal (SDK); Codespaces; local Docker.
+- **SEO: OpenSEO** — keyword, backlink & audit data with Search Console intake in skills. Alt: Ahrefs & Semrush (subscriptions for same data).

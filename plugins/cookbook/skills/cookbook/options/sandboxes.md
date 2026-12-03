@@ -1,64 +1,25 @@
 # Options weighed: cloud sandboxes, boat or Depot
 
-**Decision, 26 November 2026: Depot sandboxes, and boat is cancelled.** The owner's yes in
-the "Reduce Costs and Improve Workflows" chat. boat cost USD 20 a month (plus USD 30 a month
-for its AI credentials proxy, switched off that day), and the stack used 1.6% of its plan
-(10,725 of 2,000,000 seconds in ten days). Depot is already paid per use for CI.
+- **Decision (26 Nov 2026): Depot sandboxes; boat cancelled** (owner yes, "Reduce Costs and Improve Workflows" chat). boat: USD 20/month (+ USD 30/month AI cred proxy, switched off that day); used 1.6% of plan (10,725/2,000,000 s in 10 days). Depot already paid per use for CI.
+- **Measured (20 Nov 2026):** repo suite at `main` (745 tests incl. install), Node 24, 5 runs each, medians:
 
-**Measured on 20 November 2026**, this repository's suite at `main` (745 tests, the install
-included), Node 24 on both, five runs each, medians:
-
-| | Wall time | Boot | Upload | Tests alone | Cost a run |
+| Sandbox | Wall | Boot | Upload | Tests | Cost/run |
 | --- | --- | --- | --- | --- | --- |
-| boat `default`, through `boat-run.mjs` | 15.4 s | 2.0 s | in the wall time | 7.8 s | USD 0.0001 |
-| Depot sandbox, 4 vCPU | 19.8 s | 2.4 s | 8.1 s | 6.6 s | USD 0.0039 |
-| Depot sandbox, 2 vCPU | 31.3 s | 2.9 s | 8.0 s | 18.8 s | USD 0.0031 |
+| boat `default` (`boat-run.mjs`) | 15.4 s | 2.0 s | in wall | 7.8 s | USD 0.0001 |
+| Depot 4 vCPU | 19.8 s | 2.4 s | 8.1 s | 6.6 s | USD 0.0039 |
+| Depot 2 vCPU | 31.3 s | 2.9 s | 8.0 s | 18.8 s | USD 0.0031 |
 
-At the use measured (about 30 runs a day), Depot comes to well under a dollar a month
-against boat's USD 20. A gzip upload cut Depot's upload; the runs through `sandbox-run.mjs`
-on 26 November are in that day's handoff entry. Depot's cost is its own record of each
-sandbox (created to stopped) times vCPUs at USD 0.00005 a vCPU-second, the rate that
-reproduced October's invoice ([CI page](ci-depot-vs-blacksmith.md)).
+  At ~30 runs/day, Depot is well under USD 1/month vs boat USD 20. Gzip cut Depot upload (26 Nov `sandbox-run.mjs` runs in that day's handoff). Cost = Depot record (created->stopped) * vCPUs * USD 0.00005/vCPU-s (reproduced October invoice, [CI page](ci-depot-vs-blacksmith.md)).
+- **Kept from boat in `sandbox-run.mjs`:** upload scan, upload list, data-shaped file stop, spend guard (Depot-record ledger, USD 10/month), timeout, 10 concurrent, stop every sandbox. Created off org tailnet, no Depot Cache creds, no CI secret.
+- **Claude job (moved 27 Nov 2026):** boat AI cred proxy kept plan sign-in out of sandbox. Depot Managed Agents for Claude Code needs Team/Enterprise + self-hosted envs (owner has Max); host-bound secrets (gateway fills value; sandbox never holds it) exist only there. Its Claude Managed Agents route bills API key -> NEVER (plan-only rule). Plain sandbox runs `claude -p` with plan token as readable var: owner chose against 20 Nov, approved 27 Nov ("we put the claude subscription token on Depot then, and use opus 5.5 high") to spare laptop memory. Depot-only token, sent with job cmd only ([sandboxes-claude](../recipes/sandboxes-claude.md)).
+- **Weigh again** if owner moves to Claude Team/Enterprise or Depot offers host-bound secrets to plain sandboxes (token can stay out).
+- **Whole chats: boat (trial & kept 27 Nov 2026)** — owner yes on boat plan & wallet ([the page](../recipes/sandboxes-boat-chat.md)). Measured 27 Nov (22 workdays/month, 3 h model work/day):
 
-**What boat had that the move had to keep**, now in `sandbox-run.mjs`: the scan of the
-upload, the upload list and the data-shaped file stop, a spend guard (a ledger of Depot's
-records, USD 10 a month), a timeout, ten at once, and a stop of every sandbox. A sandbox is
-created off the org's tailnet and without Depot Cache's credentials, and gets no CI secret.
-
-**The Claude job: moved on 27 November 2026.** boat's AI credentials proxy kept the plan's
-sign-in out of the sandbox. Depot's Managed Agents route for Claude Code needs a Claude Team or
-Enterprise plan with self-hosted environments (the owner's is Max), and its host-bound secrets
-(a gateway fills the value in, the sandbox never holds it) exist only for those connections.
-Its Claude Managed Agents route bills an API key: never, by the plan-only rule. So a plain
-sandbox runs `claude -p` with the plan token as a readable variable. The owner chose against
-that on 20 November and for it on 27 November ("we put the claude subscription token on Depot
-then, and use opus 5.5 high"), to spare the laptop's memory. The token is one made for Depot
-alone, sent with the job's command only ([sandboxes-claude](../recipes/sandboxes-claude.md)).
-
-**Weigh again** if the owner moves to a Claude Team or Enterprise plan, or if Depot offers
-host-bound secrets to plain sandboxes: then the token can stay out.
-
-**Whole chats: boat, a trial from 27 November 2026, kept the same day** (owner's yes, on boat's
-plan and wallet; [the page](../recipes/sandboxes-boat-chat.md)). Measured that day,
-for a month of 22 workdays with 3 hours of the model working each:
-
-| | Machine | Claude | Token in the sandbox | Idle hours |
+| Setup | Machine | Claude | Token in sandbox | Idle |
 | --- | --- | --- | --- | --- |
-| boat `small`, T3 linked | inside the USD 20 plan | proxy: USD 1 a day plus USD 1 per 1,000 requests (about USD 51) | no, placeholders | stopped (1 s resume), free |
-| Depot `small`, a long-lived sandbox | USD 0.36 an hour (8 hours: about USD 63) | the plan, no fee | yes, readable | billed while it runs; no stop with memory measured |
+| boat `small`, T3 linked | in USD 20 plan | proxy: USD 1/day + USD 1/1000 req (~USD 51) | no, placeholders | stopped (1 s resume), free |
+| Depot `small`, long-lived | USD 0.36/h (8 h: ~USD 63) | plan, no fee | yes, readable | billed while running; no stop with memory measured |
 
-boat: about USD 71 a month, keeping the plan; Depot: about USD 63, with the token in the
-sandbox. Both spare the laptop the same memory. The owner kept boat on 27 November 2026
-("option 2"): the plan renews monthly (USD 20, next 16 December), for the chats that suit it
-and whenever the laptop nears its limits.
-
-**Snapshots of the chat sandbox: weighed, not built** (owner, question dialog, 27 November
-2026). `up` resumes the stopped sandbox in about 10 s and makes a new one in about 30 s; a
-snapshot would help only a new one (a failed sandbox, the 14-day hold run out, a second
-sandbox): about 20 s, a few times a month. Against it: a snapshot taken after `up` carries
-the T3 server's identity and link, so it must be taken before linking, and it is stale after
-every T3 update. The 17 November measurement for test runs (0.6 to 0.8 s a run) is in
-`handoff/2026-11-17-boat-snapshots.md`. Weigh it again if `up` of a new sandbox passes a minute.
-
-Evidence: `~/.local/share/claude-cookbook/evidence/2026-11-20-depot-vs-boat/` and
-`~/.local/share/claude-cookbook/evidence/2026-11-26-depot-sandboxes/`.
+  boat ~USD 71/month (keeps plan) vs Depot ~USD 63 (token in sandbox); both spare same laptop memory. Owner kept boat 27 Nov 2026 ("option 2"): renews monthly (USD 20, next 16 Dec) for suitable chats & when laptop nears limits.
+- **Chat sandbox snapshots: weighed, not built** (owner, question dialog, 27 Nov 2026). `up` resumes stopped in ~10 s, makes new in ~30 s; snapshot helps only new ones (failed, 14-day hold expired, 2nd sandbox): ~20 s saved, few times/month. Against: post-`up` snapshot carries T3 server identity & link (must take before linking) & goes stale after every T3 update. 17 Nov test-run data (0.6–0.8 s/run): `handoff/2026-11-17-boat-snapshots.md`. Weigh again if new-sandbox `up` passes 1 min.
+- **Evidence:** `~/.local/share/claude-cookbook/evidence/2026-11-20-depot-vs-boat/`, `~/.local/share/claude-cookbook/evidence/2026-11-26-depot-sandboxes/`.

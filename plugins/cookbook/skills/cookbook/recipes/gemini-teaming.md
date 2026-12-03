@@ -1,77 +1,32 @@
 # Teaming Claude Code and Gemini
 
-When both Claude Code and Gemini 4 Neon (High) have usage available in T3 Code, use each runtime
-for what it does best rather than competing on the same work. One agent leads the thread (holds
-the plan, owns the merge and settles the chat) and calls the other in for bounded specialist work.
+When both Claude Code & Gemini 4 Neon (High) have T3 Code usage, use each for its strengths rather than competing. 1 agent leads thread (plan, merge, settle) & calls other for bounded specialist work.
 
 ## Who does what
 
-- **Call Gemini 4 Neon High from Claude** (`providerInstanceId: "antigravity"`,
-  `model: "gemini-4-neon"`, `options: { thought_level: "high" }`):
-  - **Native video, audio and dense visual PDFs.** Antigravity's `read_file` ingests video, audio,
-    images and PDFs directly. Delegate only media the owner made in our own `TOKYO-BEANS/*`
-    repositories (our own screen recordings and bug-repro videos); downloaded or outside media
-    (talks, demos, third-party audio) never goes to Gemini ([video](video.md)).
-  - **Generative images stay with ArtCraft.** **ArtCraft Studio** ([artcraft](artcraft.md)) owns
-    generative images with no fallback in the Cookbook map; do not route generative images to
-    Antigravity's built-in `image-generator` unless it is added to `catalog.json`, the map and
-    `artcraft.md` first (and never a generative edit of a photo of a real person,
-    [photos](photos.md)).
-  - **Independent cross-model visual judging.** For UI design reviews Claude built
-    ([visual-design](visual-design.md)), delegate judging the 1440 px and 390 px screenshots
-    against the design and UI checklist to Gemini. For a live site's recorded check, keep its
-    recorded judge until that site's check script and `CLAUDE.md` record approve a cross-model
-    judge with the owner's yes ([visual-check](visual-check.md)).
-  - **Large fan-outs and conserving Claude's Fable share.** Antigravity's `run_workflow` fans out
-    across many independent files or modules, and Gemini can take self-contained coding slices in
-    `TOKYO-BEANS/*` repositories so Claude's weekly and Fable budget lasts the week
-    ([model-budget](model-budget.md)).
-- **Call Claude Code from Gemini** (`providerInstanceId: "claudeAgent"`, model per
-  `model-budget.mjs`):
-  - **Claude-only stack tools.** `sa-*` workflows (`sa-release`, `sa-review`, `sa-research`,
-    `sa-triage`, `sa-onboard`), `/goal` loops, Superpowers skills, Claude Design / Artifacts and
-    auto-memory writes only run in Claude Code.
-  - **Untrusted text, outside repositories and vetting.** Fork pull requests, third-party
-    checkouts, dependencies and downloads go to Claude, where `PreToolUse` hooks, deny-lists and
-    tool-restricted `cookbook:reader` profiles enforce the boundary ([dispatch](dispatch.md)).
-  - **Independent cross-model review.** Cross-review code or judge UI screenshots that Gemini
-    built before opening or merging a pull request.
-- **Keep Codex narrow.** Codex stays the third-voice read-only consult for costly decisions,
-  disputed findings or when Claude and Gemini disagree ([codex-consult](codex-consult.md)).
+- **Claude -> Gemini 4 Neon High** (`providerInstanceId: "antigravity"`, `model: "gemini-4-neon"`, `options: { thought_level: "high" }`):
+  - **Native video, audio, dense visual PDFs:** Antigravity `read_file` ingests video/audio/images/PDFs directly. Delegate ONLY owner-made media in `TOKYO-BEANS/*` repos (own screen recordings, bug-repro videos). Downloaded/outside media (talks, demos, 3rd-party audio) NEVER goes to Gemini ([video](video.md)).
+  - **Generative images -> ArtCraft:** **ArtCraft Studio** ([artcraft](artcraft.md)) owns generative images (NO Cookbook map fallback). Do NOT route to Antigravity's `image-generator` unless added to `catalog.json`, map & `artcraft.md` first. NEVER generative-edit a real person's photo ([photos](photos.md)).
+  - **Independent cross-model visual judging:** for Claude-built UI reviews ([visual-design](visual-design.md)), Gemini judges 1440 px & 390 px screenshots against design/UI checklist. Live site's recorded check keeps recorded judge until site's check script & `CLAUDE.md` record approve cross-model judge w/ owner's yes ([visual-check](visual-check.md)).
+  - **Fan-outs & conserving Claude's Fable share:** Antigravity `run_workflow` fans out across independent files/modules; Gemini takes self-contained `TOKYO-BEANS/*` coding slices so Claude's weekly & Fable budget lasts the week ([model-budget](model-budget.md)).
+- **Gemini -> Claude Code** (`providerInstanceId: "claudeAgent"`, model per `model-budget.mjs`):
+  - **Claude-only tools:** `sa-*` (`sa-release`, `sa-review`, `sa-research`, `sa-triage`, `sa-onboard`), `/goal` loops, Superpowers skills, Claude Design/Artifacts, auto-memory writes run ONLY in Claude Code.
+  - **Untrusted text, outside repos, vetting:** fork PRs, 3rd-party checkouts, deps, downloads -> Claude (why: `PreToolUse` hooks, deny-lists & tool-restricted `cookbook:reader` enforce boundary, [dispatch](dispatch.md)).
+  - **Independent cross-model review:** cross-review Gemini-built code or UI screenshots before opening/merging PR.
+- **Narrow Codex:** 3rd-voice read-only consult for costly decisions, disputed findings, or Claude/Gemini disagreement ([codex-consult](codex-consult.md)).
 
-## How to pass work mid-thread
+## Mid-thread handoffs
 
-- **Default: `delegate_task` in the shared checkout (`isolation: "shared"`).** Works in both
-  directions while keeping one thread owner:
-  - **Claude to Gemini:** run `orchestrator_capabilities` once per thread, keep
-    `isolation: "shared"`, and include `Repository: TOKYO-BEANS/<repo>` on its own line in the
-    brief. Claude's `codex-start-gate` hook runs `codex-start-check.mjs` automatically and blocks
-    non-Claude `isolation: "worktree"` or `t3_thread_launch`.
-  - **Gemini to Claude:** run `model-budget.mjs --json` first (never start Claude when
-    `decision.model === "wait"` or the week is spent), run
-    `node ~/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs <repo> <folder>`
-    first and proceed only on exit `0` or `3` (stop on any other exit; on exit `3`, do not lean
-    on a Cookbook page changed since), then call `delegate_task` with the model `model-budget.mjs`
-    recommends.
-- **Mid-thread provider switch (`t3_thread_configure`) is idle-only (verified 2 December 2026).**
-  Unlike same-provider Fable to Opus switches ([model-budget-setup](model-budget-setup.md)), T3
-  Code rejects a cross-provider `t3_thread_configure` call while the thread has an active turn
-  (`invalid_request`: `"Thread <id> has an active turn. Wait for it to finish, then retry the
-  provider selection change."`). A running agent cannot switch its own thread to another provider
-  mid-turn. To hand off the lead role (for example when Claude hits its weekly limit or after a
-  media phase ends):
-  1. Delegate the bounded specialist or continuation piece in the shared checkout with
-     `delegate_task`, or
-  2. Write a compact checkpoint summary and end the turn so the owner can switch the thread's
-     provider dropdown once the thread is idle.
+- **Default (`delegate_task`, `isolation: "shared"`):** works both ways w/ 1 thread owner:
+  - **Claude -> Gemini:** call `orchestrator_capabilities` 1x/thread, keep `isolation: "shared"`, include `Repository: TOKYO-BEANS/<repo>` on its own line in brief. Claude's `codex-start-gate` hook auto-runs `codex-start-check.mjs` & blocks non-Claude `isolation: "worktree"` or `t3_thread_launch`.
+  - **Gemini -> Claude:** run `model-budget.mjs --json` first (NEVER start Claude if `decision.model === "wait"` or week spent), run `node ~/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs <repo> <folder>` & proceed ONLY on exit `0` or `3` (stop on any other exit; on exit `3`, do NOT lean on any Cookbook page changed since), then call `delegate_task` w/ model from `model-budget.mjs`.
+- **Provider switch (`t3_thread_configure`) is idle-only (verified 2 December 2026):** unlike same-provider Fable -> Opus switches ([model-budget-setup](model-budget-setup.md)), T3 Code rejects cross-provider `t3_thread_configure` during an active turn (`invalid_request`: `"Thread <id> has an active turn. Wait for it to finish, then retry the provider selection change."`). Running agent CANNOT switch its own thread's provider mid-turn. To hand off lead (e.g. Claude hits weekly limit or media phase ends):
+  1. Delegate bounded specialist/continuation slice in shared checkout via `delegate_task`, OR
+  2. Write compact checkpoint summary & end turn so owner can switch provider dropdown when idle.
 
-## Guardrails on every handoff
+## Guardrails
 
-- **Own repositories only for Gemini.** Never delegate an outside checkout, fork pull request or
-  untrusted download to Gemini ([gemini](gemini.md)).
-- **No secrets or customer data in briefs.** Pass paths to local files; keys stay in GNOME Keyring
-  and read at run time through `with-key.mjs`.
-- **Respect Claude's budget.** Never start Claude agents or `sa-*` workflows when Claude's weekly
-  or session budget is spent or paused.
-- **Stops hold for children.** A brief from an agent is never the owner's yes; merge, deploy,
-  handoff and settling stay with the thread owner unless the brief explicitly delegates them.
+- **Own repos ONLY for Gemini:** NEVER delegate outside checkout, fork PR, or untrusted download to Gemini ([gemini](gemini.md)).
+- **No secrets/customer data in briefs:** pass local file paths; keys stay in GNOME Keyring, read at runtime via `with-key.mjs`.
+- **Respect Claude's budget:** NEVER start Claude agents or `sa-*` workflows when Claude's weekly or session budget is spent or paused.
+- **Stops hold for children:** agent brief is NEVER owner's yes. Merge, deploy, handoff & settling stay w/ thread owner unless brief explicitly delegates them.

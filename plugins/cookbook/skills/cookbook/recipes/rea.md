@@ -1,30 +1,11 @@
 # Reverse engineering (REA)
 
-- Use REA when a claim depends on shipped software whose source you don't have: a vendor binary or
-  .NET assembly, an Electron or JavaScript app, an installer or archive, a database file, a saved
-  HAR/SAZ capture. Typical jobs: how a closed system stores or exports its data, what changed between
-  two versions of an app, how a feature in someone's product works before building your own.
-- Not for a repository you have the source of (Graphify, `rg`), for reading live web pages (Firecrawl),
-  or for anything you are not authorized to examine. REA's own disclaimer rules out bypassing DRM,
-  licence checks, anti-cheat or authentication, and copying protected code.
-- Follow the `reverse-engineer-anything` skill: route by target type, take the summary first, cite
-  Evidence IDs, and keep observed, inferred and unknown apart. Close native sessions with
-  `close_binary`. Decompiled output can be wrong: check consequential conclusions against a second
-  kind of evidence.
-- Static before runtime. Browser capture, process capture, Frida and adb run or attach to the target.
-  Use them only when static evidence cannot answer, and ask first before touching a live third-party
-  system (logins and licence pools count) or a production machine.
-- Work on copies. Open a live SQLite database only through a quiescent backup snapshot. REA runs
-  locally, but its results go to the model: keep credentials and personal data out of what you open.
-- Native decompilation needs a provider (Ghidra, IDA or Hopper). Ghidra is free, but REA accepts only
-  the Ghidra line its `rea doctor --provider ghidra` names (12.1.x for 6.8.0 and 6.9.0, not the newer 12.2), with
-  a full JDK 21 or newer. Check `binary_session` with `{}` first; without a provider, say so and use
-  the static PE/ELF tools (imports, exports, resources, certificates). Commercial providers must be
-  properly licensed; REA grants no licence.
-- The first call on a new binary imports it into Ghidra and can take a minute or two. Wait for it
-  instead of repeating the call; later calls in the same session are fast.
-- Register one exact version (`rea-agents@<version>`), never `@latest`. Before applying REA's own
-  `setup --client claude_code`, review its `--dry-run` plan. To update, install the new exact version,
-  run a dependency scan, rerun setup, then restart Claude Code.
-- The `rea` server (229 tool names) is registered per project, not at user scope. In a folder that needs it: `claude mcp add-json -s local rea "$(cat
-  ~/.local/share/rea/claude-mcp.json)"`, then a new session. The `rea` command line works without it.
+- **Use:** Claim depends on shipped software w/o source (vendor binary, .NET assembly, Electron/JS app, installer/archive, DB file, saved HAR/SAZ capture). Jobs: closed-system storage/export, diff between 2 app versions, how someone's feature works before building yours.
+- **NOT for:** Repos w/ source (Graphify, `rg`), live web pages (Firecrawl), or unauthorized targets. REA disclaimer forbids bypassing DRM, licence checks, anti-cheat, or auth, & copying protected code.
+- **Workflow (`reverse-engineer-anything` skill):** Route by target type, take summary first, cite Evidence IDs, separate observed / inferred / unknown. Close native sessions w/ `close_binary`. Verify consequential conclusions w/ a second evidence kind (why: decompiled output can be wrong).
+- **Static before runtime:** Browser/process capture, Frida, & adb run or attach to target -> use ONLY when static evidence cannot answer. Ask first before touching a live third-party system (incl. logins & licence pools) or production machine.
+- **Copies & privacy:** Work on copies; open live SQLite DB ONLY via quiescent backup snapshot. Keep creds & personal data out of opened files (why: REA runs locally, but results go to model).
+- **Native decompilation:** NEEDS provider (Ghidra, IDA, or Hopper). Free Ghidra: REA accepts ONLY the line `rea doctor --provider ghidra` names (`12.1.x` for `6.8.0` & `6.9.0`, NOT `12.2`) + full JDK 21+. Check `binary_session` w/ `{}` first. W/o provider -> say so & use static PE/ELF tools (imports, exports, resources, certificates). Commercial providers MUST be properly licensed (REA grants NO licence).
+- **Ghidra cold import:** First call on new binary imports into Ghidra (1-2 min): wait instead of retrying (later calls in same session are fast).
+- **Install & update:** Pin exact version (`rea-agents@<version>`), NEVER `@latest`. Review `--dry-run` plan before applying REA's `setup --client claude_code`. Update: install new exact version -> dependency scan -> rerun setup -> restart Claude Code.
+- **MCP & CLI:** `rea` server (229 tool names) is per-project, NOT user scope. Enable in a dir needing it: `claude mcp add-json -s local rea "$(cat ~/.local/share/rea/claude-mcp.json)"`, then open new session. `rea` CLI works w/o it.

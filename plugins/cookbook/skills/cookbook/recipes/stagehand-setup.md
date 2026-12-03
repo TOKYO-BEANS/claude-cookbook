@@ -1,36 +1,33 @@
 # Browser automation in a session (Stagehand): setup and evidence
 
-- **On this PC:** built from source, since upstream does not publish this server as a package.
-  Commit `6f2686d` of `browserbase/stagehand` is in `~/.local/share/stagehand`; pnpm 11.11.0, the
-  version that repository names, is a pinned copy in `~/.local/share/pnpm` with its store in
-  `~/.local/share/pnpm-store`. Only the server package, the extension and what they depend on
-  are installed (401 of the lockfile's 1,787 packages), with `--ignore-scripts`. The MCP entry
-  `stagehand` is in `~/.local/share/stagehand-mcp.json` (until 17 November 2026 at user scope in
-  `~/.claude.json`; the copy from before is in `~/.local/share/backups/`): `with-key.mjs browserbase
-  BROWSERBASE_API_KEY node <install folder>/packages/integrations/core/dist/facade/stdio-server.mjs`,
-  with absolute paths. `STAGEHAND_FACADE_ARTIFACT_ROOT` points at
-  `~/.local/share/stagehand-artifacts`; without it the server writes into the current project.
-- **Telemetry:** none found in what is installed. The built server and SDK name only Browserbase's
-  own API hosts; "telemetry" in their source is run statistics returned to the caller and one line
-  on stderr. The PostHog key that Gitleaks flagged is in `packages/cli`, the `browse` CLI, which
-  is not part of this build (the `browse` shim turns that one off).
-- **What the daily check sees:** the catalog part names no server, since `claude mcp list` no
-  longer lists it, so the connection shows as unchecked, never as working; its feed is the SDK's npm
-  releases. A new SDK release is a prompt to look at upstream, not a statement about this build:
-  the check cannot read which commit is installed, so it never says the build is behind, and a
-  change to the server that ships without an SDK release is not reported. The installed commit is
-  the one named in this recipe. A reported SDK release carries no notes: that repository tags its
-  releases `<package>@x.y.z`, which the notes reader does not follow, so read them on GitHub.
-- **Vetted on 14 November 2026:** OSV-Scanner 2.7.0 read the lockfile's 1,787 packages and found
-  4 high advisories (`extract-zip` 2.0.1 twice, `zod` 3.24.0 and 3.25.76). None of those
-  packages is in the installed set, which has `zod` 4.6.6 only. Trivy 0.76.2 found no high
-  advisory and no secret. Gitleaks 8.30.1 flagged 15 strings: test fixtures, example files and a
-  public telemetry key, read one by one, which is an assessment and not a clean result. pnpm
-  11.11.0: one package, no install script, OSV-Scanner and Trivy found nothing, Gitleaks flagged
-  a PGP header string and two public registry keys. Evidence:
-  `~/.local/share/vetting/stagehand-6f2686d/` and `~/.local/share/vetting/pnpm-11.11.0/`.
-- **Proven on 14 November 2026:** called over MCP with no model, `run` opened example.com on a
-  cloud browser and returned its title in 7.8 seconds, `snapshot` returned the tree, and no
-  session was left running afterwards. Not proven: use from the desktop app, and `local` mode.
-  On 17 November 2026 the child-session route returned example.com's title in 55 seconds,
-  start-up included.
+## On this PC
+- Built from source (upstream publishes no package for this server): `browserbase/stagehand` commit `6f2686d` in `~/.local/share/stagehand`.
+- Pinned `pnpm` 11.11.0 (version repo names) in `~/.local/share/pnpm`; store in `~/.local/share/pnpm-store`.
+- Installed ONLY server pkg, extension, and their deps (401 of lockfile's 1,787 pkgs) w/ `--ignore-scripts`.
+- MCP entry `stagehand` in `~/.local/share/stagehand-mcp.json` (user scope in `~/.claude.json` until 17 November 2026; prior copy in `~/.local/share/backups/`):
+  `with-key.mjs browserbase BROWSERBASE_API_KEY node <install folder>/packages/integrations/core/dist/facade/stdio-server.mjs` (absolute paths).
+- `STAGEHAND_FACADE_ARTIFACT_ROOT` points to `~/.local/share/stagehand-artifacts` (because w/o it server writes into current project).
+
+## Telemetry
+- None found in installed build. Built server & SDK reference ONLY Browserbase API hosts. "Telemetry" in source is run stats returned to caller + 1 stderr line.
+- Gitleaks-flagged PostHog key is in `packages/cli` (`browse` CLI), NOT in this build (`browse` shim disables it).
+
+## Daily check behavior
+- Catalog entry names NO server (because `claude mcp list` no longer lists it) -> connection shows as unchecked, NEVER working. Feed is SDK npm releases.
+- New SDK release is a prompt to check upstream, NOT a statement about this build:
+  - Check CANNOT read installed commit -> NEVER reports build as behind.
+  - Server changes shipped w/o an SDK release are NOT reported.
+  - Installed commit is the one named in this recipe (`6f2686d`).
+- Reported SDK releases carry NO notes (because repo tags `<package>@x.y.z`, which notes reader does not follow -> read on GitHub).
+
+## Vetting (14 November 2026)
+- **OSV-Scanner 2.7.0** (1,787 lockfile pkgs): 4 high advisories (`extract-zip` 2.0.1 twice, `zod` 3.24.0 & 3.25.76). None are in installed set (has `zod` 4.6.6 only).
+- **Trivy 0.76.2:** no high advisory, no secret.
+- **Gitleaks 8.30.1:** 15 flagged strings (test fixtures, example files, public telemetry key), reviewed 1 by 1 — assessment, NOT a clean result.
+- **pnpm 11.11.0:** 1 pkg, no install script. OSV-Scanner & Trivy found nothing. Gitleaks flagged 1 PGP header string + 2 public registry keys.
+- Evidence: `~/.local/share/vetting/stagehand-6f2686d/` and `~/.local/share/vetting/pnpm-11.11.0/`.
+
+## Proof
+- **14 November 2026:** MCP call w/ no model -> `run` opened example.com on cloud browser (title in 7.8s), `snapshot` returned tree, no session left running.
+- **17 November 2026:** child-session route returned example.com title in 55s (startup included).
+- **NOT proven:** desktop app use, `local` mode.
