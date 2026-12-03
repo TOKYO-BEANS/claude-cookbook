@@ -123,6 +123,9 @@ test("every table entry runs a bare command name and matches its own sample outp
     "typst/cli": ["typst 0.15.1 (9dfd3a08)\n", "0.15.1"],
     "pandoc/cli": ["pandoc 3.7.0.2\nFeatures: -server +lua\n", "3.7.0.2"],
     "jupyter/cli": ["4.6.6\n", "4.6.6"],
+    "graphifyy/cli": ["graphify 0.9.125\n", "0.9.125"],
+    "jj/cli": ["jj 0.47.1-d16ee1fc88a72c54142241b079a34bbf3b033bc0\n", "0.47.1"],
+    "firecrawl-local/cli": ["firecrawl-local 0.1.1\n", "0.1.1"],
   };
   assert.deepEqual(Object.keys(VERSION_COMMANDS).sort(), Object.keys(samples).sort());
   for (const [key, { argv, pattern }] of Object.entries(VERSION_COMMANDS)) {

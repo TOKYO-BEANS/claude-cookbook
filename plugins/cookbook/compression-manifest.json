@@ -49,9 +49,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "db76b255f59839c1",
-      "bytes": 12667,
-      "est_tokens": 3167,
+      "compressed_sha": "97fce55c042f14be",
+      "bytes": 13069,
+      "est_tokens": 3268,
       "audited": true,
       "updated_at": "2026-12-03"
     },
@@ -287,9 +287,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/code-navigation.md": {
-      "compressed_sha": "f8aca3a49def563d",
-      "bytes": 1534,
-      "est_tokens": 384,
+      "compressed_sha": "9d91499790cf8139",
+      "bytes": 2511,
+      "est_tokens": 628,
       "audited": true,
       "updated_at": "2026-12-03"
     },
@@ -406,9 +406,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/firecrawl.md": {
-      "compressed_sha": "166f987da838da47",
-      "bytes": 1075,
-      "est_tokens": 269,
+      "compressed_sha": "7390b3ee229462b5",
+      "bytes": 2652,
+      "est_tokens": 663,
       "audited": true,
       "updated_at": "2026-12-03"
     },
@@ -444,6 +444,13 @@
       "compressed_sha": "651b16a320926793",
       "bytes": 1932,
       "est_tokens": 483,
+      "audited": true,
+      "updated_at": "2026-12-03"
+    },
+    "skills/cookbook/recipes/jj.md": {
+      "compressed_sha": "ba92ccaa82895fe8",
+      "bytes": 1735,
+      "est_tokens": 434,
       "audited": true,
       "updated_at": "2026-12-03"
     },
