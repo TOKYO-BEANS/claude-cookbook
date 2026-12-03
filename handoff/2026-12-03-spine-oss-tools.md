@@ -10,9 +10,9 @@
 - `graphifyy`: `GRAPHIFY_NO_CTA=1 graphify --version` (`graphify 0.9.125`), `GRAPHIFY_NO_CTA=1 graphify --help`, `graphify-mcp --help`.
 - `jj`: `jj --version` (`jj 0.47.1-d16ee1fc88a72c54142241b079a34bbf3b033bc0`).
 - `firecrawl-local` (`8e7893aea1`): OSV-Scanner (368 pkgs, 0 active vulns; only the 2 previously reported unmaintained notices `chrono@0.4.45` and `ttf-parser@0.25.1`), Gitleaks (0 findings across 632.50 KB), Trivy (0 vulns, 0 secrets, 0 misconfigs), Depot `--vet` sandbox probe `xjplj8nfglh8bx2` (192.1 s, 8 vCPU, USD 0.0768; `install exit 0 | start exit 0`, 0 start DNS/net, 0 leftover processes), host smoke-tests (`FIRECRAWL_CLOUD=off firecrawl-local --version` -> `firecrawl-local 0.1.1`; `FIRECRAWL_CLOUD=off firecrawl-local scrape https://example.com --public-only --browser never` -> `statusCode: 200`, `creditsUsed: 0`, `source: "local"`).
-- Cookbook checks: independent semantic audit (0 HIGH, 1 MEDIUM fixed, 3 LOW fixed), `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict`, `node scripts/check.mjs --room` (`SKILL.md` 13,069 / 14,000 bytes), and full `npm test` in Depot sandbox (plus post-merge release maintenance recorded in `~/.codex/release-maintenance/runtime/`).
+- Cookbook checks: independent semantic audit (0 HIGH, 1 MEDIUM fixed, 3 LOW fixed), `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict`, `node scripts/check.mjs --room` (`SKILL.md` 13,069 / 14,000 bytes), and full `npm test` in Depot sandbox (`21l8dzxqg5l6154`, 864 passed, 0 failed, 3 skipped).
 
-**Outstanding.** None.
+**Outstanding.** Post-merge release maintenance (will record the verified merged commit under `~/.codex/release-maintenance/runtime/` immediately after merge).
 
 **Dead ends.** None (`LLawli/jujutsu-mcp` remained NO-GO from `TOKYO-BEANS/spine#1`).
 
@@ -21,4 +21,4 @@
 - `~/.local/share/vetting/graphifyy-0.9.125/`
 - `~/.local/share/vetting/jj-v0.47.1/`
 - `~/.local/share/vetting/firecrawl-local-8e7893aea1/` (`out/sha256.txt`, `out/osv.{json,log}`, `out/gitleaks.{json,log}`, `out/trivy.{json,log}`, `out/sandbox-probe.log`, `out/installed-sha256.txt`).
-- Post-merge release-maintenance verification run recorded under `~/.codex/release-maintenance/runtime/`.
+- Release-maintenance log path to be written post-merge: `~/.codex/release-maintenance/runtime/`.

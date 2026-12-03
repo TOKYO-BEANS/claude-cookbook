@@ -406,9 +406,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/firecrawl.md": {
-      "compressed_sha": "0155c9158c7cc037",
-      "bytes": 2608,
-      "est_tokens": 652,
+      "compressed_sha": "7390b3ee229462b5",
+      "bytes": 2652,
+      "est_tokens": 663,
       "audited": true,
       "updated_at": "2026-12-03"
     },
@@ -448,9 +448,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/jj.md": {
-      "compressed_sha": "64018a2ffc0eabc2",
-      "bytes": 1475,
-      "est_tokens": 369,
+      "compressed_sha": "ba92ccaa82895fe8",
+      "bytes": 1735,
+      "est_tokens": 434,
       "audited": true,
       "updated_at": "2026-12-03"
     },
