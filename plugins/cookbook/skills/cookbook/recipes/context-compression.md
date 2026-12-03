@@ -1,6 +1,6 @@
 # Context compression
 
-Telegraphic compression for owned instruction, rule, recipe, and skill Markdown files — cuts ~23% context tokens with 0 comprehension loss across frontier models (measured 3 Dec 2026: 340 blind A/B runs across 4 models, 0 FAILs, 100% frontmatter routing, Opus 5.5 +3.9 pts single-file & +1.3 pts stacked).
+Telegraphic compression for owned instruction, rule, recipe, and skill Markdown files — cuts ~23% context tokens with 0 comprehension loss across frontier models (measured 3 Dec 2026: 340 blind A/B runs across 4 models, 0 FAILs, 100% frontmatter routing, Opus 5.5 +3.9 pts single-file & +1.3 pts stacked). Input-side only: human-facing chat replies stay plain English per [owner-replies.md](owner-replies.md).
 
 ## Calibrated Lossless Pareto Spec (v2)
 
