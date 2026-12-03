@@ -6,13 +6,14 @@ Every session is kept, reviewed weekly, and recurring mistakes become laws. Owne
   - Claude Code keeps transcripts 10y (`cleanupPeriodDays: 3650` in `~/.claude/settings.json`; default deletes after 30d).
   - `agent-log` user timer (03:30) runs `scripts/agent-log/archive.mjs` via `~/.local/bin/agent-log-nightly.mjs`: copies new/grown Claude Code & Codex transcripts to `~/.local/share/agent-log/` (dir `0700`, files `0600`, zstd, ~1/10 size), masks every cred shape (`agentshield/sanitize.mjs`), drops images & thinking signatures, keeps ids. `last-run.json` records last night's outcome.
   - Archive stays on laptop's encrypted disk: NEVER in a repo, NEVER uploaded. Backup copy goes ONLY to an encrypted drive.
-- **Read:** T3 task "Weekly lessons" (Mon 09:00, Cookbook project) runs `scripts/agent-log/digest.mjs --days 7`. Digest in `digests/` (80 KB/part; long week continues in `<date>-2.md`+; review reads every part) lists tool errors recurring in >1 session & what owner typed, by session. Reads archive ONLY, NEVER `~/.claude`.
+- **Read:** T3 task "Weekly lessons" (Mon 09:00, Cookbook project) runs `scripts/agent-log/digest.mjs --days 7`. Digest in `digests/` (80 KB/part; long week continues in `<date>-2.md`+; review reads every part) lists tool errors recurring in >1 session, assistant reply-length summary & longest outliers (`>= 1,500` chars; [owner-replies.md](owner-replies.md)), & what owner typed, by session. Reads archive ONLY, NEVER `~/.claude`.
 - **Lesson:** mistake in >=3 sessions, owner correction, same failure 2x in 1 job, or hook repeatedly denying same call (why: agent learned rule too late).
 - **Session env audit** (23 Nov 2026, from measured [comparison](../options/skills-compared.md)) — propose fixes for each observed:
   - steering-file instruction never needed or followed;
   - existing check nothing runs, or mistake a mechanical check would catch;
   - info agent searched long for or couldn't see;
-  - tool call reading far more than it used.
+  - tool call reading far more than it used;
+  - recurring walls of text in assistant replies (`>= 1,500` chars spotlight in digest — review signal, NOT a cap; never enforce a char/line limit; check whether verbose templates, scheduled prompts, or inline dumps caused unnecessary fatigue; [owner-replies.md](owner-replies.md)).
 - **Promote** via normal PR to strongest fitting form:
   1. check, test, or hook stopping it, or hook msg naming exact next step;
   2. line read before acting: tool recipe, skill, or project `CLAUDE.md`;

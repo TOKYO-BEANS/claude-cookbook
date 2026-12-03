@@ -7,12 +7,23 @@ import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
 import { archiveAll, cleanTranscript } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs";
 import { resolveArchive, run } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/agent-log-nightly.mjs";
-import { buildDigest, digestParts, sessionSignals, signature } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
+import { LONG_REPLY_CHARS, buildDigest, digestParts, replyLengthStats, sessionSignals, signature } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 
 // Built at run time so no credential shape sits in this file.
 const fakeToken = "ghp_" + "a1B2".repeat(9);
 const toolId = "toolu_0158op9sFw2ACD9PDpuWxQG6";
-const assistant = (blocks) => JSON.stringify({ type: "assistant", timestamp: "2026-11-21T10:00:00Z", message: { content: blocks } });
+const assistant = (blocks, extra = {}) => JSON.stringify({
+  type: "assistant",
+  timestamp: "2026-11-21T10:00:00Z",
+  message: {
+    content: blocks,
+    ...(extra.id !== undefined ? { id: extra.id } : {}),
+    ...(extra.model ? { model: extra.model } : {}),
+  },
+  ...(extra.isSidechain ? { isSidechain: true } : {}),
+  ...(extra.isMeta ? { isMeta: true } : {}),
+  ...(extra.isApiErrorMessage ? { isApiErrorMessage: true } : {}),
+});
 const user = (content, extra = {}) => JSON.stringify({ type: "user", timestamp: "2026-11-21T10:01:00Z", message: { role: "user", content }, ...extra });
 
 test("cleanTranscript masks credentials, keeps ids, drops signatures and images", () => {
@@ -77,6 +88,72 @@ test("buildDigest lists an error only when it came back in another session", () 
   assert.match(md, /2 sessions, 2 times/);
   assert.doesNotMatch(md, /only once/);
   assert.match(md, /aaaaaaaa \(1 errors\)\n- stop/);
+});
+
+test("sessionSignals tracks owner-facing assistant replies and skips tool-call narrations, synthetic errors, and sidechains", () => {
+  const records = [
+    null,
+    // Split across two JSONL lines sharing message.id: text + tool_use -> skipped as tool narration.
+    JSON.parse(assistant([{ type: "text", text: "Let me check that file." }], { id: "m1" })),
+    JSON.parse(assistant([{ type: "tool_use", id: "t1", name: "Read", input: {} }], { id: "m1" })),
+    // Final owner-facing reply split across two text blocks sharing message.id -> combined as one reply.
+    JSON.parse(assistant([{ type: "text", text: "Done and live." }, { type: "text", text: 42 }], { id: "m2" })),
+    JSON.parse(assistant([{ type: "text", text: "PR merged cleanly." }], { id: "m2" })),
+    // String content and empty/missing message.id stay distinct turns (never collapsed).
+    JSON.parse(assistant("First string reply.", { id: "" })),
+    JSON.parse(assistant("Second string reply.", { id: "   " })),
+    JSON.parse(assistant([{ type: "text", text: "Id-less reply." }])),
+    // Sidechain, meta, synthetic, API error, and thinking-only records are excluded.
+    JSON.parse(assistant([{ type: "text", text: "Subagent output" }], { id: "m3", isSidechain: true })),
+    JSON.parse(assistant([{ type: "text", text: "Meta output" }], { id: "m4", isMeta: true })),
+    JSON.parse(assistant([{ type: "text", text: "API Error: overloaded" }], { id: "m5", isApiErrorMessage: true })),
+    JSON.parse(assistant([{ type: "text", text: "No response requested." }], { id: "m6", model: "<synthetic>" })),
+    JSON.parse(assistant([{ type: "thinking", thinking: "internal" }], { id: "m7" })),
+  ];
+  const s = sessionSignals(records, { project: "p", session: "abc" });
+  assert.equal(s.replies.length, 4);
+  assert.equal(s.replies[0].chars, "Done and live.\nPR merged cleanly.".length);
+  assert.equal(s.replies[0].lines, 2);
+  assert.equal(s.replies[0].preview, "Done and live. PR merged cleanly.");
+  assert.deepEqual(s.replies.slice(1).map((r) => r.preview), ["First string reply.", "Second string reply.", "Id-less reply."]);
+});
+
+test("replyLengthStats and buildDigest handle empty, short-only, and >10 outlier sessions", () => {
+  const longText = "Long status table ".repeat(100).trim();
+  const sessions = [
+    { project: "proj-a", session: "aaaaaaaa1", start: "2026-11-20", errors: [], owner: ["ship it"], replies: [{ chars: 120, lines: 2, preview: "Done and live." }, { chars: longText.length, lines: 25, preview: longText.slice(0, 120) }] },
+    { project: "proj-b", session: "bbbbbbbb2", start: "2026-11-21", errors: [], owner: [], replies: [{ chars: 300, lines: 4, preview: "Short summary." }] },
+  ];
+  const stats = replyLengthStats(sessions);
+  assert.equal(stats.count, 3);
+  assert.equal(stats.median, 300);
+  assert.equal(stats.max, longText.length);
+  assert.equal(stats.longCount, 1);
+  assert.equal(stats.threshold, LONG_REPLY_CHARS);
+  assert.equal(stats.outliers[0].session, "aaaaaaaa");
+
+  const md = buildDigest(sessions, { days: 7, now: Date.parse("2026-11-21T12:00:00Z") });
+  assert.match(md, /## Assistant reply lengths \(owner-replies check\)/);
+  assert.match(md, new RegExp(`3 owner-facing replies: median 300 chars, p90 ${longText.length} chars, max ${longText.length} chars \\(1 >= 1500 chars; review signal, not a hard cap\\)`));
+  assert.match(md, /\*\*1799 chars \(25 lines\)\*\* `proj-a aaaaaaaa`/);
+
+  const emptyMd = buildDigest([], { days: 7, now: Date.parse("2026-11-21T12:00:00Z") });
+  assert.match(emptyMd, /No owner-facing assistant replies recorded\./);
+
+  const shortOnlyMd = buildDigest([{ session: "cccccccc3", start: "2026-11-21", errors: [], owner: [], replies: [{ chars: 150, lines: 2, preview: "Short." }] }], { days: 7, now: Date.parse("2026-11-21T12:00:00Z") });
+  assert.match(shortOnlyMd, /No replies >= 1500 chars\./);
+
+  const manyOutliers = Array.from({ length: 12 }, (_, i) => ({
+    project: "p",
+    session: `s${String(i).padStart(7, "0")}x`,
+    start: "2026-11-21",
+    errors: [],
+    owner: [],
+    replies: [{ chars: 1600 + i * 100, lines: 20, preview: `reply ${i}` }],
+  }));
+  const cappedMd = buildDigest(manyOutliers, { days: 7, now: Date.parse("2026-11-21T12:00:00Z") });
+  assert.match(cappedMd, /\(12 >= 1500 chars, top 10 shown; review signal, not a hard cap\)/);
+  assert.equal((cappedMd.match(/^- \*\*\d+ chars \(\d+ lines\)\*\*/gm) ?? []).length, 10);
 });
 
 test("digestParts splits a long week between sessions and loses nothing", () => {
