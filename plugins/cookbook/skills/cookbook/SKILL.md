@@ -23,6 +23,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Teaming beside Claude (`TOKYO-BEANS/*`) | **Gemini** (4 Neon High), start check | **Claude Code** or **Codex** | [gemini](recipes/gemini.md), [teaming](recipes/gemini-teaming.md) |
 | Non-Claude second opinion (consult) on our work | **Codex**, T3 `delegate_task`: unattended on our repos after checks, or supervised. NEVER on outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
 | Where X defined, callers of Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |
+| Local offline repo AST knowledge graph | **graphifyy** (`--code-only`) | **Graphify** or `rg` | [code-navigation](recipes/code-navigation.md) |
 | Literal string, comment, config value | `rg` | — | — |
 | Product code judgement: classify, route, rank, match, extract | **TypeSafe / Jev** | plan-token `claude -p` with typed answer | [judgement](recipes/judgement.md) |
 | Look of anything visual | **Claude Design** | plain HTML mockup | [visual-design](recipes/visual-design.md) |
@@ -50,6 +51,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Claude setup and instruction file health | **doctor-plus** | Claude Code `/doctor` | [add-ons](recipes/add-ons.md) |
 | **Ship** | | | |
 | Source control, PRs, GitHub API | **GitHub** via `gh`, and **Git** | — | [ci-releases](recipes/ci-releases.md) |
+| Stacked or conflict-first local VCS (colocated Git) | **jj** | **Git** | [jj](recipes/jj.md) |
 | PR text | **pr-text** | plain prose | — |
 | Finished change -> merged PR | **sa-release** with `merge: true` | `gh pr merge`, once merge condition holds | [ci-releases](recipes/ci-releases.md) |
 | After merge or deploy | **Release Maintenance** via **sa-release** | `release-maintenance` skill inline | [ci-releases](recipes/ci-releases.md) |
@@ -61,6 +63,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | **Reach outside** | | | |
 | Current fact, docs lookup, comparison | **Parallel** Search | native web search, say aloud | [research](recipes/research.md) |
 | Read one known page, PDF, JS-heavy site | **Firecrawl** scrape or parse | Parallel `web_fetch` | [firecrawl](recipes/firecrawl.md) |
+| Local offline-first public scrape / crawl (zero credits) | **firecrawl-local** (`FIRECRAWL_CLOUD=off`) | **Firecrawl** | [firecrawl](recipes/firecrawl.md) |
 | Site URLs or crawl | **Firecrawl** map or crawl with real `limit` | — | [firecrawl](recipes/firecrawl.md) |
 | Solved technical problem; public repo code | **Firecrawl** developer search | `gh search` | [research](recipes/research.md) |
 | Papers and studies | **Firecrawl** research index | Parallel Search | [research](recipes/research.md) |

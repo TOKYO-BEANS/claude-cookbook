@@ -1,8 +1,13 @@
 # Code navigation
 
-- **Graphify:** answers structure queries from indexed snapshot. Compare `commitSha` w/ branch. Semantic match may name a different symbol. Empty caller list does NOT prove code is unused.
+- **Graphify (hosted):** answers structure queries from indexed snapshot. Compare `commitSha` w/ branch. Semantic match may name a different symbol. Empty caller list does NOT prove code is unused.
   - Unindexed changes (branch, local edits) -> `rg` & reading.
   - `set_workspace` changes account-wide default & `remember` saves workspace-shared note -> use either ONLY on purpose. Keep private data out of queries.
+- **graphifyy (local offline AST graph, `Graphify-Labs/graphify`, Apache-2.0):** `uv tool` `graphifyy[mcp]==0.9.125` (`graphify`, `graphify-mcp`). Builds local `graphify-out/graph.json` w/o cloud indexing or LLM calls; 3 synthetic test-fixture Gitleaks hits in `0.9.125` sdist (`tests/test_security.py:504-505`, 0 in wheel) accepted by owner 3 December 2026.
+  - ALWAYS run offline AST mode (`--code-only` or `update`) & set `GRAPHIFY_NO_CTA=1` (why: keeps runs offline, deterministic, & free of CTA noise/cloud prompts).
+  - Serve existing `graphify-out/graph.json` via `graphify-mcp` only when an MCP reader needs it (`--graph <path>`).
+  - NEVER run `graphify install` or any platform `install` subcommand (why: writes directly into agent/platform config dirs outside Cookbook control).
+  - Update: `uv tool install --exclude-newer <now minus 24 h> 'graphifyy[mcp]==<version>'` after 3 scans + Depot sandbox probe; verify w/ `GRAPHIFY_NO_CTA=1 graphify --version`.
 - **Language servers (4 Claude Code plugins behind `LSP`):** query current checkout (def, refs, symbol type), incl. unindexed changes.
   - Proven 19 November 2026: TypeScript/JavaScript, Python (pyright), Go (gopls).
   - TS server needs `typescript` w/ `tsserver`: 6.0.3 installed (why: 7.0.2 ships none).

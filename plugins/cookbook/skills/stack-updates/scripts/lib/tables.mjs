@@ -68,6 +68,10 @@ export const VERSION_COMMANDS = Object.freeze({
   "typst/cli": { argv: ["typst", "--version"], pattern: /^typst (\d+\.\d+\.\d+)/m },
   "pandoc/cli": { argv: ["pandoc", "--version"], pattern: /^pandoc (\d+(?:\.\d+)+)/m },
   "jupyter/cli": { argv: ["jupyter-lab", "--version"], pattern: /^(\d+\.\d+\.\d+)\s*$/m },
+  // Step 1B Spine OSS tools, written against real laptop output on 3 December 2026.
+  "graphifyy/cli": { argv: ["graphify", "--version"], pattern: /^graphify (\d+\.\d+\.\d+)\s*$/m },
+  "jj/cli": { argv: ["jj", "--version"], pattern: /^jj (\d+\.\d+\.\d+)/m },
+  "firecrawl-local/cli": { argv: ["firecrawl-local", "--version"], pattern: /^firecrawl-local (\d+\.\d+\.\d+)\s*$/m },
 });
 
 // The only commands the daily update check runs to prove a service answers,
