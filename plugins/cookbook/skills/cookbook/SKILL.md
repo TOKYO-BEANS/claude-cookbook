@@ -1,127 +1,106 @@
 ---
 name: cookbook
-description: Task-to-tool recipes and the stack's tool list. Use at the start of any non-trivial task, and whenever you are about to choose a tool for research, web pages, code search, security scanning, CI, releases, hosting, deploys, classification or ranking, model choice, debugging, reverse engineering, visual design, photos, SEO, Wix sites, mail (drafts, mail.proton.me links), a change customers see on a live site (its visual check), Claude Code add-ons, scripted `claude -p` runs or multi-agent work, to pick the tool and skill that fit. Also use when the user asks "what should we use for…", "how do we usually…", or mentions the cookbook.
+description: Task-to-tool recipes and stack tool list. Use starting any non-trivial task or choosing tools/skills for research, web pages, code search, security scanning, CI, releases, hosting, deploys, classification or ranking, model choice, debugging, reverse engineering, visual design, photos, SEO, Wix sites, mail (drafts, mail.proton.me links), customer-visible live site changes (visual check), Claude Code add-ons, scripted `claude -p` runs, or multi-agent work. Also use when asked "what should we use for…", "how do we usually…", or mentioning cookbook.
 ---
 
 # Cookbook
 
-The map below is the design of the whole setup: every job has one owner and one fallback.
-Find the job, check that its owner is connected in this session (one real call proves it; a
-configured tool is not a working one), then `Read` the recipe page the row names and follow
-it. Read a page only when its job comes up. When the owner is missing or fails, use the
-fallback and say that you did.
+Each job has one owner and one fallback: find job -> prove owner connected in session (one real call; configured != working) -> `Read` and follow row's recipe, only when job arises. If owner missing or fails -> use fallback and say so.
 
-- Recipe pages are in `recipes/` beside this file; every page fits one `Read`.
-- Why each owner was chosen, and what was weighed:
-  [build](options/plan-and-build.md), [check](options/check.md), [ship](options/ship.md),
-  [reach outside](options/reach-outside.md), [keep healthy](options/keep-healthy.md).
-- `catalog.json` beside this skill lists every tool in the stack. Add, change or retire a tool
-  there, in the map and in its recipe page in the same pull request, and run `npm test` first.
-  A retired tool is deleted, not listed: git history is the record.
+- Recipes: `recipes/` beside this file, each fits one `Read`.
+- Owner rationale: [build](options/plan-and-build.md), [check](options/check.md), [ship](options/ship.md), [reach outside](options/reach-outside.md), [keep healthy](options/keep-healthy.md).
+- `catalog.json` beside skill lists stack tools. Add, change, or retire tool in `catalog.json`, map, and recipe in same PR; run `npm test` first. Delete retired tools, never list them (git history is record).
 
 ## The map
 
 | Job | Owner | Fallback | Recipe |
 | --- | --- | --- | --- |
 | **Plan and build** | | | |
-| Plan, build or debug a change | **Superpowers** skills | the same steps inline | [building](recipes/building.md), [debugging](recipes/debugging.md) |
-| A long job a program can check: run until the check passes | **Claude Code** `/goal` | a Stop hook with a script check | [goal-runs](recipes/goal-runs.md) |
-| Several agents on one job | the named **`sa-*`** workflows, within their budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
-| One bounded side piece: an edit, a cited answer, a read-only review, a step that only reads | a Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only for a piece that needs its own checkout | [dispatch](recipes/dispatch.md) |
+| Plan, build, debug change | **Superpowers** skills | same steps inline | [building](recipes/building.md), [debugging](recipes/debugging.md) |
+| Long program-checked job: run until pass | **Claude Code** `/goal` | Stop hook with script check | [goal-runs](recipes/goal-runs.md) |
+| Several agents on one job | named **`sa-*`** workflows, within budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
+| Bounded side piece: edit, cited answer, read-only review, read-only step | Cookbook dispatch profile (`cookbook:*` agents) | T3 `delegate_task`, only if needing own checkout | [dispatch](recipes/dispatch.md) |
 | Teaming beside Claude (`TOKYO-BEANS/*`) | **Gemini** (4 Neon High), start check | **Claude Code** or **Codex** | [gemini](recipes/gemini.md), [teaming](recipes/gemini-teaming.md) |
-| A second opinion (consult) on our work from a non-Claude model | **Codex**, T3 `delegate_task`: unattended on our repos after checks, or supervised; never outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
-| Where X is defined, who calls Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |
-| A literal string, comment or config value | `rg` | — | — |
-| A judgement inside product code: classify, route, rank, match, extract | **TypeSafe / Jev** | a plan-token `claude -p` with a typed answer | [judgement](recipes/judgement.md) |
-| The look of anything visual | **Claude Design** | a plain HTML mockup | [visual-design](recipes/visual-design.md) |
-| Photo masks by a word, colour by region; sharpen, cut out or straighten: none, say so | **LightCraft**, own photos | none: say so | [photos](recipes/photos.md) |
-| Images, 3D, watching videos; new PDFs, notebooks; generative images | **ImageMagick**, **Typst** and the kit; **yt-dlp**, **ffmpeg**; **ArtCraft Studio** | — | [creative-kit](recipes/creative-kit.md), [video](recipes/video.md), [documents-kit](recipes/documents-kit.md), [artcraft](recipes/artcraft.md) |
-| Long English prose | the **stop-slop** skill | — | — |
-| How shipped software works without its source | **REA** | the `rea` command line | [rea](recipes/rea.md) |
-| Write or change a skill | **Superpowers** `writing-skills` | the bundled `skill-creator` | — |
-| The model for a Claude session: Fable, Opus, and banked resets | model budget script and hook in **T3 Code**; dispatch profiles | current thread model, said aloud | [model-budget](recipes/model-budget.md) |
-| Several Claude or Codex subscriptions behind one local address, always on | **CLIProxyAPI** | one subscription as it is | [subscription-proxy](recipes/subscription-proxy.md) |
+| Non-Claude second opinion (consult) on our work | **Codex**, T3 `delegate_task`: unattended on our repos after checks, or supervised. NEVER on outside text | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
+| Where X defined, callers of Y, what breaks if Z changes | **Graphify** | `rg` and reading files | [code-navigation](recipes/code-navigation.md) |
+| Literal string, comment, config value | `rg` | — | — |
+| Product code judgement: classify, route, rank, match, extract | **TypeSafe / Jev** | plan-token `claude -p` with typed answer | [judgement](recipes/judgement.md) |
+| Look of anything visual | **Claude Design** | plain HTML mockup | [visual-design](recipes/visual-design.md) |
+| Photo masks by word, region colour. Sharpen, cut out, straighten: none, say so | **LightCraft**, own photos | none: say so | [photos](recipes/photos.md) |
+| Images, 3D, watching videos; new PDFs, notebooks; generative images | **ImageMagick**, **Typst** and kit; **yt-dlp**, **ffmpeg**; **ArtCraft Studio** | — | [creative-kit](recipes/creative-kit.md), [video](recipes/video.md), [documents-kit](recipes/documents-kit.md), [artcraft](recipes/artcraft.md) |
+| Long English prose | **stop-slop** skill | — | — |
+| How shipped software works without source | **REA** | `rea` CLI | [rea](recipes/rea.md) |
+| Write or edit skill | **Superpowers** `writing-skills` | bundled `skill-creator` | — |
+| Claude session model: Fable, Opus, banked resets | model budget script and hook in **T3 Code**; dispatch profiles | current thread model, say aloud | [model-budget](recipes/model-budget.md) |
+| Multiple Claude/Codex subscriptions behind one local address, always on | **CLIProxyAPI** | one subscription as is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
-| Tests, builds and container images | **Depot** CI | GitHub Actions, only as a documented exception | [ci-releases](recipes/ci-releases.md) |
-| Review of every pull request | `ai-review` Depot job, once when marked ready | a **fallback review** of the head by a reviewer that did not write it, when its API fails | [ai-review](recipes/ai-review.md) |
-| Review of a commit range with no pull request | **sa-review** | a `cookbook:review` subagent | [workflows](recipes/workflows.md) |
-| A whole repository's structure: where to deepen | **architecture-review** | a `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |
-| Scan our code | the **Depot** `codeql` job | — | [codeql](recipes/codeql.md) |
+| Tests, builds, container images | **Depot** CI | GitHub Actions, documented exception only | [ci-releases](recipes/ci-releases.md) |
+| Every PR review | `ai-review` Depot job, once when marked ready | **fallback review** of head by non-author, when API fails | [ai-review](recipes/ai-review.md) |
+| Commit range review, no PR | **sa-review** | `cookbook:review` subagent | [workflows](recipes/workflows.md) |
+| Whole repo structure: where to deepen | **architecture-review** | `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |
+| Scan our code | **Depot** `codeql` job | — | [codeql](recipes/codeql.md) |
 | Vulnerable dependencies | **Semgrep** Supply Chain | — | [security](recipes/security.md) |
 | Leaked keys at push | **GitHub** Secret Protection | — | [security](recipes/security.md) |
 | Malicious packages at install | **Aikido** Safe Chain | — | [security](recipes/security.md) |
 | Dependency updates | Dependabot version updates | — | [security](recipes/security.md) |
 | Open CodeQL alerts and Semgrep findings | **sa-triage** | — | [workflows](recipes/workflows.md) |
-| Vet outside code before an install | the vetting scripts: **Gitleaks**, **OSV-Scanner**, **Trivy**, then a **Depot** sandbox run | none: "no result" stops the install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
-| Visual check of a live site before a customer-visible change | the site's own check script, in its repository | none: no check recorded and approved for the site, or no pass, means ask the owner | [visual-check](recipes/visual-check.md) |
-| Agent configuration: permissions, hooks, MCP servers | **AgentShield** on a sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
-| Health of the Claude setup and its instruction files | **doctor-plus** | Claude Code's own `/doctor` | [add-ons](recipes/add-ons.md) |
+| Vet outside code before install | vetting scripts: **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Depot** sandbox run | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
+| Live site visual check before customer-visible change | site's check script in repo | none: no recorded and approved check or no pass -> ask owner | [visual-check](recipes/visual-check.md) |
+| Agent config: permissions, hooks, MCP servers | **AgentShield** on sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
+| Claude setup and instruction file health | **doctor-plus** | Claude Code `/doctor` | [add-ons](recipes/add-ons.md) |
 | **Ship** | | | |
-| Source control, pull requests, GitHub's API | **GitHub** through `gh`, and **Git** | — | [ci-releases](recipes/ci-releases.md) |
-| Pull request text | **pr-text** | plain prose | — |
-| From a finished change to a merged pull request | **sa-release** with `merge: true` | `gh pr merge`, once the merge condition holds | [ci-releases](recipes/ci-releases.md) |
-| After a merge or deploy | **Release Maintenance** through **sa-release** | the `release-maintenance` skill inline | [ci-releases](recipes/ci-releases.md) |
+| Source control, PRs, GitHub API | **GitHub** via `gh`, and **Git** | — | [ci-releases](recipes/ci-releases.md) |
+| PR text | **pr-text** | plain prose | — |
+| Finished change -> merged PR | **sa-release** with `merge: true` | `gh pr merge`, once merge condition holds | [ci-releases](recipes/ci-releases.md) |
+| After merge or deploy | **Release Maintenance** via **sa-release** | `release-maintenance` skill inline | [ci-releases](recipes/ci-releases.md) |
 | Hosting, edge, storage, access control | **Cloudflare** with Wrangler or `cf`; **Vercel** for Next.js | — | [cloudflare](recipes/cloudflare.md), [vercel](recipes/vercel.md) |
-| A site that lives on Wix | the **Wix** MCP | the built-in browser on the Wix dashboard | [wix](recipes/wix.md) |
-| A Shopify store or theme | the **Shopify CLI** and the **Shopify theme skills** | the built-in browser on the Shopify admin | — |
-| A product's analytics, replays, flags, surveys, errors | **PostHog**, `posthog-exec.mjs` | — | [posthog](recipes/posthog.md) |
-| Bring a repository onto the standard | **sa-onboard** | — | [workflows](recipes/workflows.md) |
+| Wix site | **Wix** MCP | built-in browser on Wix dashboard | [wix](recipes/wix.md) |
+| Shopify store or theme | **Shopify CLI** and **Shopify theme skills** | built-in browser on Shopify admin | — |
+| Product analytics, replays, flags, surveys, errors | **PostHog**, `posthog-exec.mjs` | — | [posthog](recipes/posthog.md) |
+| Onboard repo onto standard | **sa-onboard** | — | [workflows](recipes/workflows.md) |
 | **Reach outside** | | | |
-| A current fact, docs lookup, comparison | **Parallel** Search | native web search, said aloud | [research](recipes/research.md) |
-| Read one known page, a PDF, a JS-heavy site | **Firecrawl** scrape or parse | Parallel `web_fetch` | [firecrawl](recipes/firecrawl.md) |
-| A site's URLs, or a crawl | **Firecrawl** map or crawl, with a real `limit` | — | [firecrawl](recipes/firecrawl.md) |
-| A solved technical problem; code in public repositories | **Firecrawl** developer search | `gh search` | [research](recipes/research.md) |
+| Current fact, docs lookup, comparison | **Parallel** Search | native web search, say aloud | [research](recipes/research.md) |
+| Read one known page, PDF, JS-heavy site | **Firecrawl** scrape or parse | Parallel `web_fetch` | [firecrawl](recipes/firecrawl.md) |
+| Site URLs or crawl | **Firecrawl** map or crawl with real `limit` | — | [firecrawl](recipes/firecrawl.md) |
+| Solved technical problem; public repo code | **Firecrawl** developer search | `gh search` | [research](recipes/research.md) |
 | Papers and studies | **Firecrawl** research index | Parallel Search | [research](recipes/research.md) |
 | Typed records: companies, people, jobs, filings, places | **Firecrawl** Alexandria | Parallel FindAll | [firecrawl](recipes/firecrawl.md) |
-| One question across 10 to 50 pages | the web batch script | Parallel Search excerpts | [web-batch](recipes/web-batch.md) |
-| A cited answer that needs several sources | **sa-research** | Parallel `web_research` | [workflows](recipes/workflows.md) |
-| Several steps on a public page: click, fill, screenshot | **Stagehand**, in a child session | the `browse` CLI, a command per step | [stagehand](recipes/stagehand.md) |
-| A public page from a script, or one step | **Browserbase**, the `browse` CLI | Firecrawl, when reading is enough | [cloud-browser](recipes/cloud-browser.md) |
-| A site that needs a sign-in | **agent-browser**, with a login from the vault | the built-in browser, where the owner signs in | [sign-ins](recipes/sign-ins.md) |
-| Web logins | the **Proton Pass CLI**, vault "Claude" | the owner signs in | [sign-ins](recipes/sign-ins.md) |
-| Keys and tokens | the OS key store, read by `with-key.mjs` and `key-header.mjs` | — | [keys](recipes/keys.md) |
-| The owner's Proton mail | **Proton Mail Bridge** | the web app | [proton-mail](recipes/proton-mail.md) |
-| Google Drive, Sheets, Docs, Calendar, Search Console, Analytics | the **Google Workspace CLI**, through `google` | OpenSEO, for Search Console on a connected project | [google](recipes/google.md) |
-| Run code away from this laptop: tests before a push, a long or parallel job | **Depot** sandboxes | Depot CI, for a repository's own checks | [sandboxes](recipes/sandboxes.md) |
-| SEO research for a website | **OpenSEO** | Firecrawl scrape, for one page | [seo](recipes/seo.md) |
-| Connect a new app or service | the **Cookbook** first, then the lightest route | — | [connecting](recipes/connecting.md) |
-| Office files; editing PDFs | the bundled `docx`, `pdf`, `pptx` and `xlsx` skills | — | — |
+| One question across 10-50 pages | web batch script | Parallel Search excerpts | [web-batch](recipes/web-batch.md) |
+| Multi-source cited answer | **sa-research** | Parallel `web_research` | [workflows](recipes/workflows.md) |
+| Several steps on public page: click, fill, screenshot | **Stagehand**, child session | `browse` CLI, command per step | [stagehand](recipes/stagehand.md) |
+| Public page via script or one step | **Browserbase**, `browse` CLI | Firecrawl, if reading suffices | [cloud-browser](recipes/cloud-browser.md) |
+| Site needing sign-in | **agent-browser** with vault login | built-in browser, owner signs in | [sign-ins](recipes/sign-ins.md) |
+| Web logins | **Proton Pass CLI**, vault "Claude" | owner signs in | [sign-ins](recipes/sign-ins.md) |
+| Keys and tokens | OS key store via `with-key.mjs` and `key-header.mjs` | — | [keys](recipes/keys.md) |
+| Owner's Proton mail | **Proton Mail Bridge** | web app | [proton-mail](recipes/proton-mail.md) |
+| Google Drive, Sheets, Docs, Calendar, Search Console, Analytics | **Google Workspace CLI** via `google` | OpenSEO for Search Console on connected project | [google](recipes/google.md) |
+| Run off laptop: pre-push tests, long or parallel job | **Depot** sandboxes | Depot CI, repo's own checks | [sandboxes](recipes/sandboxes.md) |
+| Website SEO research | **OpenSEO** | Firecrawl scrape, one page | [seo](recipes/seo.md) |
+| Connect new app or service | **Cookbook** first -> lightest route | — | [connecting](recipes/connecting.md) |
+| Office files; editing PDFs | bundled `docx`, `pdf`, `pptx`, `xlsx` skills | — | — |
 | **Keep healthy** | | | |
-| Big output kept out of the conversation | **context-mode** | ranged `Read` and `rg` | [context-mode](recipes/context-mode.md) |
-| Compaction | Jev compaction (plugin `fast-jev-compaction-atlas`) | the built-in compactor | [compaction](recipes/compaction.md) |
-| Open questions for the owner, and settling finished chats | the Cookbook's `owner-questions` Stop hook, judged by **TypeSafe / Jev** | the hook's phrase list, said aloud | [owner-questions](recipes/owner-questions.md) |
-| Several chats at once: a question another chat put to the owner, a job or file another chat has | the Cookbook's `owner-answers` hooks; **T3 Code**'s thread list and read | the same two looks by hand, before asking or changing a file | [parallel-chats](recipes/parallel-chats.md) |
-| Memory; lessons | the project's handoff (`HANDOFF.md` or `handoff/`); auto-memory for the owner's preferences | — | [parallel-chats](recipes/parallel-chats.md), [learning-loop](recipes/learning-loop.md) |
-| A plain script on a schedule | a systemd user timer | — | [scheduled-runs](recipes/scheduled-runs.md) |
-| An agent run on a schedule | a **T3 Code** scheduled task | — | [scheduled-runs](recipes/scheduled-runs.md) |
-| Claude Code from a script (`claude -p`) | the scripted-runs rules | — | [scripted-runs](recipes/scripted-runs.md) |
-| Updates, broken connections, close dates | the Cookbook's `stack-updates` skill | — | [update-check](recipes/update-check.md) |
-| Where a session runs | **T3 Code** | Claude Code in a terminal | [boat](recipes/sandboxes-boat-chat.md) |
+| Keep big output out of chat | **context-mode** | ranged `Read` and `rg` | [context-mode](recipes/context-mode.md) |
+| Compaction | Jev compaction (`fast-jev-compaction-atlas` plugin) | built-in compactor | [compaction](recipes/compaction.md) |
+| Open owner questions and settling finished chats | Cookbook `owner-questions` Stop hook, judged by **TypeSafe / Jev** | hook phrase list, say aloud | [owner-questions](recipes/owner-questions.md) |
+| Parallel chats: other chat's owner question, or job/file it holds | Cookbook `owner-answers` hooks; **T3 Code** thread list and read | same two checks by hand before asking or editing file | [parallel-chats](recipes/parallel-chats.md) |
+| Memory; lessons | project handoff (`HANDOFF.md` or `handoff/`); auto-memory for owner preferences | — | [parallel-chats](recipes/parallel-chats.md), [learning-loop](recipes/learning-loop.md) |
+| Scheduled plain script | systemd user timer | — | [scheduled-runs](recipes/scheduled-runs.md) |
+| Scheduled agent run | **T3 Code** scheduled task | — | [scheduled-runs](recipes/scheduled-runs.md) |
+| Scripted Claude Code (`claude -p`) | scripted-runs rules | — | [scripted-runs](recipes/scripted-runs.md) |
+| Updates, broken connections, close dates | Cookbook `stack-updates` skill | — | [update-check](recipes/update-check.md) |
+| Where session runs | **T3 Code** | Claude Code in terminal | [boat](recipes/sandboxes-boat-chat.md) |
 
-## Ground rules that apply to every recipe
+## Ground rules (every recipe)
 
-- The owner sets the outcome; Claude plans, builds, merges, deploys and verifies without asking
-  for approval. Checks decide: the merge condition is in `recipes/ci-releases.md`.
-- Stop and ask for: spending money (a new paid service, a plan change, a paid batch over its
-  stated limit); deleting data that cannot be restored; a change customers see on a live
-  site (Wix, Shopify or any other host) that has not passed that site's visual check, and
-  until the check is recorded in the project's `CLAUDE.md` and the owner has said yes to it
-  once, always ask; access only the owner can
-  give, and any access change; a first publication; a message to other people; an uninstall;
-  a major-version update; a change by hand to CI or secret-bearing files (`.depot/**`,
-  `.github/workflows/**`); and any change that loosens one of these stops or weakens a check,
-  a ruleset or a CI job.
-- A security finding is fixed. Dismissing, accepting or suppressing one goes to the owner; a
-  model's judgement never clears one.
-- A recipe page may add stricter stops for its own job (a write on a live system, a publish,
-  an upload). Those hold as well: this list is the least, not the most.
-- Credentials never go into chat, files or commands as literals; programs get keys at run time
-  from an encrypted store.
-- Paid calls: before a batch of about 10 or more items, run one with the exact settings and
-  check it (not needed for a capped unattended job). The batch keeps its own caps and asks. Around a call
-  that reports no cost, read the balance before and after; count the difference only if nothing
-  else spent. An unchanged balance is unsettled, not zero, until the dashboard settles it.
-- Keep bulk out of the conversation: a script writes large output to a file and prints a short
-  summary; pass images and other media by path unless looking at them is the check.
-- Report outcomes as they are: a failed check is reported with its output, a skipped step is
-  named, "unknown" is never shown as healthy.
+- Owner sets outcome; Claude plans, builds, merges, deploys, verifies without asking approval. Checks decide (merge condition: `recipes/ci-releases.md`).
+- Stop and ask owner for:
+  - Spending money (new paid service, plan change, paid batch over stated limit); deleting unrecoverable data.
+  - Customer-visible live site change (Wix, Shopify, any host) that has not passed site visual check. ALWAYS ask until check is recorded in project `CLAUDE.md` and owner approved once.
+  - Access only owner can grant or any access change; first publication; message to others; uninstall; major-version update.
+  - Manual edit to CI or secret-bearing files (`.depot/**`, `.github/workflows/**`); any change loosening stops or weakening a check, ruleset, or CI job.
+- Security findings must be fixed. Dismissing, accepting, or suppressing goes to owner. Model judgement NEVER clears one.
+- Recipes may add stricter job stops (live write, publish, upload); those also hold (this list is min, not max).
+- NEVER put literal credentials in chat, files, or commands. Programs fetch keys at runtime from encrypted store.
+- Paid calls: before batch of ~10+ items, run and check one with exact settings (not needed for capped unattended job). Batch keeps own caps and asks. Around calls reporting no cost, read balance before and after, counting diff only if nothing else spent. Unchanged balance is unsettled (NOT zero) until dashboard settles it.
+- Keep bulk out of chat: scripts write large output to file and print short summary. Pass images and media by path unless inspecting them is the check.
+- Report actual outcomes: include output for failed checks, name skipped steps, NEVER show "unknown" as healthy.

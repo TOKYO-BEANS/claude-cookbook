@@ -1,30 +1,13 @@
 # Visual design (Claude Design)
 
-- The default for anything visual: new pages, screens, dashboards, layouts, component looks and
-  redesigns. Start on a Design canvas before writing UI code whenever the look needs a decision.
-- Call the Artifact tool with `action: "quickstart"` and `intent: "design"`, then publish from the
-  Design type it returns. Use the project's design system when one exists, otherwise the default.
-- Put 2–3 options side by side. Start them from a look a person already likes: a site of the
-  owner's, a reference site someone named. A look only Claude has seen is a guess.
-- A new look (a new site, a redesign, a product's first screen) is picked by the owner, from
-  pictures: every option as a full page at 1440 and 390 px, sent as images in the chat. Build
-  nothing more until one is picked, then carry over the parts of the others the owner names.
-  Pick alone only inside a look that already exists. The canvas is the decision record; the
-  repository holds the real implementation (themes, components, tests).
-- Every design follows the [build principles](build-principles.md): the mood decided first,
-  the right way on the default path, and, once the look is picked or already exists, two or
-  three working versions of an important screen used before one is kept.
-- Build the chosen option with no design skill on top: Google's `gemini-frontend-design` and
-  Anthropic's `frontend-design` were both tried and neither is used
-  ([weighed](../options/design-skills-compared.md)).
-- After the build, capture the whole page at 1440 and 390 px and check the phone for sideways
-  scroll. Captures nobody looked at check nothing: a reader that did not build the page
-  compares them with the picked option before the job is called done, and the owner gets the
-  pictures with the report.
-- Not for backend or non-visual work, or a small fix inside an existing, clear design.
-- Canvases stay private until the user shares them. Send only what the mockup needs: no secrets,
-  customer data or private repository content.
-- Syncing a local component library to a claude.ai design system is a separate flow (`/design-sync`)
-  that the user starts.
-- Standalone Claude Design (claude.ai/design) closes on 14 December 2026; design systems are artifacts
-  in Claude now. Start nothing there (2 November 2026: nothing of ours to move).
+- **Default (visual):** new pages, screens, dashboards, layouts, component looks, redesigns; start on Design canvas before UI code if look needs decision.
+- **Not for:** backend, non-visual work, or small fixes inside existing clear design.
+- **Start:** Artifact tool (`action: "quickstart"`, `intent: "design"`) -> publish returned Design type. Project design system if present, else default.
+- **Options:** 2–3 side-by-side from a human-liked look (owner's or named ref site; why: Claude-only look = guess).
+- **Owner pick:** new look (new site, redesign, product's first screen) -> owner picks from full-page 1440 & 390 px chat images. Build nothing more until picked, then carry over owner-named parts of others. Pick alone ONLY inside existing look. Canvas = decision record; repo = real implementation (themes, components, tests).
+- **Principles:** [build principles](build-principles.md) — mood first, right way on default path; once look picked/exists, use 2–3 working versions of key screen before keeping 1.
+- **Build w/o design skill:** Google `gemini-frontend-design` & Anthropic `frontend-design` both tried, neither used ([weighed](../options/design-skills-compared.md)).
+- **Post-build:** capture full page (1440 & 390 px) & check phone sideways scroll. Unviewed captures check nothing -> non-builder reader compares vs picked option before done. Send images w/ owner report.
+- **Privacy:** private until user shares. Send only mockup needs: NO secrets, customer data, or private repo content.
+- **Sync:** local component library -> claude.ai design system = separate user-started `/design-sync`.
+- **Sunset:** standalone claude.ai/design closes 14 December 2026 (design systems = Claude artifacts now). Start nothing there (2 November 2026: nothing of ours to move).

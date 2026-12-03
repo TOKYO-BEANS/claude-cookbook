@@ -1,48 +1,28 @@
 # Learning loop
 
-Every session is kept, read back each week, and a mistake that comes back becomes a law.
-Asked on 21 November 2026, the owner leaned to the full loop; no model of our own is trained for now.
+Every session is kept, reviewed weekly, and recurring mistakes become laws. Owner (21 Nov 2026) leaned to full loop; no own model trained for now.
 
-- **Keep.** Claude Code keeps transcripts for 10 years (`cleanupPeriodDays: 3650` in
-  `~/.claude/settings.json`; the default deletes them after 30 days). The `agent-log` user
-  timer (03:30) runs `scripts/agent-log/archive.mjs` through `~/.local/bin/agent-log-nightly.mjs`:
-  each new or grown Claude Code and Codex transcript is copied to `~/.local/share/agent-log/`
-  (folder 0700, files 0600, zstd, about a tenth of the size), every credential shape masked
-  (`agentshield/sanitize.mjs`), images and thinking signatures dropped, ids kept.
-  `last-run.json` says how the last night ended. The archive stays on this laptop's encrypted
-  disk: never in a repository, never uploaded. A backup copy goes only to an encrypted drive.
-- **Read.** The T3 task "Weekly lessons" (Mondays 09:00, Cookbook project) runs
-  `scripts/agent-log/digest.mjs --days 7`. The digest (in `digests/`, 80 KB a part; a long
-  week goes on in `<date>-2.md` and on, and the review reads every part) lists the tool
-  errors that came back in more than one session and what the owner typed, by session.
-  It reads the archive only, never `~/.claude`.
-- **A lesson** is a mistake in three or more sessions, an owner correction, or the same
-  failure twice in one job. A hook that denies the same call again and again is a lesson too:
-  the agent learned the rule too late.
-- **Also look at what the sessions ran in** (23 November 2026, from a measured
-  [comparison](../options/skills-compared.md)): an instruction in a steering file that no
-  session needed or followed; a check that exists but nothing runs, or a mistake a mechanical
-  check would have caught; information the agent searched for at length or could not see; a
-  tool call that read far more than it used. Each one the sessions show gets a proposal.
-- **Promote** each lesson to the strongest form that fits, through a normal pull request:
-  1. a check, test or hook that stops it, or a hook message that names the exact next step;
-  2. a line where the agent reads before acting: the tool's recipe page, the skill, the
-     project's `CLAUDE.md`;
-  3. a memory line, only for an owner preference.
-  Never loosen a check to make a repeat go away. A law that changes how the owner works is
-  asked first. A Bash mistake that a command's text shows goes into the shell guard
-  (`hooks/shell-guard-lib.mjs`, run by the Bash hook): it denies with the exact next step.
-  Since 23 November 2026 it stops `pkill -f` patterns that match their own shell and `rm -rf`.
-  A denial's next step also goes in `additionalContext`: when two hooks deny one call, Claude
-  Code shows one reason only, but passes every hook's added context on (30 November 2026).
-- **The laws ledger** is `~/.local/share/agent-log/laws.md`: per law its date, the rule, where
-  it lives and is enforced, and the sessions behind it (ids, no text). The review reads it
-  first and counts a lesson already there as "law not working" instead of a new law.
-- The review writes `reviews/<date>.md`, opens at most one pull request per repository, and
-  ends with one line to the owner: the laws added and the repeats that remain.
-- When it edits `laws.md` or a memory note, the run keeps a copy before and after, under
-  `~/.local/share/claude-cookbook/agent-changes/<date>/weekly-lessons-<time>/` at the file's
-  full path, and its closing line names each file and its copy: the summary, the changes and
-  the undo of [agent-changes](agent-changes.md).
-- The Cookbook is public: a pull request names the rule and the count, never a project,
-  client or transcript text.
+- **Keep:**
+  - Claude Code keeps transcripts 10y (`cleanupPeriodDays: 3650` in `~/.claude/settings.json`; default deletes after 30d).
+  - `agent-log` user timer (03:30) runs `scripts/agent-log/archive.mjs` via `~/.local/bin/agent-log-nightly.mjs`: copies new/grown Claude Code & Codex transcripts to `~/.local/share/agent-log/` (dir `0700`, files `0600`, zstd, ~1/10 size), masks every cred shape (`agentshield/sanitize.mjs`), drops images & thinking signatures, keeps ids. `last-run.json` records last night's outcome.
+  - Archive stays on laptop's encrypted disk: NEVER in a repo, NEVER uploaded. Backup copy goes ONLY to an encrypted drive.
+- **Read:** T3 task "Weekly lessons" (Mon 09:00, Cookbook project) runs `scripts/agent-log/digest.mjs --days 7`. Digest in `digests/` (80 KB/part; long week continues in `<date>-2.md`+; review reads every part) lists tool errors recurring in >1 session & what owner typed, by session. Reads archive ONLY, NEVER `~/.claude`.
+- **Lesson:** mistake in >=3 sessions, owner correction, same failure 2x in 1 job, or hook repeatedly denying same call (why: agent learned rule too late).
+- **Session env audit** (23 Nov 2026, from measured [comparison](../options/skills-compared.md)) — propose fixes for each observed:
+  - steering-file instruction never needed or followed;
+  - existing check nothing runs, or mistake a mechanical check would catch;
+  - info agent searched long for or couldn't see;
+  - tool call reading far more than it used.
+- **Promote** via normal PR to strongest fitting form:
+  1. check, test, or hook stopping it, or hook msg naming exact next step;
+  2. line read before acting: tool recipe, skill, or project `CLAUDE.md`;
+  3. memory line, ONLY for an owner preference.
+  - NEVER loosen a check to make a repeat go away.
+  - Ask owner first for any law changing how owner works.
+  - Bash mistake visible in cmd text -> shell guard (`hooks/shell-guard-lib.mjs`, run by Bash hook), denying w/ exact next step. Since 23 Nov 2026 stops `pkill -f` patterns matching their own shell & `rm -rf`.
+  - Denial's next step also goes in `additionalContext` (30 Nov 2026), because when 2 hooks deny 1 call Claude Code shows 1 reason only, but passes every hook's added context on.
+- **Laws ledger:** `~/.local/share/agent-log/laws.md` (per law: date, rule, where it lives & is enforced, backing session ids w/ no text). Review reads it first & counts already-listed lessons as "law not working" instead of a new law.
+- **Outputs:** write `reviews/<date>.md`, open <=1 PR/repo, end w/ 1 line to owner (laws added & remaining repeats).
+- **Direct-edit backups:** when editing `laws.md` or a memory note, save before/after copies under `~/.local/share/claude-cookbook/agent-changes/<date>/weekly-lessons-<time>/` at file's full path; closing line names each file & copy (summary, changes, undo of [agent-changes](agent-changes.md)).
+- **Concise memory:** write new memory notes & `MEMORY.md` entries directly in concise telegraphic English (keep dates, paths, commands, decisions, and rationales verbatim; [context-compression.md](context-compression.md)).
+- **Public Cookbook:** because Cookbook is public, PR names rule & count ONLY — NEVER a project, client, or transcript text.

@@ -1,28 +1,11 @@
 # Scripted Claude Code runs: permission rules and limits
 
-- File rules use `Edit(...)`, which also covers the Write tool; a `Write(path)` rule never matches. An
-  absolute path starts with two slashes: `Read(//home/mk/dir/**)`.
-- A Read rule also scopes Grep and Glob: under `dontAsk` with only `Read(//dir/**)` allowed, all
-  three work inside the folder and are refused outside it (Claude Code 2.1.325 on Windows; 2.1.328
-  on the laptop, 19 November 2026). A bare `Glob` or `Grep` in `--allowedTools` lets the run search
-  every file the user can read.
-- A Bash allow rule matches the command word for word. A run that phrases a command differently is
-  denied and can still exit 0 having done nothing, so check the result, not the exit code.
-- Under `acceptEdits`, add `--disallowedTools Bash` unless the run needs a shell: an `echo >>`
-  into a file in the working folder went through outside the `Edit(...)` allow list (again on the
-  laptop, 2.1.328; outside the working folder it was held).
-- Files under a `.claude/` folder are protected: a headless run cannot edit them, even with an allow
-  rule. Run self-editing skills interactively.
-- Read `--output-format stream-json` to confirm the skill ran; tool calls, denials and errors are there.
-- `--setting-sources project` does not keep the user's `~/.claude/CLAUDE.md` out (Claude Code 2.1.325,
-  15 November 2026: a run named both rules files). A run that must not load it passes `--settings`
-  with `claudeMdExcludes` naming that file; one cheap run that lists its instruction files proves it
-  (`scripts/measure/measure.mjs probe` in the Cookbook repository).
-- `dontAsk` honours every allow rule it loads: a run that keeps the user settings can call
-  what they allow, with no `--allowedTools` at all. To let such a run call nothing without
-  changing what the model sees, add a PreToolUse hook that exits 2 in its `--settings` (a deny
-  rule or `--tools ""` takes the tools out of the context). `scripts/measure/servers.mjs` does it.
-- Limits: `--setting-sources project,local` and `--strict-mcp-config` narrow what loads but do not
-  isolate the run. Claude Code still writes its own files under the user profile (`~/.claude.json`
-  backups, session-env folders). `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` was set on every run, but no run
-  proved that it stops a memory save.
+- File rules use `Edit(...)` (covers Write tool too). `Write(path)` NEVER matches. Absolute paths need 2 leading slashes: `Read(//home/mk/dir/**)`.
+- `Read` rules also scope `Grep` & `Glob`: under `dontAsk` w/ only `Read(//dir/**)` allowed, all 3 work inside & are refused outside (Claude Code 2.1.325 Windows; 2.1.328 laptop, 19 Nov 2026). Bare `Glob` or `Grep` in `--allowedTools` lets run search all user-readable files.
+- Bash allow rule matches cmd word-for-word. Rephrased cmd is denied yet can still exit 0 doing nothing -> check result, not exit code.
+- Under `acceptEdits`, add `--disallowedTools Bash` unless run needs shell (why: `echo >>` into working-dir file went through outside `Edit(...)` allow list on laptop 2.1.328; outside working dir it was held).
+- `.claude/` is protected: headless runs cannot edit it even w/ allow rule -> run self-editing skills interactively.
+- Read `--output-format stream-json` to confirm skill ran (shows tool calls, denials, errors).
+- `--setting-sources project` does NOT exclude user's `~/.claude/CLAUDE.md` (Claude Code 2.1.325, 15 Nov 2026: run named both rules files). To exclude it, pass `--settings` w/ `claudeMdExcludes` naming it; prove via 1 cheap run listing instruction files (`scripts/measure/measure.mjs probe` in Cookbook repo).
+- `dontAsk` honours every loaded allow rule: keeping user settings lets run call their allowed tools even w/o `--allowedTools`. To block all calls w/o altering model's tool view, add PreToolUse hook exiting 2 in `--settings` (because deny rule or `--tools ""` drops tools from context; see `scripts/measure/servers.mjs`).
+- Limits: `--setting-sources project,local` & `--strict-mcp-config` narrow loading but do NOT isolate run. Claude Code still writes under user profile (`~/.claude.json` backups, session-env dirs). `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` was set on every run, but no run proved it stops memory saves.

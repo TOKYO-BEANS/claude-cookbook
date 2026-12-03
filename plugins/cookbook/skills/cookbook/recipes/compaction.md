@@ -1,35 +1,11 @@
 # Compaction
 
-One compactor, checked on 19 November 2026 in
-`~/.claude/vendor/compaction/state/jev-compaction-decisions.jsonl`.
+One compactor (checked 19 November 2026 in `~/.claude/vendor/compaction/state/jev-compaction-decisions.jsonl`).
 
-- **Jev compaction compacts.** The plugin `fast-jev-compaction-atlas` (version 0.5.0, local
-  `claude-local` marketplace) loads in every session, T3 Code and `claude -p` included, and
-  compacts at 60 % of the context. Jev keeps the conversation word for word and drops the old
-  tool calls and results it judges no longer needed, instead of writing a summary. Its first
-  compaction on Linux removed 59 % (19 messages to 9) with one TypeSafe request.
-- **The fallback is automatic.** When Jev's call fails (`error`, the key unreadable included),
-  would remove less than 25 % (`below-minimum`), or the session is in a `privateRoots` folder
-  (`private-root`), the built-in compactor runs instead. Nothing has to be done by hand.
-- **It sends transcript content to TypeSafe:** user and assistant text, tool names and inputs
-  (up to 1,000 characters each); tool results go as a one-line note. The key `jev-compaction`
-  is read from the OS key store at call time, only by `with-key.mjs`, in a child process that
-  posts the request: the session never holds it, and no file or setting does. It runs in every
-  project (owner decision, 2 October 2026); a project is left out through the plugin's
-  `privateRoots` option (folders separated by `;`; a session counts when its working folder,
-  or the main checkout of its git repository, is inside one). Never go back to version 0.3.0:
-  it checked only the current folder.
-- **Updates:** the plugin is a pinned copy in the local `claude-local` marketplace
-  (`~/.claude/vendor/compaction/local-marketplace/fast-jev-compaction-atlas`), with a
-  `PROVENANCE.json` that names the upstream commit, what was left out (upstream's dev
-  toolchain) and the local changes. Refresh it only after reading the upstream diff: update the
-  copy, re-apply the listed changes, run `claude plugin test` on the folder, update
-  `PROVENANCE.json`, run `claude plugin marketplace update claude-local` and `claude plugin
-  update fast-jev-compaction-atlas@claude-local`, then record the commit with the
-  `stack-updates` skill's `updates.mjs record jev/compaction <commit>`. A copy of the folder
-  is kept in the `machine-setup` repository; the Windows build was lost when it was not.
-- **After a compaction or a resumed session:** `ctx_resume` (context-mode) gives the last
-  task, changed files and open errors. Read it before repeating earlier work.
-- **When compaction looks wrong:** read the log first. `kind: "compact"` rows carry the
-  trigger (`precompute`, `auto`, `manual`), the outcome (`jev` or `builtin`, with a reason)
-  and the reduction; no row holds transcript text.
+- **Jev compaction:** plugin `fast-jev-compaction-atlas` (`0.5.0`, local `claude-local` marketplace) loads in every session (incl. T3 Code, `claude -p`) and compacts at 60% context. Keeps conversation verbatim and drops old tool calls/results judged unneeded instead of summarizing. First Linux run: -59% (19 -> 9 msgs, 1 TypeSafe req).
+- **Auto fallback:** built-in compactor runs automatically (no manual step) when Jev fails (`error`, incl. unreadable key), would remove <25% (`below-minimum`), or session is in a `privateRoots` dir (`private-root`).
+- **TypeSafe payload & key:** sends user/assistant text + tool names/inputs (<=1,000 chars each); tool results go as 1-line note. Key `jev-compaction` is read from OS key store at call time ONLY by `with-key.mjs` in child process posting req — never held by session, file, or setting.
+- **Scope & opt-out:** runs in every project (owner decision, 2 October 2026). Opt out via plugin `privateRoots` (`;`-separated dirs; matches when working dir OR main git repo checkout is inside one). NEVER revert to `0.3.0` (why: checked only current dir).
+- **Updates:** pinned copy in `~/.claude/vendor/compaction/local-marketplace/fast-jev-compaction-atlas` w/ `PROVENANCE.json` (upstream commit, omitted upstream dev toolchain, local edits). Refresh ONLY after reading upstream diff: update copy -> re-apply listed edits -> run `claude plugin test` on dir -> update `PROVENANCE.json` -> run `claude plugin marketplace update claude-local` & `claude plugin update fast-jev-compaction-atlas@claude-local` -> record commit w/ `stack-updates` skill's `updates.mjs record jev/compaction <commit>`. Keep dir copy in `machine-setup` repo (why: Windows build was lost when omitted).
+- **After compaction / resume:** run `ctx_resume` (context-mode) for last task, changed files & open errs before repeating work.
+- **When compaction looks wrong:** read log first. `kind: "compact"` rows hold trigger (`precompute`, `auto`, `manual`), outcome (`jev` or `builtin` + reason) & reduction. No row holds transcript text.

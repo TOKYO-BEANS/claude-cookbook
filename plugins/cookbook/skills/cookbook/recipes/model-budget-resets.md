@@ -1,49 +1,24 @@
 # The model budget: where the banked resets come from
 
-Part of [model-budget](model-budget.md). Measured on 16 November 2026.
+Part of [model-budget](model-budget.md). Measured 16 Nov 2026.
 
-- **The endpoint lists them by client.** To the script's own read of `api/oauth/usage` it
-  answers `cedar_ember.eligible: false`, `ineligible_reason: "surface"` and no resets;
-  `skip_spend=1` changes nothing (one timed read, 200). T3 Code's read differs only in its
-  User-Agent, `claude-cli/<version> (external, cli)`, and is shown them.
-- **T3 Code's file** (`~/.t3/caches/claudeAgent.json`, `usageLimits.resetCredits`) has the
-  list only in the minutes T3 Code's own read got through: every other one at times, none
-  for ten minutes and more at others. No key is "not read"; a count of 0 is "none"; a list
-  the script does not understand in full (a renamed label, entries that do not add up to
-  the count) is "not read" too.
-- **What the script does** (the owner's choices, 16 November 2026: "Keep T3 Code's list" as
-  the source, then "Hold the advice" on GitHub's security review of #80). It adds the list
-  to a reading only while T3 Code's file shows it, under an hour old by the file's own
-  time, and saves it nowhere: that file is not signed, so nothing it says goes into a file
-  the script signs. In the other minutes the resets are "not read": the script run by hand
-  says so and gives no "Redeem" line.
-- **What keeps the advice still.** The hook. A change of advice that comes while the list
-  is missing waits until the list is back, an hour at most; then the change is said. A
-  spent limit and a session start are never held back. The session's file holds what was
-  said and since when the list is missing, never the list.
-- **What that costs.** A session that starts in a minute without the list hears the advice
-  without the resets (Opus where a banked Fable reset says Fable, no "Redeem" line), and
-  hears the other one once the list shows. While the list is missing, a change that comes
-  from the figures alone waits as well, up to the hour. And T3 Code's file still chooses,
-  at the moment it is read, among the fixed lines: whoever can write it as the owner can
-  have a session told to ask for a reset. Redeeming stays the owner's click in T3 Code,
-  which shows the real list.
-- **After a reset is used**, the next read of T3 Code's that gets through shows the new
-  list, in a minute or two.
+- **Endpoint filters by client:** script's own `api/oauth/usage` read returns `cedar_ember.eligible: false`, `ineligible_reason: "surface"`, no resets; `skip_spend=1` changes nothing (1 timed read, 200). T3 Code's read differs only in User-Agent `claude-cli/<version> (external, cli)` & receives them.
+- **T3 Code's file:** `~/.t3/caches/claudeAgent.json` (`usageLimits.resetCredits`) holds list only in minutes T3 Code's own read succeeded (sometimes every other min, sometimes none for >=10 min). States: no key = "not read"; count `0` = "none"; list not fully understood (renamed label, entries not summing to count) = "not read".
+- **Script behavior** (owner choices 16 Nov 2026: "Keep T3 Code's list" as source, then "Hold the advice" on GitHub security review of #80):
+  - Adds list to a reading ONLY while T3 Code's file shows it & file's own timestamp is <1h old.
+  - Saves list NOWHERE (because that file is unsigned, so nothing from it enters a file the script signs).
+  - In other minutes resets = "not read": manual script run says so & gives no "Redeem" line.
+- **Hook hold (keeps advice stable):** advice change while list is missing waits until list returns (<=1h max), then emits. Spent limit & session start are NEVER held back. Session file stores what was said & since when list is missing — NEVER the list.
+- **Trade-offs & risk:**
+  - Session starting w/o list hears advice w/o resets (Opus where banked Fable reset says Fable, no "Redeem" line), then updates once list appears.
+  - While list is missing, figure-only changes also wait up to 1h.
+  - At read time, T3 Code's file still selects among fixed lines: anyone able to write it as owner can make a session ask for a reset. Redeeming stays owner's click in T3 Code (which shows the real list).
+- **After a reset is used:** next succeeding T3 Code read shows updated list (~1-2 min).
 
 ## Not chosen
 
-- **Keeping the list** in a signed file of the script's own for an hour (0.38.0). It held
-  the advice, and gave what an unsigned file said the standing of a signed one: the
-  security review's finding.
-- **The list as it stands, with nothing held** (0.35.4): the advice changed every minute.
-- **Showing the list and never acting on it**: no "Redeem" line, and Opus where a banked
-  Fable reset allows Fable.
-- **Reading as Claude Code** (the `claude-cli` User-Agent). First-hand and signed, but it
-  names the script as another client, past a gate Anthropic set; and the script's read gets
-  through only now and then while T3 Code runs.
-- **Claude Code's own saved reading** (`cachedUsageUtilization` in `~/.claude.json`), for the
-  figures or the resets. T3 Code gets its figures by asking Claude Code (`get_usage`), and
-  that one read writes both files; a refused read moves T3 Code's alone. So Claude Code's is
-  never newer, has no resets, and adds only Fable's part of the week, which changes no
-  advice (weighed 16 November 2026).
+- **Save list in script's signed file for 1h (0.38.0):** held advice, but gave unsigned file's data the standing of a signed file (security review finding).
+- **List as-is w/ nothing held (0.35.4):** advice changed every minute.
+- **Show list, never act on it:** no "Redeem" line, and Opus where banked Fable reset allows Fable.
+- **Read as Claude Code (`claude-cli` User-Agent):** first-hand & signed, but identifies script as another client past an Anthropic gate, and script's read rarely succeeds while T3 Code runs.
+- **Claude Code's saved reading (`cachedUsageUtilization` in `~/.claude.json`)** for figures/resets (weighed 16 Nov 2026): T3 Code fetches via Claude Code (`get_usage`), writing both files on success (refused read updates T3 Code's alone). Thus Claude Code's is never newer, lacks resets, and adds only Fable's week share (changes no advice).

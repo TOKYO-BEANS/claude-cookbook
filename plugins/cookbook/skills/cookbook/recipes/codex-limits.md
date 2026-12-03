@@ -1,61 +1,38 @@
 # Codex: what may be sent, refused models, cost
 
-Part of [codex](codex.md) and [codex-consult](codex-consult.md).
+Part of [codex](codex.md) & [codex-consult](codex-consult.md).
 
 ## What leaves this PC
 
-Everything Codex reads goes to OpenAI, under the owner's ChatGPT sign-in.
+Everything Codex reads goes to OpenAI under owner's ChatGPT sign-in.
 
-- **On every run:** its own start-up reading ([codex-setup](codex-setup.md)): the global rules
-  file, the Cookbook's pages, the repository's instruction files and the memory files.
-- **For the question:** the brief, and the files the child reads to answer it.
-- **Nothing fences reading.** The child can read any file the owner's account can: an
-  unattended run has full access, and a supervised run's sandbox is read-only, not fenced
-  (only its first command was seen to wait for a click, 16 November 2026). So the rules below
-  are kept by the session and the checks, not by a wall.
+- **Every run:** start-up reading ([codex-setup](codex-setup.md)): global rules file, Cookbook pages, repo instruction files, memory files.
+- **Per question:** brief + files child reads to answer it.
+- **Nothing fences reading:** Child can read any file owner's account can: unattended has full access; supervised sandbox is read-only, not fenced (only 1st command seen to wait for a click, 16 November 2026). Rules below rely on session & checks, not a wall.
 
 ## Before the call: no check, no consult
 
-- **A scan.** Run `gitleaks dir --no-banner --redact <path>` over the checkout. A finding
-  stops the consult and is a security finding of its own. So does a Gitleaks that cannot run.
-- **Ignored files.** `git status --short --ignored` lists what Git ignores. A file there that
-  can hold a secret (`.env`, a key or token file) means: ask the owner first, even after a
-  clean scan.
-- **A narrow brief.** It names the paths the question is about and carries this line: "Read
-  only what this question needs, and nothing outside the repository."
+- **Scan:** Run `gitleaks dir --no-banner --redact <path>` over checkout. A finding stops consult & is its own security finding. Gitleaks unable to run also stops consult.
+- **Ignored files:** Run `git status --short --ignored`. Any ignored file that can hold a secret (`.env`, key/token file) -> ask owner first, even after clean scan.
+- **Narrow brief:** Name paths the question concerns & include verbatim: "Read only what this question needs, and nothing outside the repository."
 
 ## The audit, before and after
 
-In either mode, before the call note, and afterwards compare: `git status --short`,
-`git rev-parse HEAD` and the branch on the remote. Start an unattended run only from a clean
-checkout (`git status --short` empty), or a further edit to a changed file shows nothing. It
-does not see Git's own folder (a hook or setting written there runs with the next Git
-command), files inside ignored folders such as `node_modules`, other branches, tags or pull
-requests pushed with the owner's sign-in, or anything outside the repository. The owner
-accepted these as known limits of the unattended mode ([codex-decisions](codex-decisions.md)).
+In either mode, record before & compare after: `git status --short`, `git rev-parse HEAD`, and remote branch. Start unattended runs ONLY from a clean checkout (`git status --short` empty), because otherwise further edits to a changed file show nothing. Audit does NOT see: Git's own dir (hook/setting written there runs with next Git command), files in ignored dirs like `node_modules`, other branches/tags/PRs pushed with owner's sign-in, or anything outside repo. Owner accepted these as known unattended limits ([codex-decisions](codex-decisions.md)).
 
 ## The owner's decisions
 
-What the owner allowed, with dates and words: [codex-decisions](codex-decisions.md).
+Dates & wording: [codex-decisions](codex-decisions.md).
 
-- **Never pointed at.** Secrets, keys and tokens; customer data; personal data; files outside
-  the repository, beyond Codex's own start-up reading.
-- **Ask first.** Anything else: a repository that is not the owner's, a client's private
-  material, data exports, logs with real users in them. The question names the provider, the
-  model and what would be sent, by path, and why. No yes, no consult.
+- **Never point at:** secrets, keys, tokens; customer data; personal data; files outside repo (beyond Codex start-up reading).
+- **Ask first:** anything else (non-owner repo, client private material, data exports, logs with real users). Question names provider, model, what would be sent (by path), and why. No yes, no consult.
 
 ## Models
 
-- The Codex page names the models that answered. Refused on the ChatGPT sign-in
-  (16 November 2026): `gpt-6-luna` and `gpt-6.1-sol` ("model is not supported when using
-  Codex with a ChatGPT account"), although the capabilities list shows them.
-- On a refusal, stop that consult and report two things only: the model that was tried and
-  the exact text of the refusal. Never paste the contents of a configuration file into chat,
-  a report or evidence, and never switch model unasked.
+- Answering models: Codex page. Refused on ChatGPT sign-in (16 November 2026): `gpt-6-luna` & `gpt-6.1-sol` ("model is not supported when using Codex with a ChatGPT account"), though capabilities list shows them.
+- On refusal: stop that consult and report ONLY two things: model tried & exact refusal text. NEVER paste config file contents into chat, report, or evidence. NEVER switch model unasked.
 
 ## Cost and no Codex
 
-- A consult draws on the allowance of the owner's ChatGPT plan. An API key, bought credits, a
-  faster tier or another plan is spending: ask the owner.
-- Codex off or refusing: say that no second opinion was had. The row's fallback, a
-  `cookbook:review` subagent, is a second look by Claude: name it as that, never as a consult.
+- Draws on owner's ChatGPT plan allowance. API key, bought credits, faster tier, or other plan = spending -> ask owner.
+- Codex off or refusing: state no second opinion was had. Fallback (`cookbook:review` subagent) is a Claude second look: name it as that, never as a consult.

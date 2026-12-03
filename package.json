@@ -7,6 +7,6 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node scripts/check.mjs && node scripts/agents.mjs && node --test"
+    "test": "node scripts/check.mjs && node scripts/agents.mjs && node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json && node --test"
   }
 }

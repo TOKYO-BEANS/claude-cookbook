@@ -3,8 +3,9 @@
 // every merge.
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
-import { posix } from "node:path";
+import { posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { evaluateFiles, parseManifest, walkMd } from "./context-density-check.mjs";
 import { CHANGELOG_HOSTS, CONNECTION_CHECKS, SELF_UPDATING_TOOLS, VERSION_COMMANDS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/tables.mjs";
 
 export { CHANGELOG_HOSTS };
@@ -508,6 +509,22 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     manifestText: readFileSync(new URL(PLUGIN_MANIFEST, root), "utf8"),
     marketplaceText: readFileSync(new URL(MARKETPLACE, root), "utf8"),
   }));
+  // The context-density check (scripts/context-density-check.mjs), run here as well so the
+  // Markdown-only CI path, which runs this script and not `npm test`, runs it too.
+  const density = parseManifest(readFileSync(new URL("plugins/cookbook/compression-manifest.json", root), "utf8"));
+  if (density.errors.length) errors.push(...density.errors);
+  else {
+    const cookbookRoot = fileURLToPath(new URL("plugins/cookbook/", root));
+    const files = walkMd(cookbookRoot).map((abs) => ({ rel: relative(cookbookRoot, abs).replace(/\\/g, "/"), text: readFileSync(abs, "utf8") }));
+    const { report } = evaluateFiles({ files, manifest: density.manifest });
+    console.log(`Context-density check: ${report.files_scanned} files (${report.exempt_count} exempt) | hard_errors=${report.hard_errors} | drift_or_new=${report.drift_or_new} | needs_audit=${report.needs_audit} | bloat_warnings=${report.bloat_warnings}`);
+    for (const f of report.findings) {
+      if (f.errors.length) for (const e of f.errors) errors.push(`plugins/cookbook/${f.rel}: ${e}`);
+      else if (f.status === "UNTRACKED_NEW") errors.push(`plugins/cookbook/${f.rel}: untracked new Markdown file (compress, semantically audit per recipes/context-compression.md, and update plugins/cookbook/compression-manifest.json)`);
+      else if (f.status === "NEEDS_AUDIT") errors.push(`plugins/cookbook/${f.rel}: marked audited=false in plugins/cookbook/compression-manifest.json`);
+      else console.log(`  [${f.status}] plugins/cookbook/${f.rel} (${f.est_tokens} tok, filler=${f.filler_hits})`);
+    }
+  }
   for (const e of errors) console.error(e);
   console.log(errors.length ? `${errors.length} problem(s)` : "Cookbook check passed.");
   process.exitCode = errors.length ? 1 : 0;

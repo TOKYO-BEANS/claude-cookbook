@@ -1,11 +1,5 @@
 # Debugging
 
-- Reproduce first, trace the data flow (Graphify), form one hypothesis, write the failing test, then
-  fix.
-- **A second failed fix stops the attempts.** Before any third, start one Codex consult on the
-  diagnosis ([codex-consult](codex-consult.md)): what was tried, what each failure showed, the
-  question. Weigh the answer, then rethink from the start, the simplest way first; never a third
-  variant of the same approach. Say in the reply what the consult said, taken and declined.
-- A failure that shows only in CI or only on Linux: reproduce it in a sandbox before pushing
-  again, with the `sandbox-run.mjs` script: `--timeout <seconds> --push . -- <failing command>`
-  ([sandboxes](sandboxes.md)).
+- Reproduce first -> trace data flow (Graphify) -> 1 hypothesis -> failing test -> fix.
+- **2nd failed fix stops attempts.** Before a 3rd: 1 Codex consult on diagnosis ([codex-consult](codex-consult.md)) w/ what was tried, what each failure showed & question. Weigh answer -> rethink from scratch (simplest first). NEVER try a 3rd variant of same approach. Report in reply: what consult said, taken & declined.
+- **CI-only or Linux-only failure:** reproduce in sandbox before pushing again w/ `sandbox-run.mjs`: `--timeout <seconds> --push . -- <failing command>` ([sandboxes](sandboxes.md)).

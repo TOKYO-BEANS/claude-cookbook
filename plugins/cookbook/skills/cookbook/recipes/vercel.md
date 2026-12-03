@@ -1,67 +1,33 @@
 # Vercel
 
-Added beside Cloudflare on 27 November 2026 (owner: use the two together, not one over the
-other). Cloudflare stays the default host ([cloudflare](cloudflare.md)); Vercel takes the
-front ends it is better at.
+Added beside Cloudflare 27 November 2026 (owner: use together, not one over the other). Cloudflare stays default host ([cloudflare](cloudflare.md)); Vercel takes front ends it fits better.
 
 ## Which goes where
 
-| Piece of a project | Where |
+| Piece | Where |
 | --- | --- |
-| Domains, DNS, mail records | Cloudflare. A front end on Vercel gets a DNS-only (grey) record |
-| A Next.js front end: server rendering, ISR, image optimisation, AI SDK UI, a v0 start | Vercel |
-| A static or simple site, a client site, a landing page | Cloudflare Workers static assets |
+| Domains, DNS, mail records | Cloudflare (Vercel front end gets DNS-only/grey record) |
+| Next.js front end (SSR, ISR, image opt, AI SDK UI, v0 start) | Vercel |
+| Static/simple site, client site, landing page | Cloudflare Workers static assets |
 | APIs, webhooks, cron, queues, long work | Cloudflare Workers, Queues, Durable Objects |
-| Data and files: SQL, key-value, media | Cloudflare D1, KV, R2 (no egress fee) |
+| Data & files (SQL, KV, media) | Cloudflare D1, KV, R2 (no egress fee) |
 | Private pages, staff access | Cloudflare Access; product sign-in: [WorkOS](../options/sign-in-workos.md) |
-| Firewall and DDoS | each platform for its own traffic |
+| Firewall & DDoS | Each platform for own traffic |
 
-- **Never proxy Cloudflare in front of Vercel** (orange cloud): Vercel's bot protection stops
-  working, visitors get challenges, and two caches go stale against each other (Vercel's
-  guide "Using Cloudflare and other reverse proxies with Vercel"). A Vercel front end calls a
-  Cloudflare back end over HTTPS instead.
-- **Plan.** The account is on Hobby: free, and for personal, non-commercial use only. Vercel
-  counts as commercial any deployment that earns anyone money, a paid builder included: client
-  sites, a care plan, ads and affiliate links. Such a project goes on Cloudflare, or on Vercel
-  Pro (USD 20 a seat a month), which is a spend: ask the owner first.
-- **The first site's move off Wix** (an Astro site with Stripe, planned on Cloudflare): it is
-  commercial and not Next.js, so it stays on Cloudflare (Workers static assets, a Worker for the
-  Stripe checkout and webhook). Vercel is a candidate for it only on Pro, a spend the owner
-  decides.
-- **A preview address per branch, the visual check's "after"** ([visual-check](visual-check.md)):
-  on Cloudflare, Workers Builds gives each branch of a linked repository a stable preview URL
-  (`<alias>-<worker>.<subdomain>.workers.dev`, or `wrangler versions upload --preview-alias
-  <branch>`); public once preview URLs are on, so nothing secret goes on them. On Vercel every
-  push to a branch builds a preview with a branch URL; previews sit behind Vercel's sign-in
-  (proved 28 November 2026: a preview, its branch URL and each deployment's own URL answer 302
-  to `vercel.com/sso-api`; the production `<project>.vercel.app` answers 200), and a capture
-  script passes it with the project's "Protection Bypass for Automation" secret (all plans),
-  kept in the key store like any key.
-- **Next.js**: a commercial site's preview goes on Cloudflare, no Pro ([vercel-with-workers](vercel-with-workers.md#a-nextjs-preview-without-vercel)); API, Pro, protection, weight: [vercel-api-and-pro](vercel-api-and-pro.md).
-- **A sync or real-time back end** (shared state, WebSockets): Cloudflare Durable Objects hold
-  a room's state and connections with their own storage. Vercel Functions hold WebSockets but
-  each connection is pinned to one instance for a limited time, so shared state needs an outside
-  store. Where a shared sync layer runs is weighed in its own chat (27 November 2026); this
-  split follows it.
-- **Vercel Connect** (`vercel.com/connect/cloudflare`) hands a Vercel app short-lived
-  Cloudflare credentials at run time (OIDC), instead of a Cloudflare token in its environment
-  variables. Creating a connector gives Vercel access to the Cloudflare account: an access
-  change, asked first. Not set up.
+- **NEVER proxy Cloudflare in front of Vercel (orange cloud):** breaks Vercel bot protection, triggers visitor challenges, & leaves 2 caches stale against each other (Vercel guide "Using Cloudflare and other reverse proxies with Vercel"). Call Cloudflare back end over HTTPS from Vercel front end instead.
+- **Plan:** Hobby (free, personal non-commercial only). Commercial = any deployment earning anyone money, incl. paid builder (client sites, care plan, ads, affiliate links) -> use Cloudflare, or Vercel Pro (USD 20/seat/month; spend -> ask owner first).
+- **1st Wix migration** (Astro + Stripe, planned on Cloudflare): commercial & not Next.js -> stays on Cloudflare (Workers static assets + Worker for Stripe checkout/webhook). Vercel candidate only on Pro (spend owner decides).
+- **Branch previews ("after" for [visual-check](visual-check.md)):**
+  - Cloudflare: Workers Builds gives linked-repo branches stable preview URL (`<alias>-<worker>.<subdomain>.workers.dev`, or `wrangler versions upload --preview-alias <branch>`); public once preview URLs are on -> put nothing secret there.
+  - Vercel: branch pushes build preview w/ branch URL behind Vercel sign-in (proved 28 November 2026: preview, branch & deploy URLs return 302 to `vercel.com/sso-api`; prod `<project>.vercel.app` returns 200). Capture script bypasses via project's "Protection Bypass for Automation" secret (all plans), stored in key store.
+- **Next.js:** commercial preview on Cloudflare, no Pro ([vercel-with-workers](vercel-with-workers.md#a-nextjs-preview-without-vercel)); API, Pro, protection, weight: [vercel-api-and-pro](vercel-api-and-pro.md).
+- **Sync/real-time back end** (shared state, WebSockets): Cloudflare Durable Objects hold room state + connections w/ own storage. Vercel Functions hold WebSockets, but each connection pins to 1 instance for limited time -> shared state needs external store. Shared sync layer weighed in own chat (27 November 2026); split follows it.
+- **Vercel Connect** (`vercel.com/connect/cloudflare`): gives Vercel app short-lived Cloudflare creds at runtime (OIDC) instead of env-var token. Creating connector grants Vercel Cloudflare account access -> access change, ask first. Not set up.
 
 ## How Claude works with it
 
-- **Deploys come from GitHub.** A push to a linked repository builds on Vercel, a pull request
-  gets a preview URL and a passing `Vercel` check, a merge to the default branch goes to
-  production (proved end to end on 28 November 2026, with a Cloudflare Worker back end:
-  [vercel-with-workers](vercel-with-workers.md), which also has the one-time linking steps).
-  On Hobby the repository must be on the owner's personal GitHub account: Hobby cannot connect
-  a GitHub organization. The same rules as any deploy ([ci-releases](ci-releases.md)): it follows
-  a merge whose checks passed, then the release check. Linking a repository to Vercel the first
-  time, a first public deploy, and a DNS change on a live domain are each asked first; a change
-  customers see needs the site's visual check ([visual-check](visual-check.md)).
-- **Everything else through the REST API** (`https://api.vercel.com`, docs at
-  `vercel.com/docs/rest-api`) with the token `vercel` from the key store ([keys](keys.md)).
-  The token goes to curl on standard input, never on a command line:
+- **Deploys via GitHub:** push to linked repo builds on Vercel; PR gets preview URL + passing `Vercel` check; merge to default branch -> prod (proved end-to-end 28 November 2026 w/ Worker back end + one-time link steps: [vercel-with-workers](vercel-with-workers.md)). Hobby requires repo on owner's personal GitHub (cannot connect GitHub org). Standard deploy rules ([ci-releases](ci-releases.md)): after merge w/ passing checks, then release check. Ask owner first for: 1st repo link to Vercel, 1st public deploy, live-domain DNS change. Customer-visible changes need visual check ([visual-check](visual-check.md)).
+- **REST API** (`https://api.vercel.com`, docs `vercel.com/docs/rest-api`) w/ key-store token `vercel` ([keys](keys.md)). Pass token to curl on stdin, NEVER on cmd line:
 
   ```sh
   node ~/.local/bin/with-key.mjs vercel VERCEL_TOKEN bash -c \
@@ -69,37 +35,13 @@ front ends it is better at.
      curl -sS -H @- https://api.vercel.com/v2/user' | jq '.user.username'
   ```
 
-  Projects `GET /v10/projects`, deployments `GET /v6/deployments`, a deployment's build log
-  `GET /v3/deployments/<id>/events`, environment variables `/v10/projects/<id>/env`. A write
-  (env, domains, project settings) follows the same stops as on Cloudflare.
-- **Docs**: every page has a Markdown copy (`vercel.com/docs/<page>.md`, the knowledge base
-  at `vercel.com/kb/...`), read with Firecrawl or curl.
-- **The token**: a classic token `claude-linux-laptop` on the owner's account, made by the
-  owner at `vercel.com/account/tokens`, saved as the vault note `key/vercel`, expires
-  28 November 2027 (the catalog entry's `dates`). Proved 27 November 2026: `GET /v2/user` and
-  `GET /v10/projects` answer 200. Vercel mails a code before it makes a token or authorizes a
-  device (`vercel login` included), so the account's primary email must receive mail. A "Sign
-  in with Apple" relay made for another app (GitHub) takes mail only from that app's maker and
-  drops Vercel's; the owner's first account had one and could not be changed or deleted, so
-  the account in use is a new one on the owner's Proton address (27 November 2026); the owner's
-  GitHub login is connected to it (the first account has none).
+  Endpoints: projects `GET /v10/projects`, deploys `GET /v6/deployments`, build log `GET /v3/deployments/<id>/events`, env vars `/v10/projects/<id>/env`. Writes (env, domains, project settings) follow same stops as Cloudflare.
+- **Docs:** every page has Markdown copy (`vercel.com/docs/<page>.md`, KB `vercel.com/kb/...`), read via Firecrawl or curl.
+- **Token:** classic token `claude-linux-laptop` on owner's account (`vercel.com/account/tokens`), vault note `key/vercel`, expires 28 November 2027 (catalog `dates`). Proved 27 November 2026 (`GET /v2/user` & `GET /v10/projects` -> 200). Vercel emails code before token creation or device auth (incl. `vercel login`) -> primary email must receive mail. "Sign in with Apple" relay made for another app (GitHub) accepts mail only from that maker & drops Vercel's; owner's 1st account had one & could not be changed/deleted -> active account is new one on owner's Proton address (27 November 2026) w/ owner's GitHub login connected (1st account has none).
 
 ## Not used, and why (27 November 2026)
 
-- **The Vercel CLI** (`vercel` on npm). Since 67.0.0 it is one native binary per platform
-  (`@vercel/vc-native-linux-x64`, 186 MB) that bundles its JavaScript libraries, and the vetting
-  found 62 advisories in them (1 critical in `tar`, 23 high: `undici` 5, `minimatch`,
-  `path-to-regexp`, `js-yaml`, `smol-toml`, `zod`, and `sandbox`, which has no fix). npm
-  overrides cannot reach code inside the binary. The owner chose the API and GitHub instead.
-  The update check follows the npm package; a new release is vetted
-  (`pinned-vet.sh vercel-cli vercel <version>`) and installed as a pinned copy only once its
-  scan is clean, run as `with-key.mjs vercel VERCEL_TOKEN vercel ...`. Never `vercel login`:
-  it keeps its token in a plain file.
-- **The Vercel plugin** (`vercel/vercel-plugin`): hooks on every prompt and tool call in every
-  session, its own telemetry, 40 skills, no licence GitHub can read. The standalone skills pack
-  (`vercel-labs/agent-skills`) is not needed while no project here is on Next.js.
-- **The hosted MCP server** (`https://mcp.vercel.com`, OAuth): tool names in every session for
-  what the API does. Weighed again when a project here lives on Vercel; then in that project's
-  `.mcp.json`, with the owner's first OAuth consent.
-- **`vercel deploy --temporary`** (no account, claimable URL): a first publication with no
-  owner; not used.
+- **Vercel CLI** (`vercel` on npm): since 67.0.0, 1 native binary/platform (`@vercel/vc-native-linux-x64`, 186 MB) bundling JS libs; vetting found 62 advisories (1 critical `tar`, 23 high: `undici` 5, `minimatch`, `path-to-regexp`, `js-yaml`, `smol-toml`, `zod`, & `sandbox` w/ no fix); npm overrides cannot reach inside binary. Owner chose API + GitHub instead. Update check tracks npm pkg; vet new release (`pinned-vet.sh vercel-cli vercel <version>`) & install pinned copy only once scan is clean, run via `with-key.mjs vercel VERCEL_TOKEN vercel ...`. NEVER run `vercel login` (why: stores token in plain file).
+- **Vercel plugin** (`vercel/vercel-plugin`): hooks on every prompt/tool call in every session, own telemetry, 40 skills, no license GitHub can read. Standalone skills (`vercel-labs/agent-skills`) not needed while no project here uses Next.js.
+- **Hosted MCP** (`https://mcp.vercel.com`, OAuth): adds tool names to every session for what API already does. Re-evaluate when a project lives on Vercel -> put in project `.mcp.json` w/ owner's 1st OAuth consent.
+- **`vercel deploy --temporary`** (no account, claimable URL): 1st publication w/ no owner -> not used.

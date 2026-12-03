@@ -1,6 +1,6 @@
 ---
 name: pr-text
-description: Use when writing the text of a pull request (its title and body): before `gh pr create`, or when asked for a pull request description.
+description: Use when writing the text of a pull request (its title and body), before `gh pr create`, or when asked for a pull request description.
 ---
 
 Write the body in three parts. Keep it short and use the project's own words.
