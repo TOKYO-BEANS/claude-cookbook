@@ -420,11 +420,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "efc7bbee273cb512",
-      "bytes": 4909,
-      "est_tokens": 1228,
+      "compressed_sha": "5b38459b47e00aa1",
+      "bytes": 5493,
+      "est_tokens": 1374,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/goal-runs.md": {
       "compressed_sha": "b785c51443d09ca5",
@@ -511,11 +511,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
-      "compressed_sha": "592fc97befb87cd3",
-      "bytes": 3123,
-      "est_tokens": 781,
+      "compressed_sha": "6bff2d498382c976",
+      "bytes": 5051,
+      "est_tokens": 1263,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/photos.md": {
       "compressed_sha": "02f788aa87bf2fd6",

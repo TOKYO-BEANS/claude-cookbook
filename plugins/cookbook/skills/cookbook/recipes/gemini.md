@@ -21,6 +21,7 @@ Peer coding agent in T3 Code via Antigravity harness (`providerInstanceId: "anti
   - Owner prefs: read `~/.claude/projects/<project>/memory/` when relevant. NEVER write there.
 - **Claude budget:** NEVER start Claude agents or `sa-*` workflows when Claude usage budget is paused or spent.
 - **Teaming (both budgets available):** Pass bounded specialist pieces mid-thread via `delegate_task` — own-repo video/audio analysis, cross-model visual judging, fan-out -> Gemini; `sa-*`, `/goal`, Claude Design, untrusted code -> Claude ([gemini-teaming](gemini-teaming.md)).
+- **Cross-machine handoff:** when a job on an unprivileged/headless host hits steps needing another linked machine's access (admin SSH, password vault, OS key store, or a provider/harness allowed to run those tools), check `t3_environment_links` & launch a top-level thread (`t3_thread_launch`) there (provider/model per [model-budget](model-budget.md) if Claude is needed; `codex-start-check.mjs` checks local checkouts only, not remote linked-machine paths) w/ an explicit handback instruction instead of giving the owner a manual CLI runbook ([parallel-chats](parallel-chats.md)).
 
 ## Security, scope & start check
 
