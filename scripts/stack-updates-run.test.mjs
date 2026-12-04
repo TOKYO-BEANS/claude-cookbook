@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inert, quietLine, renderReport, safeLink } from "../plugins/cookbook/skills/stack-updates/scripts/lib/report.mjs";
-import { main, notesRepository, pruneRuns, recipeText } from "../plugins/cookbook/skills/stack-updates/scripts/updates.mjs";
+import { forMachine, main, notesRepository, pruneRuns, readMachine, recipeText } from "../plugins/cookbook/skills/stack-updates/scripts/updates.mjs";
 import { ALL_FEEDS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/compare.mjs";
 import { READ_MODEL } from "../plugins/cookbook/skills/stack-updates/scripts/lib/read.mjs";
 
@@ -1567,4 +1567,52 @@ test("MCP skills: a server is news the day it first serves skills, quiet the nex
   assert.deepEqual(await day("2026-11-17", 0), []);
   assert.deepEqual(readJson(join(state, "state.json")).mcpSkills, {});
   assert.deepEqual(await day("2026-11-18", 2), [{ service: "Firecrawl", skills: 2 }], "skills again after none are news again");
+});
+
+test("machine scope: no machine.json is the laptop; a known name is read; anything else stops the run", (t) => {
+  const home = tmp(t);
+  assert.equal(readMachine(home), "laptop");
+  const dir = join(home, ".local", "share", "stack-updates");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "machine.json"), '{ "machine": "spine" }');
+  assert.equal(readMachine(home), "spine");
+  writeFileSync(join(dir, "machine.json"), '{ "machine": "desktop" }');
+  assert.throws(() => readMachine(home), /"machine" must be one of laptop, spine/);
+  writeFileSync(join(dir, "machine.json"), "{");
+  assert.throws(() => readMachine(home), /does not parse/);
+});
+
+test("machine scope: a tool or part scoped to other machines is dropped, and so is a tool left with no parts", () => {
+  const part = (name, machines) => ({ name, installed: { kind: "none" }, feed: { kind: "none", reason: "fixture" }, ...(machines ? { machines } : {}) });
+  const catalog = { version: 1, ignored: [], tools: [
+    tool("both", "Both", [part("cli")]),
+    tool("laptop-tool", "Laptop tool", [part("cli")], { machines: ["laptop"] }),
+    tool("mixed", "Mixed", [part("cli"), part("lsp", ["laptop"])]),
+    tool("laptop-parts", "Laptop parts", [part("a", ["laptop"]), part("b", ["laptop"])]),
+    tool("spine-tool", "Spine tool", [part("cli")], { machines: ["spine", "laptop"] }),
+  ] };
+  const spine = forMachine(catalog, "spine");
+  assert.deepEqual(spine.tools.map((x) => `${x.id}:${x.parts.map((p) => p.name).join("+")}`), ["both:cli", "mixed:cli", "spine-tool:cli"]);
+  assert.equal(forMachine(catalog, "laptop").tools.length, 5);
+  assert.equal(catalog.tools[2].parts.length, 2, "the full catalog is left as it was");
+});
+
+test("machine scope end to end: spine checks only its tools, names itself in the header, and still knows every catalog name", async (t) => {
+  const home = tmp(t), state = tmp(t);
+  cpSync(HOME, home, { recursive: true });
+  mkdirSync(join(home, ".local", "share", "stack-updates"), { recursive: true });
+  writeFileSync(join(home, ".local", "share", "stack-updates", "machine.json"), '{ "machine": "spine" }');
+  const catalog = { ...CAT, tools: CAT.tools.map((x) => (x.id === "browserbase" ? { ...x, machines: ["laptop"] } : x)) };
+  const run = await cli(["run", "--home", home, "--state", state, "--today", "2026-11-13"], fakes(), catalog);
+  assert.equal(run.code, 0, run.err);
+  const folder = join(state, "runs", "2026-11-13");
+  const report = readFileSync(join(folder, "report.md"), "utf8");
+  // The laptop-only Browserbase: no trial warning, no connection check, no part read.
+  assert.match(report, new RegExp(`^Updates, 13 Nov, spine: 1 still behind, ${UNLISTED} not in the Cookbook\\n`));
+  assert.ok(!report.includes("Browserbase"));
+  const result = readJson(join(folder, "result.json"));
+  assert.equal(result.machine, "spine");
+  assert.deepEqual([...result.working].sort(), ["Firecrawl", "GitHub", "Parallel"]);
+  assert.ok(!Object.keys(readJson(join(folder, "inventory.json")).installed).some((k) => k.startsWith("browserbase/")));
+  assert.equal(readJson(join(folder, "inventory.json")).unlisted.items.length, UNLISTED);
 });

@@ -9,6 +9,7 @@
 // that day seen in `seen.json`.
 import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { MACHINES } from "./tables.mjs";
 
 export const SEEN_FILE = "seen.json";
 export const DAILY_FILE = "daily.json"; // written by daily.mjs, the task's launcher
@@ -18,10 +19,11 @@ const SEEN_KEPT = 40;
 const MAX_LISTED = 3;
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-// report.md's first line, exactly as report.mjs's header writes it: a date, then
-// counts with their fixed words. Any other first line is not used.
+// report.md's first line, exactly as report.mjs's header writes it: a date, a known
+// machine other than the laptop if named, then counts with their fixed words. Any
+// other first line is not used.
 const ITEM = String.raw`\d{1,5} (?:changes?|installed|failed to install|ready to install|still behind|broken|could not be read|not in the Cookbook|missing|warnings?)`;
-const HEAD = new RegExp(String.raw`^Updates, \d{1,2} [A-Z][a-z]{2}(?: \d{4})?: (?:nothing new|${ITEM}(?:, ${ITEM}){0,9})$`);
+const HEAD = new RegExp(String.raw`^Updates, \d{1,2} [A-Z][a-z]{2}(?: \d{4})?(?:, (?:${MACHINES.join("|")}))?: (?:nothing new|${ITEM}(?:, ${ITEM}){0,9})$`);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isDay = (v) => {
   if (typeof v !== "string" || !DAY.test(v)) return false;

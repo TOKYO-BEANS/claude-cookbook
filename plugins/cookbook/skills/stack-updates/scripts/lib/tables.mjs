@@ -14,6 +14,13 @@ export const CHANGELOG_HOSTS = Object.freeze([
   "www.browserbase.com", // Browserbase: the platform changelog
 ]);
 
+// Machines a daily update check runs on (owner, 4 December 2026). A tool or part
+// with `machines` in the catalog is checked only on those; without it, on every
+// machine. Each machine names itself in ~/.local/share/stack-updates/machine.json
+// ({ "machine": "spine" }); no file means the laptop. `check.mjs` allows only these names.
+export const MACHINES = Object.freeze(["laptop", "spine"]);
+export const DEFAULT_MACHINE = "laptop";
+
 // Tool ids whose installed version moves without us: Claude Code updates itself,
 // and the app syncs the Wix plugin. A part of such a
 // tool is reported when its installed version changes, never as "still behind".

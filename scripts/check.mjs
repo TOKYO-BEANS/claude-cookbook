@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluateFiles, parseManifest, walkMd } from "./context-density-check.mjs";
-import { CHANGELOG_HOSTS, CONNECTION_CHECKS, SELF_UPDATING_TOOLS, VERSION_COMMANDS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/tables.mjs";
+import { CHANGELOG_HOSTS, CONNECTION_CHECKS, MACHINES, SELF_UPDATING_TOOLS, VERSION_COMMANDS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/tables.mjs";
 
 export { CHANGELOG_HOSTS };
 
@@ -143,7 +143,7 @@ const CATEGORIES = ["Development", "Research", "Infrastructure", "Memory", "Secu
 const SOURCES = ["npm", "github", "vendor"];
 const LIFECYCLES = ["active", "trial", "watching"];
 const FIELDS = ["id", "name", "category", "purpose", "source", "repository", "package", "website", "lifecycle", "recipe", "uses", "parts"];
-const OPTIONAL = ["dates"];
+const OPTIONAL = ["dates", "machines"];
 // Per kind, the fields beyond `kind` (and, for a feed, `updater`). The catalog
 // names kinds and constants only: never a command line or a pattern.
 const INSTALLED_FIELDS = Object.freeze({
@@ -179,6 +179,11 @@ const httpsUrl = (v) => {
   }
 };
 const isObject = (v) => v && typeof v === "object" && !Array.isArray(v);
+// `machines` on a tool or part: the machines whose daily update check covers it
+// (tables.mjs MACHINES), at least one, each once; left out, it means every machine.
+const machinesErrors = (m, at) =>
+  Array.isArray(m) && m.length && m.every((x) => MACHINES.includes(x)) && new Set(m).size === m.length
+    ? [] : [`${at}: machines must list one or more of ${MACHINES.join(", ")}, each once`];
 const validDay = (v) => {
   if (typeof v !== "string" || !DAY.test(v)) return false;
   const t = Date.parse(`${v}T00:00:00Z`); // an impossible date ("2026-13-45") is not a number
@@ -260,7 +265,8 @@ function partsErrors(parts, at) {
   parts.forEach((p, i) => {
     const pat = `${at} part ${isObject(p) && typeof p.name === "string" ? p.name : i}`;
     if (!isObject(p)) return errors.push(`${pat}: not an object`);
-    for (const k of Object.keys(p)) if (!["name", "installed", "feed", "notes"].includes(k)) errors.push(`${pat}: unknown field ${k}`);
+    for (const k of Object.keys(p)) if (!["name", "installed", "feed", "notes", "machines"].includes(k)) errors.push(`${pat}: unknown field ${k}`);
+    if ("machines" in p) errors.push(...machinesErrors(p.machines, pat));
     if ("notes" in p) errors.push(...notesErrors(p.notes, pat));
     if (typeof p.name !== "string" || !PART.test(p.name)) errors.push(`${pat}: part name must match [a-z0-9-], at most 40`);
     else if (seen.has(p.name)) errors.push(`${at}: duplicate part ${p.name}`);
@@ -363,6 +369,7 @@ export function checkCookbook({ catalogText, skillText, pages = [], otherTexts =
     for (const k of Object.keys(t)) if (!FIELDS.includes(k) && !OPTIONAL.includes(k)) errors.push(`${at}: unknown field ${k}`);
     if ("parts" in t) errors.push(...partsErrors(t.parts, at));
     if ("dates" in t) errors.push(...datesErrors(t.dates, at));
+    if ("machines" in t) errors.push(...machinesErrors(t.machines, at));
     for (const k of FIELDS) if (!(k in t)) errors.push(`${at}: missing ${k}`);
     if (typeof t.id !== "string" || !ID.test(t.id)) errors.push(`${at}: id`);
     else if (ids.has(t.id)) errors.push(`${at}: duplicate id`);

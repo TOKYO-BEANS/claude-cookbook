@@ -254,8 +254,14 @@ function costLine(result) {
  * sources that could not be read and, on the first run of a week, the week's count
  * and how many services have no check.
  */
+// The machine a report is for, named only when it is not the laptop (whose reports
+// read as they did before spine had its own check): ", spine".
+const machineTag = (result) =>
+  typeof result?.machine === "string" && result.machine !== "laptop" && /^[a-z0-9-]{1,20}$/.test(result.machine) ? `, ${result.machine}` : "";
+
 export function quietLine(result) {
-  const out = ["No changes, nothing broken."];
+  const tag = machineTag(result);
+  const out = [tag ? `No changes, nothing broken (${tag.slice(2)}).` : "No changes, nothing broken."];
   if (result?.stateReset) out.push("The state file could not be read, so this run is a new baseline.");
   else if (result?.firstRun) out.push("First run: baseline recorded.");
   const held = heldSentence(result ?? {});
@@ -282,7 +288,7 @@ export function quietLine(result) {
 export function renderReport(result) {
   if (!isObject(result)) throw new TypeError("renderReport needs a Result");
   if (result.quiet) return `${quietLine(result)}\n`;
-  const blocks = [`Updates, ${shortDate(result.date)}: ${headerItems(result).join(", ") || "nothing new"}`];
+  const blocks = [`Updates, ${shortDate(result.date)}${machineTag(result)}: ${headerItems(result).join(", ") || "nothing new"}`];
   if (result.stateReset) blocks.push("The state file could not be read, so it was reset: this run is a new baseline and reports only what is already behind, unlisted, missing or broken.");
   else if (result.firstRun) blocks.push("First run: this run records the baseline and reports only what is already behind, unlisted, missing or broken.");
   for (const c of list(result.changes).filter(isObject)) blocks.push(changeBlock(c, result));

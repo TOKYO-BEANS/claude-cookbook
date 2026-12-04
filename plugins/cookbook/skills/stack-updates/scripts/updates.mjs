@@ -60,7 +60,7 @@ import { defaultRun, findUnlisted, projectRepository, readInstalled } from "./li
 import { readChange } from "./lib/read.mjs";
 import { quietLine, renderReport } from "./lib/report.mjs";
 import { markSeen, readSeen } from "./lib/notice.mjs";
-import { CONNECTION_CHECKS, SELF_UPDATING_TOOLS } from "./lib/tables.mjs";
+import { CONNECTION_CHECKS, DEFAULT_MACHINE, MACHINES, SELF_UPDATING_TOOLS } from "./lib/tables.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // The catalog and the Cookbook's recipe pages of the plugin version this script belongs to.
@@ -229,6 +229,36 @@ const addStage = (result, name) => {
 };
 
 // ---- the catalog -------------------------------------------------------------------
+
+// The machine this check runs on: ~/.local/share/stack-updates/machine.json
+// ({ "machine": "spine" }), or the laptop when there is no file. A file that does not
+// parse or names no known machine stops the run, so a typo never checks the wrong tools.
+export function readMachine(home) {
+  const file = join(home, ".local", "share", "stack-updates", "machine.json");
+  if (!existsSync(file)) return DEFAULT_MACHINE;
+  let name;
+  try {
+    name = JSON.parse(readFileSync(file, "utf8"))?.machine;
+  } catch (e) {
+    throw new Error(`${file} does not parse: ${firstLine(e)}`);
+  }
+  if (!MACHINES.includes(name)) throw new Error(`${file}: "machine" must be one of ${MACHINES.join(", ")}`);
+  return name;
+}
+
+// The catalog as one machine checks it: a tool or part whose `machines` leaves this
+// machine out is dropped, and so is a tool left with none of its parts.
+export function forMachine(catalog, machine) {
+  const here = (x) => !Array.isArray(x?.machines) || x.machines.includes(machine);
+  const tools = [];
+  for (const t of Array.isArray(catalog?.tools) ? catalog.tools : []) {
+    if (!isObject(t) || !here(t)) continue;
+    if (!Array.isArray(t.parts)) { tools.push(t); continue; }
+    const parts = t.parts.filter((p) => !isObject(p) || here(p));
+    if (parts.length || !t.parts.length) tools.push(parts.length === t.parts.length ? t : { ...t, parts });
+  }
+  return { ...catalog, tools };
+}
 
 function partsOf(catalog) {
   const out = [];
@@ -453,7 +483,7 @@ async function pool(items, workers, fn) {
 async function stageInventory(ctx) {
   const installed = {};
   for (const e of ctx.entries) installed[e.key] = await readInstalled(e.part.installed, e.key, { home: ctx.home, run: ctx.run, gh: ctx.gh });
-  const unlisted = await findUnlisted(ctx.catalog, { home: ctx.home, run: ctx.run });
+  const unlisted = await findUnlisted(ctx.fullCatalog ?? ctx.catalog, { home: ctx.home, run: ctx.run });
   const inventory = { date: ctx.today, installed, unlisted };
   return { inventory, file: writeJson(ctx, "inventory.json", inventory) };
 }
@@ -524,6 +554,7 @@ async function stageConnect(ctx) {
   result.unchecked = checks.unchecked;
   result.working = checks.working;
   result.dates = dueDates(ctx.catalog, ctx.today);
+  result.machine = ctx.machine ?? DEFAULT_MACHINE;
   const skills = await checkSkillServers(deps);
   // A server serving skills is news only when its count differs from the one last reported
   // (the saved state's, so a second connect in one folder reports the same). A server that
@@ -1004,10 +1035,13 @@ export async function main(argv, deps = {}) {
     const now = deps.now ?? new Date();
     const realDay = localDate(now);
     const today = opts.today ?? realDay;
-    const catalog = deps.catalog ?? JSON.parse(readFileSync(CATALOG_PATH, "utf8"));
+    const fullCatalog = deps.catalog ?? JSON.parse(readFileSync(CATALOG_PATH, "utf8"));
+    const machine = readMachine(home);
+    // Every check reads this machine's tools; "not in the Cookbook" still knows them all.
+    const catalog = forMachine(fullCatalog, machine);
     const entries = partsOf(catalog);
     const ctx = {
-      catalog, entries, home, stateDir, today, realDay, now, noRead: opts.noRead, unattended: opts.unattended, ownerYes: opts.ownerYes,
+      catalog, fullCatalog, machine, entries, home, stateDir, today, realDay, now, noRead: opts.noRead, unattended: opts.unattended, ownerYes: opts.ownerYes,
       byKey: new Map(entries.map((e) => [e.key, e])),
       toolById: new Map((Array.isArray(catalog?.tools) ? catalog.tools : []).filter(isObject).map((t) => [t.id, t])),
       out: opts.out ? resolve(opts.out) : join(stateDir, "runs", today),
