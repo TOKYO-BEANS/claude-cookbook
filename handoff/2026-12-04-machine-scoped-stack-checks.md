@@ -32,18 +32,31 @@ that hides real breaks), and the laptop's own tools went unchecked. Evidence of 
 - Tests: `scripts/stack-updates-run.test.mjs` (read machine, filter, spine end to end),
   `scripts/stack-updates-notice.test.mjs`, `scripts/check.test.mjs`.
 
-## After merge (this job does it)
-- Spine: `claude plugin update cookbook@claude-cookbook`, write
-  `~/.local/share/stack-updates/machine.json` = `{ "machine": "spine" }`, trial run
-  (`updates.mjs run --no-read --state <scratch>`) shows no laptop-only tool.
-- Laptop (`mk-ThinkPad-E15-Gen-3`, linked T3 environment): plugin update, re-enable
-  `stack-updates-daily.timer` (units kept from before the migration), read back with
-  `systemctl --user list-timers`, trial run shows laptop tools checked.
-- Release check log: `~/.local/share/claude-cookbook/evidence/machine-scoped-stack-checks/2026-12-04/`.
+## Verification
+- `node --test` (878 tests) passes locally; new tests: `scripts/stack-updates-run.test.mjs` (machine read, filter, spine end to end),
+  `scripts/stack-updates-notice.test.mjs`, `scripts/check.test.mjs`. Depot sandbox run on the PR head.
+- Spine trial with this branch (`updates.mjs run --no-read --state <scratch>`, machine.json =
+  spine): header `Updates, 4 Dec, spine: 9 still behind, 3 broken, 11 not in the Cookbook`;
+  broken only Graphify, Cloudflare, OpenSEO (owner OAuth, real); could not check 0 (was 16);
+  missing 0 (was 5); the "not in the Cookbook" list is the same 11 as before the change.
+- Spine `~/.local/share/stack-updates/machine.json` = `{ "machine": "spine" }` written 4 Dec 2026.
 
-## Cost note
-Two machines now each make the day's one tiny paid Parallel check and up to 10 plan-token
-release-note reads; before the migration the laptop alone did. Shared tools are read on both.
+## Outstanding
+- After merge (this job): spine and laptop (`mk-ThinkPad-E15-Gen-3`, linked T3 environment)
+  `claude plugin update cookbook@claude-cookbook`; laptop re-enable `stack-updates-daily.timer`
+  (units kept from before the migration), read back with `systemctl --user list-timers`, trial
+  shows laptop tools checked. Results go to the evidence folder below.
+- Owner: OAuth sign-in for Graphify, OpenSEO, Cloudflare on spine (see the earlier job below);
+  until then spine's report lists those 3 as broken, which is true.
+- Cost: two machines now each make the day's one tiny paid Parallel check and up to 10
+  plan-token release-note reads (before the migration the laptop alone did).
+
+## Dead ends
+None.
+
+## Evidence
+`~/.local/share/claude-cookbook/evidence/machine-scoped-stack-checks/2026-12-04/` (spine:
+`spine-trial-prerelease-*`; the release check adds the laptop and post-merge runs).
 
 ## Earlier job, same day (no repo files changed)
 4 Dec 2026, spine tool audit: daily report from 13:51 UTC was stale (most CLIs installed 15:02).
