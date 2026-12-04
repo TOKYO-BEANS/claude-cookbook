@@ -1036,7 +1036,8 @@ export async function main(argv, deps = {}) {
     const realDay = localDate(now);
     const today = opts.today ?? realDay;
     const fullCatalog = deps.catalog ?? JSON.parse(readFileSync(CATALOG_PATH, "utf8"));
-    const machine = readMachine(home);
+    // `page` only prints a saved report: a bad machine.json never keeps the owner from reading one.
+    const machine = command === "page" ? DEFAULT_MACHINE : readMachine(home);
     // Every check reads this machine's tools; "not in the Cookbook" still knows them all.
     const catalog = forMachine(fullCatalog, machine);
     const entries = partsOf(catalog);

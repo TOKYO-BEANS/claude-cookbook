@@ -1582,6 +1582,21 @@ test("machine scope: no machine.json is the laptop; a known name is read; anythi
   assert.throws(() => readMachine(home), /does not parse/);
 });
 
+test("machine scope: a bad machine.json stops a run but never the printing of a saved report", async (t) => {
+  const home = tmp(t), state = tmp(t);
+  cpSync(HOME, home, { recursive: true });
+  const first = await cli(["run", "--home", home, "--state", state, "--today", "2026-11-13"], fakes());
+  assert.equal(first.code, 0, first.err);
+  mkdirSync(join(home, ".local", "share", "stack-updates"), { recursive: true });
+  writeFileSync(join(home, ".local", "share", "stack-updates", "machine.json"), '{ "machine": "desktop" }');
+  const page = await cli(["page", "1", "2026-11-13", "--home", home, "--state", state], fakes());
+  assert.equal(page.code, 0, page.err);
+  assert.match(page.out, /^Updates, 13 Nov: /m);
+  const run = await cli(["run", "--home", home, "--state", state, "--today", "2026-11-14"], fakes());
+  assert.notEqual(run.code, 0);
+  assert.match(run.err, /"machine" must be one of laptop, spine/);
+});
+
 test("machine scope: a tool or part scoped to other machines is dropped, and so is a tool left with no parts", () => {
   const part = (name, machines) => ({ name, installed: { kind: "none" }, feed: { kind: "none", reason: "fixture" }, ...(machines ? { machines } : {}) });
   const catalog = { version: 1, ignored: [], tools: [
