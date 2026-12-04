@@ -1,0 +1,111 @@
+# Daily Semgrep Free Edition Supply Chain scan on the default branch (standard v42,
+# owner's yes of 2 December 2026). Because .depot/workflows/ci.yml's `semgrep` job
+# fast-passes when no dependency manifest or lockfile changed, this daily workflow
+# runs the full Supply Chain scan on the default branch once per day to catch newly
+# disclosed CVEs against unchanged lockfiles. Managed file: change it only in Stack
+# Atlas (templates/depot-security/semgrep-daily.yml), never by hand.
+name: Semgrep daily
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  semgrep-daily:
+    runs-on: depot-ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+        working-directory: .
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Aikido Safe Chain (malware check on npm and pip installs)
+        retry:
+          retries: 3
+          backoff: exponential
+          delay-seconds: 10
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors https://github.com/AikidoSec/safe-chain/releases/download/1.5.27/install-safe-chain.sh -o "$RUNNER_TEMP/install-safe-chain.sh"
+          echo "600ebddcb3aaf1fd53653a8d7985df44528722c0f5ee7eb9fff86f26a1a4e5a8  $RUNNER_TEMP/install-safe-chain.sh" | sha256sum -c -
+          cd "$RUNNER_TEMP"
+          sh "$RUNNER_TEMP/install-safe-chain.sh" --ci
+          echo "SAFE_CHAIN_MINIMUM_PACKAGE_AGE_HOURS=24" >> "$GITHUB_ENV"
+      - name: Install Semgrep
+        retry:
+          retries: 3
+          backoff: exponential
+          delay-seconds: 10
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/semgrep"
+          PATH="$RUNNER_TEMP/semgrep/bin:$PATH" env -u PKG_EXECPATH safe-chain python -m pip install --require-hashes --no-deps --only-binary :all: -r .depot/semgrep-requirements.txt
+          accepted=(
+            "semgrep 1.182.0 has requirement mcp==1.29.0, but you have mcp 1.30.0."
+            "semgrep 1.182.0 has requirement opentelemetry-api~=1.37.0, but you have opentelemetry-api 1.45.2."
+            "semgrep 1.182.0 has requirement opentelemetry-exporter-otlp-proto-http~=1.37.0, but you have opentelemetry-exporter-otlp-proto-http 1.45.2."
+            "semgrep 1.182.0 has requirement opentelemetry-sdk~=1.37.0, but you have opentelemetry-sdk 1.45.2."
+          )
+          broken="$("$RUNNER_TEMP/semgrep/bin/python" -m pip check)" || [ "$(sort <<<"$broken")" = "$(printf '%s\n' "${accepted[@]}" | sort)" ] || { echo "$broken"; exit 1; }
+          echo "pip check: $broken"
+          echo "$RUNNER_TEMP/semgrep/bin" >> "$GITHUB_PATH"
+      - name: Semgrep (Supply Chain)
+        env:
+          SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+        run: |
+          if [ -z "${SEMGREP_APP_TOKEN:-}" ]; then
+            echo "::error::Depot CI secret SEMGREP_APP_TOKEN is not set"
+            exit 1
+          fi
+          semgrep ci --supply-chain --no-suppress-errors --json-output="$RUNNER_TEMP/semgrep.json"
+      - name: Gate on reachable vulnerable dependencies
+        run: |
+          python3 - "$RUNNER_TEMP/semgrep.json" <<'PY'
+          import json, os, sys
+          if not os.path.exists(sys.argv[1]):
+              print("Semgrep gate: no results file - the scan did not complete")
+              sys.exit(1)
+          data = json.load(open(sys.argv[1]))
+          high = {"ERROR", "HIGH", "CRITICAL"}
+          def exposure(extra, sca):
+              meta = extra.get("metadata")
+              if not isinstance(sca, dict) or not isinstance(meta, (dict, type(None))):
+                  return "unreadable"
+              kind = (meta or {}).get("sca-kind")
+              if kind in ("upgrade-only", "malicious"):
+                  return kind
+              if kind == "legacy":
+                  return "undetermined"
+              reachable = sca.get("reachable")
+              return "reachable" if reachable is True else "unreachable" if reachable is False else "undetermined"
+          blocking, passed = [], []
+          for r in data.get("results", []):
+              if not isinstance(r, dict) or not isinstance(r.get("extra") or {}, dict):
+                  blocking.append(f"a result the gate cannot read [{type(r).__name__}/unreadable]")
+                  continue
+              extra = r.get("extra") or {}
+              severity = str(extra.get("severity", "")).upper()
+              sca = extra.get("sca_info")
+              if sca is None:
+                  continue
+              kind = exposure(extra, sca)
+              where = f"{r.get('check_id')} {r.get('path')}:{(r.get('start') or {}).get('line')} [{severity}/{kind}]"
+              if kind in ("malicious", "unreadable") or (severity in high and kind != "unreachable"):
+                  blocking.append(where)
+              elif severity in high:
+                  passed.append(where)
+          total = len(data.get("results", []))
+          print(f"Semgrep gate: {total} findings, {len(blocking)} blocking (a high or critical dependency unless Semgrep classes it unreachable; any malicious one)")
+          for b in blocking:
+              print("  BLOCKING " + b)
+          for p in passed:
+              print("  not blocking " + p)
+          sys.exit(1 if blocking else 0)
+          PY
