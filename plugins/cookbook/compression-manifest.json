@@ -770,11 +770,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/update-check.md": {
-      "compressed_sha": "05e9526ec153b5d4",
-      "bytes": 2920,
-      "est_tokens": 730,
+      "compressed_sha": "d34cb39957d83337",
+      "bytes": 3089,
+      "est_tokens": 773,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/vercel-api-and-pro.md": {
       "compressed_sha": "1dc13b01d5027305",
@@ -868,11 +868,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/stack-updates/SKILL.md": {
-      "compressed_sha": "811bf0ee73183638",
-      "bytes": 13111,
-      "est_tokens": 3278,
+      "compressed_sha": "b9528e8f860c7c5b",
+      "bytes": 13825,
+      "est_tokens": 3457,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-04"
     }
   }
 }
