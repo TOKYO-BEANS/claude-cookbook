@@ -10,6 +10,7 @@ description: Use when owner asks to check tool stack for updates ("check for upd
 ## The daily run
 
 - `stack-updates-daily.timer` (07:00, or next login if missed) runs `~/.local/bin/stack-updates-daily.mjs` (copy of `scripts/daily.mjs`): finds user's installed Cookbook plugin, refuses any dir/script leading outside `~/.claude/plugins`, and runs its `updates.mjs run --unattended` (no session, prompt, or tools).
+- One timer per machine (owner, 4 December 2026): laptop & spine each run own timer, state & report. `~/.local/share/stack-updates/machine.json` names machine (`{ "machine": "spine" }`; no file = `laptop`); unreadable file or unknown name stops run because wrong machine name would check wrong tools. Catalog `machines` on tool or part (names from `MACHINES` in `scripts/lib/tables.mjs`) limits checks to those machines; no field = every machine. "Not in the Cookbook" still matches whole catalog. Report header & quiet line name machine unless laptop (`Updates, 5 Dec, spine: ...`). Add tool meant for 1 machine -> set `machines` in same PR.
 - Writes in state dir: `daily.json` (day, times, exit code), `daily.log` (last run error lines), report in `runs/<date>/`.
 - SessionStart hook (`hooks/stack-updates-notice.mjs`) adds short note to new session when: unseen report <=7 days old, last timer run failed, or >=2 days since timer ran (per `daily.json`; never-run timer says nothing -> check `daily.json` after setup). Note holds dates, counts, cmd, plus exit code & `daily.log` path on failure — NEVER report text.
 - Report in note: print via given cmd (`page 1 <date>`, then `page 2 <date>`..`page N <date>` if line 1 says `Page 1 of N`), give owner text verbatim before other work. Printing marks report seen. Unattended sessions ignore note.
@@ -18,6 +19,7 @@ description: Use when owner asks to check tool stack for updates ("check for upd
   - `stack-updates-daily.service`: `Type=oneshot`, `ExecStart=/usr/bin/node %h/.local/bin/stack-updates-daily.mjs`, `TimeoutStartSec=100min`, `Environment=PATH=%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin` (because timer `PATH` lacks both dirs & check starts `claude`, `gh`, scanners by name).
   - `stack-updates-daily.timer`: `OnCalendar=*-*-* 07:00:00`, `Persistent=true`, `WantedBy=timers.target`.
   - Run `systemd-analyze --user verify` on both, `systemctl --user enable --now stack-updates-daily.timer`, read back via `systemctl --user list-timers`.
+  - Any machine but laptop: write its `machine.json` before first run.
 
 ## Run it on demand
 

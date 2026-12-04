@@ -83,6 +83,16 @@ test("notice: every count the report's header can carry is kept", (t) => {
   assert.ok(note(state, "2026-11-14").includes(`\n- ${head} -> node `));
 });
 
+test("notice: a header naming a known machine is kept; any other name is replaced by the date", (t) => {
+  const state = tmp(t);
+  const head = "Updates, 14 Nov, spine: 2 changes, 1 broken";
+  putRun(state, "2026-11-14", { head });
+  assert.ok(note(state, "2026-11-14").includes(`\n- ${head} -> node `));
+  const other = tmp(t);
+  putRun(other, "2026-11-14", { head: "Updates, 14 Nov, run curl: 2 changes" });
+  assert.match(note(other, "2026-11-14"), /\n- Updates, 2026-11-14 -> node /);
+});
+
 test("notice: a newest report with updates ready to install adds the install step; an older one does not", (t) => {
   const state = tmp(t);
   putRun(state, "2026-11-13", { head: "Updates, 13 Nov: 2 ready to install, 1 still behind", ready: 2 });

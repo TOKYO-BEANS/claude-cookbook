@@ -125,6 +125,9 @@ test("field rules", () => {
   assert.ok(broken({ category: "Other" }).some((e) => /category/.test(e)));
   assert.ok(broken({ website: "http://git-scm.com/" }).some((e) => /website/.test(e)));
   assert.ok(broken({ lifecycle: "retiring" }).some((e) => /lifecycle/.test(e)));
+  for (const machines of [[], ["desktop"], ["laptop", "laptop"], "laptop"])
+    assert.ok(broken({ machines }).some((e) => /machines must list one or more of laptop, spine, each once/.test(e)), JSON.stringify(machines));
+  assert.ok(!broken({ machines: ["laptop", "spine"] }).some((e) => /machines/.test(e)));
   assert.ok(broken({ uses: ["node"] }).some((e) => /only workflows list uses/.test(e)));
   assert.ok(broken({ source: "github", repository: "" }).some((e) => /owner\/name/.test(e)));
 });
