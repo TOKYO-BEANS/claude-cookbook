@@ -24,8 +24,9 @@ Branch `t3/stack-updates-page-machine`. Follows #331 (daily check scoped per mac
     check 0; missing 0; 19 not in the Cookbook. Laptop-only tools are checked again.
 
 ## Outstanding
-- Owner: OAuth sign-in for Graphify, OpenSEO, Cloudflare on spine, and OpenSEO on the laptop
-  (`claude mcp login <name>`); until then each report lists them as broken, which is true.
+- Spine sign-ins done: owner signed in Graphify, OpenSEO, Cloudflare 4 Dec 2026 22:30-22:34 UTC
+  (after the spine trials above, which still listed them broken). Still open: OpenSEO on the
+  laptop (`openseo: ! Needs authentication` in the laptop trial).
 - T3 Code on spine has no GitHub credential: `pull_request_create` and `watch_pull_request`
   fail there ("No GitHub credential for github.com"), while the `gh` CLI works. PRs from spine
   chats are opened with `gh pr create` and waited on with a background `gh pr checks --watch`

@@ -46,8 +46,8 @@ that hides real breaks), and the laptop's own tools went unchecked. Evidence of 
   `claude plugin update cookbook@claude-cookbook`; laptop re-enable `stack-updates-daily.timer`
   (units kept from before the migration), read back with `systemctl --user list-timers`, trial
   shows laptop tools checked. Results go to the evidence folder below.
-- Owner: OAuth sign-in for Graphify, OpenSEO, Cloudflare on spine (see the earlier job below);
-  until then spine's report lists those 3 as broken, which is true.
+- Owner sign-in for Graphify, OpenSEO, Cloudflare on spine: done 4 Dec 2026 22:30-22:34 UTC
+  (see the earlier job below; corrected in the follow-up PR).
 - Cost: two machines now each make the day's one tiny paid Parallel check and up to 10
   plan-token release-note reads (before the migration the laptop alone did).
 
@@ -62,6 +62,7 @@ None.
 4 Dec 2026, spine tool audit: daily report from 13:51 UTC was stale (most CLIs installed 15:02).
 Fixed on spine: openseo@openseo off in user settings (on per project, per seo.md),
 ~/.local/share/stack-updates/.claude/settings.json enables it for the check, projects.json maps
-first-site to TOKYO-BEANS/WeCare-Wix. Owner-only: OAuth sign-in for graphify,
-plugin:openseo:openseo and plugin:cloudflare:cloudflare on spine (claude mcp login <name>
---no-browser over ssh -t). Evidence: ~/.local/share/claude-cookbook/evidence/spine-tool-gaps/2026-12-04/.
+first-site to TOKYO-BEANS/WeCare-Wix. Owner signed in graphify, plugin:openseo:openseo and
+plugin:cloudflare:cloudflare on spine 4 Dec 2026 22:30-22:34 UTC (claude mcp login --no-browser
+in a pseudo-terminal; callback through T3 request_secret); all three connected, Graphify
+list_repositories real call OK. Evidence: ~/.local/share/claude-cookbook/evidence/spine-tool-gaps/2026-12-04/.
