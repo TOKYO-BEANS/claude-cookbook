@@ -34,9 +34,9 @@ const USAGE = "usage: node with-key.mjs <key-name> <ENV_VAR> <program> [args...]
 
 // A failure whose message is ours: it never holds a key or a program's output.
 class KeyError extends Error {
-  constructor(message, { unavailable = false } = {}) {
+  constructor(message, { notInstalled = false } = {}) {
     super(message);
-    this.unavailable = unavailable;
+    this.notInstalled = notInstalled;
   }
 }
 
@@ -93,10 +93,11 @@ export function systemdUserEnv(env, { uid = process.getuid?.(), stat = lstatSync
 
 const MAX_CRED_BYTES = 65536;
 
-// Opens and reads an encrypted credential file without following symlinks (O_NOFOLLOW),
-// returning fstat metadata from the exact file descriptor read to prevent TOCTOU races.
+// Opens and reads an encrypted credential file without following symlinks (O_NOFOLLOW) and
+// without blocking on FIFOs or special devices (O_NONBLOCK), returning fstat metadata from
+// the exact file descriptor read to prevent TOCTOU races.
 function defaultReadCredFile(credPath) {
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
   const fd = openSync(credPath, flags);
   try {
     const stat = fstatSync(fd);
@@ -125,6 +126,18 @@ function readSystemdCred(name, { credDir, run, env, uid = process.getuid?.(), st
     if (e?.code === "ENOENT") return { present: false, storeExists: false };
     throw new KeyError("the encrypted credstore directory could not be checked");
   }
+
+  const cName = credName(name);
+  const credPath = join(credDir, cName);
+  let loaded;
+  try { loaded = readCredFile(credPath); } catch (e) {
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") {
+      const storeOk = !dirStat.isSymbolicLink?.() && Boolean(dirStat.isDirectory?.()) && Number.isInteger(uid) && uid >= 0 && dirStat.uid === uid && (dirStat.mode & 0o7777) === 0o700;
+      return { present: false, storeExists: storeOk };
+    }
+    if (e?.code === "ELOOP") throw new KeyError(`the encrypted credential "${name}" must be a regular file`);
+    throw new KeyError(`the encrypted credential "${name}" could not be checked`);
+  }
   if (dirStat.isSymbolicLink?.() || !dirStat.isDirectory?.()) {
     throw new KeyError("the encrypted credstore directory must be a real directory");
   }
@@ -133,15 +146,6 @@ function readSystemdCred(name, { credDir, run, env, uid = process.getuid?.(), st
   }
   if ((dirStat.mode & 0o7777) !== 0o700) {
     throw new KeyError("the encrypted credstore directory must be mode 0700");
-  }
-
-  const cName = credName(name);
-  const credPath = join(credDir, cName);
-  let loaded;
-  try { loaded = readCredFile(credPath); } catch (e) {
-    if (e?.code === "ENOENT") return { present: false, storeExists: true };
-    if (e?.code === "ELOOP") throw new KeyError(`the encrypted credential "${name}" must be a regular file`);
-    throw new KeyError(`the encrypted credential "${name}" could not be checked`);
   }
   const { stat: fileStat, data, oversized } = loaded;
   if (fileStat.isSymbolicLink?.() || !fileStat.isFile?.()) {
@@ -175,10 +179,10 @@ function readSystemdCred(name, { credDir, run, env, uid = process.getuid?.(), st
 function readSecretService(name, run, env) {
   let out;
   try { out = run(["lookup", "service", SECRET_SERVICE, "name", name], SECRET_TOOL_TIMEOUT_MS, { env }); } catch (e) {
-    if (e?.code === "ENOENT") throw new KeyError("secret-tool is not installed (package libsecret-tools)", { unavailable: true });
+    if (e?.code === "ENOENT") throw new KeyError("secret-tool is not installed (package libsecret-tools)", { notInstalled: true });
     if (e?.code === "ETIMEDOUT") throw new KeyError(`the key store did not answer in ${SECRET_TOOL_TIMEOUT_MS / 1000} seconds (a locked keyring waits on a prompt)`);
     if (e?.status === 1 && !String(e?.stderr ?? "").trim()) throw new KeyError(`no key is saved as "${name}"`);
-    if (e?.status === 1) throw new KeyError("the key store could not be reached (exit 1; no D-Bus session or no unlocked keyring)", { unavailable: true });
+    if (e?.status === 1) throw new KeyError("the key store could not be reached (exit 1; no D-Bus session or no unlocked keyring)");
     throw new KeyError(`the key store could not be read (${String(e?.code ?? (typeof e?.status === "number" ? `exit ${e.status}` : "error"))})`);
   }
   const key = String(out).replace(/\r?\n$/, "");
@@ -214,9 +218,9 @@ export async function readKey(name, deps = {}) {
   try {
     return readSecretService(name, deps.runSecretTool ?? runSecretTool, sessionBusEnv(env, deps.sessionBus));
   } catch (e) {
-    // On a headless Linux server whose encrypted credstore exists, absence of GNOME Keyring
-    // or secret-tool simply means this key is not stored.
-    if (hasCredStore && e instanceof KeyError && e.unavailable) throw new KeyError(`no key is saved as "${name}"`);
+    // On a headless Linux server whose encrypted credstore exists and secret-tool is not
+    // installed, report missing key cleanly; keep real keyring errors when secret-tool exists.
+    if (hasCredStore && e instanceof KeyError && e.notInstalled) throw new KeyError(`no key is saved as "${name}"`);
     throw e;
   }
 }

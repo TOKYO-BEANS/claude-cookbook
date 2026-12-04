@@ -113,8 +113,8 @@ test("Linux headless: key-header prints the header from systemd-creds credstore 
     chmodSync(credDir, 0o700);
     writeFileSync(credPath, "encrypted-placeholder", { mode: 0o600 });
     chmodSync(credPath, 0o600);
-    writeFileSync(join(bin, "systemd-creds"), `#!/bin/sh\nbody="$(cat)"\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-firecrawl" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "encrypted-placeholder" ] && printf %s '${value}' && exit 0\nexit 1\n`, { mode: 0o755 });
-    const env = { HOME: dir, PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin` };
+    writeFileSync(join(bin, "systemd-creds"), `#!/bin/sh\nIFS= read -r body || true\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-firecrawl" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "encrypted-placeholder" ] && printf %s '${value}' && exit 0\nexit 1\n`, { mode: 0o755 });
+    const env = { HOME: dir, PATH: bin };
     const got = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "firecrawl"], { env, encoding: "utf8", timeout: 60000 });
     assert.equal(got.status, 0, got.stderr);
     assert.deepEqual(JSON.parse(got.stdout), { Authorization: `Bearer ${value}` });

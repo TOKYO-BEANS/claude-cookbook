@@ -313,28 +313,48 @@ test("Linux headless: credstore rejects relative paths, loose/special modes, wro
   }
 });
 
-test("Linux headless: missing key in existing credstore reports 'no key is saved' when secret-tool is absent", async () => {
+test("Linux headless: missing key in existing credstore reports 'no key is saved' when secret-tool is not installed, while preserving keyring errors and loose-dir desktop fallback", async () => {
   const credDir = "/fake/.config/credstore.encrypted";
   const stat = (p) => {
     if (p === credDir) return { isSymbolicLink: () => false, isDirectory: () => true, uid: 1002, mode: 0o40700 };
     throw Object.assign(new Error("missing"), { code: "ENOENT" });
   };
   const missingFile = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
-  for (const runSecretTool of [
-    () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
-    () => { throw Object.assign(new Error("no dbus"), { status: 1, stderr: "Cannot autolaunch D-Bus" }); },
-  ]) {
-    const e = await readKey("absent", {
-      platform: "linux",
-      credStoreDir: credDir,
-      credStat: stat,
-      readCredFile: missingFile,
-      sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
-      runSecretTool,
-    }).then(() => null, (x) => x);
-    assert.ok(e);
-    assert.equal(e.message, 'no key is saved as "absent"');
-  }
+  // Headless server without secret-tool (ENOENT) reports missing key cleanly.
+  const e = await readKey("absent", {
+    platform: "linux",
+    credStoreDir: credDir,
+    credStat: stat,
+    readCredFile: missingFile,
+    sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
+    runSecretTool: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
+  }).then(() => null, (x) => x);
+  assert.ok(e);
+  assert.equal(e.message, 'no key is saved as "absent"');
+
+  // Hybrid desktop where secret-tool IS installed keeps real keyring reachability errors visible.
+  const locked = await readKey("absent", {
+    platform: "linux",
+    credStoreDir: credDir,
+    credStat: stat,
+    readCredFile: missingFile,
+    sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
+    runSecretTool: () => { throw Object.assign(new Error("no dbus"), { status: 1, stderr: "Cannot autolaunch D-Bus" }); },
+  }).then(() => null, (x) => x);
+  assert.ok(locked);
+  assert.match(locked.message, /could not be reached/);
+
+  // Loose credstore folder with no matching file still falls back cleanly to GNOME Keyring.
+  const looseFallback = await readKey("on-desktop", {
+    platform: "linux",
+    credStoreDir: credDir,
+    credStat: () => ({ isSymbolicLink: () => false, isDirectory: () => true, uid: 1002, mode: 0o40755 }),
+    readCredFile: missingFile,
+    sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
+    runSecretTool: () => "from-keyring\n",
+  });
+  assert.deepEqual(looseFallback, { key: "from-keyring", route: "secret-tool" });
+
   // When both credstore and GNOME Keyring exist, a key absent from credstore still falls back to GNOME Keyring.
   const got = await readKey("on-desktop", {
     platform: "linux",
@@ -371,9 +391,10 @@ test("Linux headless: launcher subprocess reads from systemd-creds credstore via
     chmodSync(credDir, 0o700);
     writeFileSync(credPath, "synthetic-cipher-payload", { mode: 0o600 });
     chmodSync(credPath, 0o600);
-    // Stand-in systemd-creds: verifies exact stdin-to-stdout args and payload; secret-tool is absent from PATH.
-    writeFileSync(join(bin, "systemd-creds"), '#!/bin/sh\nbody="$(cat)"\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-synthetic" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "synthetic-cipher-payload" ] && printf %s synthetic-cred-value && exit 0\nexit 1\n', { mode: 0o755 });
-    const env = { HOME: dir, PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin` };
+    // Stand-in systemd-creds using /bin/sh built-ins only; PATH=bin keeps /usr/bin/secret-tool
+    // completely absent so this test never reaches the host GNOME Keyring.
+    writeFileSync(join(bin, "systemd-creds"), '#!/bin/sh\nIFS= read -r body || true\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-synthetic" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "synthetic-cipher-payload" ] && printf %s synthetic-cred-value && exit 0\nexit 1\n', { mode: 0o755 });
+    const env = { HOME: dir, PATH: bin };
     const check = "process.exit(process.env.SYN_KEY === 'synthetic-cred-value' ? 5 : 9)";
     const run = spawnSync(process.execPath, [launcher, "synthetic", "SYN_KEY", process.execPath, "-e", check], { env, encoding: "utf8", timeout: 60000 });
     assert.equal(run.status, 5, run.stderr);
@@ -390,5 +411,13 @@ test("Linux headless: launcher subprocess reads from systemd-creds credstore via
     const linked = spawnSync(process.execPath, [launcher, "linked", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 60000 });
     assert.equal(linked.status, 5, linked.stderr);
     assert.match(linked.stderr, /must be a regular file/);
+
+    // FIFO at the credential path is refused immediately via O_NONBLOCK (never hangs).
+    const fifoPath = join(credDir, "claude-keys-fifo");
+    const mk = spawnSync("mkfifo", ["-m", "600", fifoPath], { encoding: "utf8" });
+    assert.equal(mk.status, 0, mk.stderr);
+    const fifo = spawnSync(process.execPath, [launcher, "fifo", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 5000 });
+    assert.equal(fifo.status, 5, fifo.stderr);
+    assert.match(fifo.stderr, /must be a regular file/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
