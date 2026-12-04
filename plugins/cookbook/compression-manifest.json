@@ -462,11 +462,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/keys.md": {
-      "compressed_sha": "21034a414276d922",
-      "bytes": 2897,
-      "est_tokens": 725,
+      "compressed_sha": "73d9d50e7869c7c6",
+      "bytes": 3634,
+      "est_tokens": 909,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/learning-loop.md": {
       "compressed_sha": "d30fc63302b3238d",

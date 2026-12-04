@@ -1,8 +1,10 @@
-// Run a program with one API key from the key store placed in its environment only. The store
-// is the desktop's Secret Service (GNOME Keyring), read with `secret-tool` (package
-// libsecret-tools): the item with the attributes service=claude-keys and name=<key name>. It
-// is read on Linux only; the Windows store and its PowerShell helper went on 20 November 2026.
-// Stdio is inherited, so this works as an MCP stdio server launcher.
+// Run a program with one API key from the key store placed in its environment only. On
+// Linux, a headless server's encrypted systemd user credstore
+// (~/.config/credstore.encrypted/claude-keys-<key name>, read with `systemd-creds --user`)
+// is checked first when present; otherwise the desktop's Secret Service (GNOME Keyring) is
+// read with `secret-tool` (package libsecret-tools, attributes service=claude-keys and
+// name=<key name>). Linux only; the Windows store and its PowerShell helper went on
+// 20 November 2026. Stdio is inherited, so this works as an MCP stdio server launcher.
 //   node with-key.mjs <key-name> <ENV_VAR> <program> [args...]
 // It prints no key: the key goes to the program's environment and nowhere else. (The one
 // helper that prints a key, for an MCP client's headers helper, is key-header.mjs.)
@@ -17,23 +19,38 @@
 // key-header.mjs, firecrawl-secure.mjs and parallel-secure.mjs beside it import it. Copy
 // them again when one changes (recipes/keys.md).
 import { execFileSync, spawn } from "node:child_process";
-import { lstatSync, realpathSync } from "node:fs";
-import { constants } from "node:os";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { constants, homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The Secret Service attribute every key item carries, and how long a read may take
 // (an unlocked keyring answers in milliseconds; a locked one waits on a prompt).
 export const SECRET_SERVICE = "claude-keys";
 export const SECRET_TOOL_TIMEOUT_MS = 15000;
+export const CRED_STORE_REL = join(".config", "credstore.encrypted");
 
 const USAGE = "usage: node with-key.mjs <key-name> <ENV_VAR> <program> [args...]\n";
 
 // A failure whose message is ours: it never holds a key or a program's output.
-class KeyError extends Error {}
+class KeyError extends Error {
+  constructor(message, { notInstalled = false } = {}) {
+    super(message);
+    this.notInstalled = notInstalled;
+  }
+}
 
 // A key name is lower-case letters, digits and hyphens; anything else is refused before a read.
 export function checkName(name) {
-  if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(String(name))) throw new KeyError("a key name is lower-case letters, digits and hyphens");
+  if (typeof name !== "string" || !/^[a-z0-9][a-z0-9-]{0,40}$/.test(name)) throw new KeyError("a key name is lower-case letters, digits and hyphens");
+}
+
+// The systemd user credential name for a key in the encrypted credstore: namespaced under
+// claude-keys- so it matches service=claude-keys and never collides with other user
+// credentials (such as github-token).
+export function credName(name) {
+  checkName(name);
+  return `${SECRET_SERVICE}-${name}`;
 }
 
 // Runs secret-tool (found on PATH) and returns what it printed. Its stderr is captured, never
@@ -42,18 +59,118 @@ export function runSecretTool(args, timeoutMs, { env = process.env } = {}) {
   return execFileSync("secret-tool", args, { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "pipe"], env });
 }
 
+// Runs systemd-creds (found on PATH), feeding ciphertext on stdin and returning decrypted
+// stdout. Stderr is captured and never shown, so no tool message or secret text can leak.
+export function runSystemdCreds(args, timeoutMs, { env = process.env, input } = {}) {
+  return execFileSync("systemd-creds", args, { encoding: "utf8", timeout: timeoutMs, input, stdio: ["pipe", "pipe", "pipe"], env });
+}
+
 // secret-tool finds the keyring through DBUS_SESSION_BUS_ADDRESS. A client that starts its
 // helper with a cleared environment (Codex's http_headers_helper does: PATH, HOME and a few
 // more, no D-Bus) leaves it unset, and every read fails. The user's session bus has a fixed
 // place under systemd, /run/user/<uid>/bus: when the variable is unset and that path is a
 // socket owned by this user, secret-tool is pointed at it. A set variable is left as it is.
 export function sessionBusEnv(env, { uid = process.getuid?.(), stat = lstatSync } = {}) {
-  if (env.DBUS_SESSION_BUS_ADDRESS || !Number.isInteger(uid)) return env;
+  if (env.DBUS_SESSION_BUS_ADDRESS || !Number.isInteger(uid) || uid < 0) return env;
   const path = `/run/user/${uid}/bus`;
   let found;
   try { found = stat(path); } catch { return env; }
-  if (!found.isSocket() || found.uid !== uid) return env;
+  if (!found.isSocket?.() || found.uid !== uid) return env;
   return { ...env, DBUS_SESSION_BUS_ADDRESS: `unix:path=${path}` };
+}
+
+// systemd-creds --user reads XDG_RUNTIME_DIR and the user session bus. Ensure both point at
+// this user's own /run/user/<uid> when a minimal launcher environment omitted them.
+export function systemdUserEnv(env, { uid = process.getuid?.(), stat = lstatSync } = {}) {
+  const out = sessionBusEnv(env, { uid, stat });
+  if (out.XDG_RUNTIME_DIR || !Number.isInteger(uid) || uid < 0) return out;
+  const dir = `/run/user/${uid}`;
+  let found;
+  try { found = stat(dir); } catch { return out; }
+  if (found.isSymbolicLink?.() || !found.isDirectory?.() || found.uid !== uid) return out;
+  return { ...out, XDG_RUNTIME_DIR: dir };
+}
+
+const MAX_CRED_BYTES = 65536;
+
+// Opens and reads an encrypted credential file without following symlinks (O_NOFOLLOW) and
+// without blocking on FIFOs or special devices (O_NONBLOCK), returning fstat metadata from
+// the exact file descriptor read to prevent TOCTOU races.
+function defaultReadCredFile(credPath) {
+  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0);
+  const fd = openSync(credPath, flags);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) return { stat, data: null };
+    if (stat.size > MAX_CRED_BYTES) return { stat, data: null, oversized: true };
+    return { stat, data: readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function safeHomedir() {
+  try { return homedir(); } catch { return ""; }
+}
+
+// One key from the user's encrypted systemd credstore (~/.config/credstore.encrypted).
+// Returns { present: false, storeExists } when the store or item does not exist so the
+// caller can fall back to GNOME Keyring. Throws KeyError on relative path, bad permissions,
+// symlinks, wrong owner, or decryption failure (never silently hiding a broken credential).
+function readSystemdCred(name, { credDir, run, env, uid = process.getuid?.(), stat = lstatSync, readCredFile = defaultReadCredFile }) {
+  if (!isAbsolute(credDir)) {
+    throw new KeyError("the encrypted credstore path must be absolute");
+  }
+  let dirStat;
+  try { dirStat = stat(credDir); } catch (e) {
+    if (e?.code === "ENOENT") return { present: false, storeExists: false };
+    throw new KeyError("the encrypted credstore directory could not be checked");
+  }
+
+  const cName = credName(name);
+  const credPath = join(credDir, cName);
+  let loaded;
+  try { loaded = readCredFile(credPath); } catch (e) {
+    if (e?.code === "ENOENT" || e?.code === "ENOTDIR") {
+      const storeOk = !dirStat.isSymbolicLink?.() && Boolean(dirStat.isDirectory?.()) && Number.isInteger(uid) && uid >= 0 && dirStat.uid === uid && (dirStat.mode & 0o7777) === 0o700;
+      return { present: false, storeExists: storeOk };
+    }
+    if (e?.code === "ELOOP") throw new KeyError(`the encrypted credential "${name}" must be a regular file`);
+    throw new KeyError(`the encrypted credential "${name}" could not be checked`);
+  }
+  if (dirStat.isSymbolicLink?.() || !dirStat.isDirectory?.()) {
+    throw new KeyError("the encrypted credstore directory must be a real directory");
+  }
+  if (!Number.isInteger(uid) || uid < 0 || dirStat.uid !== uid) {
+    throw new KeyError("the encrypted credstore directory must be owned by this user");
+  }
+  if ((dirStat.mode & 0o7777) !== 0o700) {
+    throw new KeyError("the encrypted credstore directory must be mode 0700");
+  }
+  const { stat: fileStat, data, oversized } = loaded;
+  if (fileStat.isSymbolicLink?.() || !fileStat.isFile?.()) {
+    throw new KeyError(`the encrypted credential "${name}" must be a regular file`);
+  }
+  if (fileStat.uid !== uid) {
+    throw new KeyError(`the encrypted credential "${name}" must be owned by this user`);
+  }
+  const fileMode = fileStat.mode & 0o7777;
+  if (fileMode !== 0o600 && fileMode !== 0o400) {
+    throw new KeyError(`the encrypted credential "${name}" must be mode 0600 or 0400`);
+  }
+  if (oversized) {
+    throw new KeyError(`the encrypted credential "${name}" is too large`);
+  }
+
+  let out;
+  try { out = run(["--user", "decrypt", `--name=${cName}`, "-", "-"], SECRET_TOOL_TIMEOUT_MS, { env, input: data }); } catch (e) {
+    if (e?.code === "ENOENT") throw new KeyError("systemd-creds is not installed");
+    if (e?.code === "ETIMEDOUT") throw new KeyError(`systemd-creds did not answer in ${SECRET_TOOL_TIMEOUT_MS / 1000} seconds`);
+    throw new KeyError(`the encrypted credential "${name}" could not be decrypted (${String(e?.code ?? (typeof e?.status === "number" ? `exit ${e.status}` : "error"))})`);
+  }
+  const key = String(out).replace(/\r?\n$/, "");
+  if (!key) throw new KeyError(`no key is saved as "${name}"`);
+  return { present: true, storeExists: true, key, route: "systemd-creds" };
 }
 
 // One key from the Secret Service. secret-tool ends with 1 and prints nothing when no
@@ -62,7 +179,7 @@ export function sessionBusEnv(env, { uid = process.getuid?.(), stat = lstatSync 
 function readSecretService(name, run, env) {
   let out;
   try { out = run(["lookup", "service", SECRET_SERVICE, "name", name], SECRET_TOOL_TIMEOUT_MS, { env }); } catch (e) {
-    if (e?.code === "ENOENT") throw new KeyError("secret-tool is not installed (package libsecret-tools)");
+    if (e?.code === "ENOENT") throw new KeyError("secret-tool is not installed (package libsecret-tools)", { notInstalled: true });
     if (e?.code === "ETIMEDOUT") throw new KeyError(`the key store did not answer in ${SECRET_TOOL_TIMEOUT_MS / 1000} seconds (a locked keyring waits on a prompt)`);
     if (e?.status === 1 && !String(e?.stderr ?? "").trim()) throw new KeyError(`no key is saved as "${name}"`);
     if (e?.status === 1) throw new KeyError("the key store could not be reached (exit 1; no D-Bus session or no unlocked keyring)");
@@ -78,10 +195,34 @@ export const reason = (e) => (e instanceof KeyError ? e.message : String(e?.code
 
 // Reads one key. Returns { key, route }. Throws a KeyError that holds no key.
 export async function readKey(name, deps = {}) {
-  const { platform = process.platform } = deps;
+  const { platform = process.platform, env = process.env } = deps;
   checkName(name);
   if (platform !== "linux") throw new KeyError(`the key store is read on Linux only (this is ${platform})`);
-  return readSecretService(name, deps.runSecretTool ?? runSecretTool, sessionBusEnv(process.env, deps.sessionBus));
+  const resolvedHome = deps.home || env.HOME || safeHomedir();
+  const credDir = "credStoreDir" in deps
+    ? deps.credStoreDir
+    : (resolvedHome ? join(resolvedHome, CRED_STORE_REL) : null);
+  let hasCredStore = false;
+  if (credDir) {
+    const cred = readSystemdCred(name, {
+      credDir,
+      run: deps.runSystemdCreds ?? runSystemdCreds,
+      env: systemdUserEnv(env, deps.sessionBus),
+      uid: deps.sessionBus && "uid" in deps.sessionBus ? deps.sessionBus.uid : process.getuid?.(),
+      stat: deps.credStat ?? lstatSync,
+      readCredFile: deps.readCredFile ?? defaultReadCredFile,
+    });
+    if (cred.present) return { key: cred.key, route: cred.route };
+    hasCredStore = cred.storeExists;
+  }
+  try {
+    return readSecretService(name, deps.runSecretTool ?? runSecretTool, sessionBusEnv(env, deps.sessionBus));
+  } catch (e) {
+    // On a headless Linux server whose encrypted credstore exists and secret-tool is not
+    // installed, report missing key cleanly; keep real keyring errors when secret-tool exists.
+    if (hasCredStore && e instanceof KeyError && e.notInstalled) throw new KeyError(`no key is saved as "${name}"`);
+    throw e;
+  }
 }
 
 // A program that cannot be started (not found, not allowed) ends the launcher with this
