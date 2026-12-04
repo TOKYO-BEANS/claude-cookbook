@@ -420,9 +420,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "5b38459b47e00aa1",
-      "bytes": 5493,
-      "est_tokens": 1374,
+      "compressed_sha": "1992c28f11c51ba2",
+      "bytes": 5668,
+      "est_tokens": 1417,
       "audited": true,
       "updated_at": "2026-12-04"
     },
@@ -511,9 +511,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
-      "compressed_sha": "6bff2d498382c976",
-      "bytes": 5051,
-      "est_tokens": 1263,
+      "compressed_sha": "fcf55225a0111197",
+      "bytes": 5948,
+      "est_tokens": 1487,
       "audited": true,
       "updated_at": "2026-12-04"
     },
