@@ -3,7 +3,7 @@
 // a stand-in secret-tool keeps every test away from the real keyring.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
@@ -35,7 +35,7 @@ const noItem = () => { throw Object.assign(new Error("no such item"), { status: 
 // Runs the helper in this process with a pipe for stdout, as an MCP client starts it.
 async function run(argv, deps) {
   const out = []; const err = [];
-  const code = await header(argv, { isTTY: false, allowed: new Set(["k", "absent"]), write: (text) => out.push(text), say: (line) => err.push(line), ...deps });
+  const code = await header(argv, { isTTY: false, credStoreDir: null, allowed: new Set(["k", "absent"]), write: (text) => out.push(text), say: (line) => err.push(line), ...deps });
   return { code, out: out.join(""), err: err.join("") };
 }
 
@@ -99,6 +99,27 @@ test("Linux: the helper as a process prints the header from the keyring", onLinu
     assert.equal(other.status, 2);
     assert.equal(other.stdout, "");
   } finally { for (const d of [dir, empty]) rmSync(d, { recursive: true, force: true }); }
+});
+
+test("Linux headless: key-header prints the header from systemd-creds credstore without secret-tool", onLinux, () => {
+  const value = "synthetic-headless-header-key";
+  const dir = home();
+  try {
+    const bin = join(dir, "test-bin");
+    const credDir = join(dir, ".config", "credstore.encrypted");
+    const credPath = join(credDir, "claude-keys-firecrawl");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(credDir, { recursive: true, mode: 0o700 });
+    chmodSync(credDir, 0o700);
+    writeFileSync(credPath, "encrypted-placeholder", { mode: 0o600 });
+    chmodSync(credPath, 0o600);
+    writeFileSync(join(bin, "systemd-creds"), `#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-firecrawl" ] && [ "$4" = "${credPath}" ] && [ "$5" = "-" ] && printf %s '${value}' && exit 0\nexit 1\n`, { mode: 0o755 });
+    const env = { HOME: dir, PATH: bin };
+    const got = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "firecrawl"], { env, encoding: "utf8", timeout: 60000 });
+    assert.equal(got.status, 0, got.stderr);
+    assert.deepEqual(JSON.parse(got.stdout), { Authorization: `Bearer ${value}` });
+    assert.equal(got.stderr, "");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 // The two launchers. Each test gives them a home folder with a stand-in for the pinned CLI.
