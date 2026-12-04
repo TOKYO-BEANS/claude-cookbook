@@ -1,6 +1,6 @@
-// Tests of the key launcher, skills/cookbook/scripts/with-key.mjs. The key store is GNOME
-// Keyring, read through secret-tool; every value here is synthetic and no test reaches the
-// real keyring.
+// Tests of the key launcher, skills/cookbook/scripts/with-key.mjs. On Linux the key store
+// is the headless systemd user credstore (~/.config/credstore.encrypted) or GNOME Keyring
+// (secret-tool); every value here is synthetic and no test reaches a real store.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -32,7 +32,10 @@ const found = (key) => () => `${key}\n`;
 
 test("a key name is lower-case letters, digits and hyphens, as in the store", async () => {
   const never = () => { throw new Error("secret-tool must not be started"); };
-  for (const bad of ["", "Boat", "a/b", "..", "-x", "a b", "x".repeat(42), "a.b"]) await assert.rejects(readKey(bad, { platform: "linux", runSecretTool: never }), /lower-case letters, digits and hyphens/);
+  for (const bad of ["", null, undefined, 123, "Boat", "a/b", "..", "-x", "a b", "x".repeat(42), "a.b"]) {
+    await assert.rejects(readKey(bad, { platform: "linux", credStoreDir: null, runSecretTool: never }), /lower-case letters, digits and hyphens/);
+    assert.throws(() => credName(bad), /lower-case letters, digits and hyphens/);
+  }
 });
 
 test("off Linux no key is read: the store is GNOME Keyring, and nothing else is tried", async () => {
@@ -197,15 +200,19 @@ test("Linux: the launcher as a process, with a stand-in keyring, hands the key t
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("Linux headless: systemd-creds decrypts ~/.config/credstore.encrypted/claude-keys-<name> without touching secret-tool", async () => {
+test("Linux headless: systemd-creds decrypts ~/.config/credstore.encrypted/claude-keys-<name> via stdin without touching secret-tool", async () => {
   const seen = [];
   const never = () => { throw new Error("secret-tool must not be started when credstore has the key"); };
   const credDir = "/fake/home/.config/credstore.encrypted";
   const credPath = join(credDir, credName("depot-org"));
+  const cipher = Buffer.from("synthetic-ciphertext");
   const stat = (p) => {
     if (p === credDir) return { isSymbolicLink: () => false, isDirectory: () => true, uid: 1002, mode: 0o40700 };
-    if (p === credPath) return { isSymbolicLink: () => false, isFile: () => true, uid: 1002, mode: 0o100600 };
     throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  };
+  const readCredFile = (p) => {
+    assert.equal(p, credPath);
+    return { stat: { isSymbolicLink: () => false, isFile: () => true, uid: 1002, mode: 0o100600, size: cipher.length }, data: cipher };
   };
   const busStat = (p) => {
     if (p === "/run/user/1002/bus") return { isSocket: () => true, uid: 1002 };
@@ -217,47 +224,86 @@ test("Linux headless: systemd-creds decrypts ~/.config/credstore.encrypted/claud
     env: { PATH: "/usr/bin" },
     credStoreDir: credDir,
     credStat: stat,
+    readCredFile,
     sessionBus: { uid: 1002, stat: busStat },
     runSecretTool: never,
-    runSystemdCreds: (args, ms, opts) => { seen.push([args, ms, opts.env]); return "synthetic-vps-key\n"; },
+    runSystemdCreds: (args, ms, opts) => { seen.push([args, ms, opts.env, opts.input]); return "synthetic-vps-key\n"; },
   });
   assert.deepEqual(got, { key: "synthetic-vps-key", route: "systemd-creds" });
   assert.deepEqual(seen, [[
-    ["--user", "decrypt", "--name=claude-keys-depot-org", credPath, "-"],
+    ["--user", "decrypt", "--name=claude-keys-depot-org", "-", "-"],
     SECRET_TOOL_TIMEOUT_MS,
     { PATH: "/usr/bin", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1002/bus", XDG_RUNTIME_DIR: "/run/user/1002" },
+    cipher,
   ]]);
+
+  // 0400 read-only credential files are also accepted.
+  const ro = await readKey("depot-org", {
+    platform: "linux",
+    env: { PATH: "/usr/bin" },
+    credStoreDir: credDir,
+    credStat: stat,
+    readCredFile: () => ({ stat: { isFile: () => true, uid: 1002, mode: 0o100400, size: cipher.length }, data: cipher }),
+    sessionBus: { uid: 1002, stat: busStat },
+    runSecretTool: never,
+    runSystemdCreds: () => "synthetic-ro-key\n",
+  });
+  assert.deepEqual(ro, { key: "synthetic-ro-key", route: "systemd-creds" });
+});
+
+test("Linux headless: systemdUserEnv adds XDG_RUNTIME_DIR and D-Bus only for owned non-symlink paths", () => {
+  const busStat = (p) => {
+    if (p === "/run/user/1002/bus") return { isSocket: () => true, uid: 1002 };
+    if (p === "/run/user/1002") return { isSymbolicLink: () => false, isDirectory: () => true, uid: 1002 };
+    throw Object.assign(new Error("missing"), { code: "ENOENT" });
+  };
   assert.deepEqual(systemdUserEnv({ PATH: "p" }, { uid: 1002, stat: busStat }), {
     PATH: "p",
     DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1002/bus",
     XDG_RUNTIME_DIR: "/run/user/1002",
   });
+  const preset = { PATH: "p", XDG_RUNTIME_DIR: "/custom", DBUS_SESSION_BUS_ADDRESS: "unix:path=/custom/bus" };
+  assert.deepEqual(systemdUserEnv(preset, { uid: 1002, stat: busStat }), preset);
+  const missing = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+  assert.deepEqual(systemdUserEnv({ PATH: "p" }, { uid: 1002, stat: missing }), { PATH: "p" });
+  assert.deepEqual(systemdUserEnv({ PATH: "p" }, { uid: null, stat: busStat }), { PATH: "p" });
+  assert.deepEqual(systemdUserEnv({ PATH: "p" }, { uid: -1, stat: busStat }), { PATH: "p" });
+  assert.deepEqual(systemdUserEnv({ PATH: "p" }, { uid: 1002, stat: () => ({ isSymbolicLink: () => true, isDirectory: () => true, uid: 1002 }) }), { PATH: "p" });
+  assert.deepEqual(systemdUserEnv({ PATH: "p" }, { uid: 1002, stat: () => ({ isSymbolicLink: () => false, isDirectory: () => true, uid: 0 }) }), { PATH: "p" });
 });
 
-test("Linux headless: credstore rejects loose modes, wrong owner, symlinks, and decrypt errors without leaking stderr", async () => {
+test("Linux headless: credstore rejects relative paths, loose/special modes, wrong owner, symlinks, stat errors, and decrypt errors without leaking stderr", async () => {
   const credDir = "/fake/.config/credstore.encrypted";
-  const credPath = join(credDir, "claude-keys-k");
   const okDir = { isSymbolicLink: () => false, isDirectory: () => true, uid: 1002, mode: 0o40700 };
-  const okFile = { isSymbolicLink: () => false, isFile: () => true, uid: 1002, mode: 0o100600 };
+  const okFile = { isSymbolicLink: () => false, isFile: () => true, uid: 1002, mode: 0o100600, size: 32 };
+  const okRead = (stat = okFile, extra = {}) => () => ({ stat, data: Buffer.from("cipher"), ...extra });
   const cases = [
-    [{ [credDir]: { ...okDir, mode: 0o40755 } }, null, /credstore directory must be mode 0700/],
-    [{ [credDir]: { ...okDir, uid: 0 } }, null, /credstore directory must be owned by this user/],
-    [{ [credDir]: { ...okDir, isSymbolicLink: () => true } }, null, /credstore directory must be a real directory/],
-    [{ [credDir]: okDir, [credPath]: { ...okFile, mode: 0o100644 } }, null, /credential "k" must be mode 0600/],
-    [{ [credDir]: okDir, [credPath]: { ...okFile, uid: 0 } }, null, /credential "k" must be owned by this user/],
-    [{ [credDir]: okDir, [credPath]: { ...okFile, isSymbolicLink: () => true } }, null, /credential "k" must be a regular file/],
-    [{ [credDir]: okDir, [credPath]: okFile }, () => { throw Object.assign(new Error("Synthetic-Secret"), { code: "ENOENT" }); }, /systemd-creds is not installed/],
-    [{ [credDir]: okDir, [credPath]: okFile }, () => { throw Object.assign(new Error("Synthetic-Secret"), { code: "ETIMEDOUT" }); }, /systemd-creds did not answer in \d+ seconds/],
-    [{ [credDir]: okDir, [credPath]: okFile }, () => { throw Object.assign(new Error("Synthetic-Secret"), { status: 1, stderr: "Synthetic-Secret-Leak" }); }, /credential "k" could not be decrypted \(exit 1\)/],
-    [{ [credDir]: okDir, [credPath]: okFile }, () => "\n", /^no key is saved as "k"$/],
+    ["-relative/.config/credstore.encrypted", () => okDir, okRead(), 1002, null, /credstore path must be absolute/],
+    [credDir, () => { throw Object.assign(new Error("Synthetic-Secret"), { code: "EACCES" }); }, okRead(), 1002, null, /credstore directory could not be checked/],
+    [credDir, () => ({ ...okDir, mode: 0o40755 }), okRead(), 1002, null, /credstore directory must be mode 0700/],
+    [credDir, () => ({ ...okDir, mode: 0o42700 }), okRead(), 1002, null, /credstore directory must be mode 0700/],
+    [credDir, () => ({ ...okDir, uid: 0 }), okRead(), 1002, null, /credstore directory must be owned by this user/],
+    [credDir, () => okDir, okRead(), null, null, /credstore directory must be owned by this user/],
+    [credDir, () => ({ ...okDir, isSymbolicLink: () => true }), okRead(), 1002, null, /credstore directory must be a real directory/],
+    [credDir, () => okDir, () => { throw Object.assign(new Error("Synthetic-Secret"), { code: "EACCES" }); }, 1002, null, /credential "k" could not be checked/],
+    [credDir, () => okDir, () => { throw Object.assign(new Error("loop"), { code: "ELOOP" }); }, 1002, null, /credential "k" must be a regular file/],
+    [credDir, () => okDir, okRead({ ...okFile, mode: 0o100644 }), 1002, null, /credential "k" must be mode 0600 or 0400/],
+    [credDir, () => okDir, okRead({ ...okFile, mode: 0o104600 }), 1002, null, /credential "k" must be mode 0600 or 0400/],
+    [credDir, () => okDir, okRead({ ...okFile, uid: 0 }), 1002, null, /credential "k" must be owned by this user/],
+    [credDir, () => okDir, okRead({ ...okFile, isFile: () => false }), 1002, null, /credential "k" must be a regular file/],
+    [credDir, () => okDir, okRead(okFile, { oversized: true }), 1002, null, /credential "k" is too large/],
+    [credDir, () => okDir, okRead(), 1002, () => { throw Object.assign(new Error("Synthetic-Secret"), { code: "ENOENT" }); }, /systemd-creds is not installed/],
+    [credDir, () => okDir, okRead(), 1002, () => { throw Object.assign(new Error("Synthetic-Secret"), { code: "ETIMEDOUT" }); }, /systemd-creds did not answer in \d+ seconds/],
+    [credDir, () => okDir, okRead(), 1002, () => { throw Object.assign(new Error("Synthetic-Secret"), { status: 1, stderr: "Synthetic-Secret-Leak" }); }, /credential "k" could not be decrypted \(exit 1\)/],
+    [credDir, () => okDir, okRead(), 1002, () => "\n", /^no key is saved as "k"$/],
   ];
-  for (const [entries, runCreds, want] of cases) {
-    const stat = (p) => { if (entries[p]) return entries[p]; throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
+  for (const [dir, dirStat, readCredFile, uid, runCreds, want] of cases) {
     const e = await readKey("k", {
       platform: "linux",
-      credStoreDir: credDir,
-      credStat: stat,
-      sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
+      credStoreDir: dir,
+      credStat: dirStat,
+      readCredFile,
+      sessionBus: { uid, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
       runSystemdCreds: runCreds ?? (() => { throw new Error("systemd-creds must not run"); }),
       runSecretTool: () => { throw new Error("secret-tool must not run"); },
     }).then(() => null, (x) => x);
@@ -273,6 +319,7 @@ test("Linux headless: missing key in existing credstore reports 'no key is saved
     if (p === credDir) return { isSymbolicLink: () => false, isDirectory: () => true, uid: 1002, mode: 0o40700 };
     throw Object.assign(new Error("missing"), { code: "ENOENT" });
   };
+  const missingFile = () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); };
   for (const runSecretTool of [
     () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
     () => { throw Object.assign(new Error("no dbus"), { status: 1, stderr: "Cannot autolaunch D-Bus" }); },
@@ -281,6 +328,7 @@ test("Linux headless: missing key in existing credstore reports 'no key is saved
       platform: "linux",
       credStoreDir: credDir,
       credStat: stat,
+      readCredFile: missingFile,
       sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
       runSecretTool,
     }).then(() => null, (x) => x);
@@ -292,13 +340,27 @@ test("Linux headless: missing key in existing credstore reports 'no key is saved
     platform: "linux",
     credStoreDir: credDir,
     credStat: stat,
+    readCredFile: missingFile,
     sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
     runSecretTool: () => "from-keyring\n",
   });
   assert.deepEqual(got, { key: "from-keyring", route: "secret-tool" });
 });
 
-test("Linux headless: launcher subprocess reads from systemd-creds credstore when secret-tool is absent", { skip: process.platform !== "linux" && "needs Linux" }, () => {
+test("Linux headless: empty HOME falls back safely without resolving credstore relative to cwd", async () => {
+  const seen = [];
+  const got = await readKey("k", {
+    platform: "linux",
+    env: { HOME: "" },
+    credStat: (p) => { seen.push(p); throw Object.assign(new Error("missing"), { code: "ENOENT" }); },
+    sessionBus: { uid: 1002, stat: () => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } },
+    runSecretTool: () => "from-keyring\n",
+  });
+  assert.deepEqual(got, { key: "from-keyring", route: "secret-tool" });
+  assert.ok(seen.length === 0 || seen[0].startsWith("/"), `expected absolute path, got ${seen[0]}`);
+});
+
+test("Linux headless: launcher subprocess reads from systemd-creds credstore via stdin when secret-tool is absent", { skip: process.platform !== "linux" && "needs Linux" }, () => {
   const dir = home();
   try {
     const bin = join(dir, "test-bin");
@@ -307,11 +369,11 @@ test("Linux headless: launcher subprocess reads from systemd-creds credstore whe
     mkdirSync(bin, { recursive: true });
     mkdirSync(credDir, { recursive: true, mode: 0o700 });
     chmodSync(credDir, 0o700);
-    writeFileSync(credPath, "encrypted-blob-placeholder", { mode: 0o600 });
+    writeFileSync(credPath, "synthetic-cipher-payload", { mode: 0o600 });
     chmodSync(credPath, 0o600);
-    // Stand-in systemd-creds: verifies exact args and emits synthetic decrypted key; secret-tool is absent from PATH.
-    writeFileSync(join(bin, "systemd-creds"), `#!/bin/sh\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-synthetic" ] && [ "$4" = "${credPath}" ] && [ "$5" = "-" ] && printf %s synthetic-cred-value && exit 0\nexit 1\n`, { mode: 0o755 });
-    const env = { HOME: dir, PATH: bin };
+    // Stand-in systemd-creds: verifies exact stdin-to-stdout args and payload; secret-tool is absent from PATH.
+    writeFileSync(join(bin, "systemd-creds"), '#!/bin/sh\nbody="$(cat)"\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-synthetic" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "synthetic-cipher-payload" ] && printf %s synthetic-cred-value && exit 0\nexit 1\n', { mode: 0o755 });
+    const env = { HOME: dir, PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin` };
     const check = "process.exit(process.env.SYN_KEY === 'synthetic-cred-value' ? 5 : 9)";
     const run = spawnSync(process.execPath, [launcher, "synthetic", "SYN_KEY", process.execPath, "-e", check], { env, encoding: "utf8", timeout: 60000 });
     assert.equal(run.status, 5, run.stderr);
@@ -322,7 +384,7 @@ test("Linux headless: launcher subprocess reads from systemd-creds credstore whe
     assert.equal(absent.status, 5, absent.stderr);
     assert.match(absent.stderr, /could not read key "absent" \(no key is saved as "absent"\)/);
 
-    // Symlinked credential file is refused before systemd-creds starts.
+    // Symlinked credential file is refused via O_NOFOLLOW before systemd-creds starts.
     const linkPath = join(credDir, "claude-keys-linked");
     symlinkSync(credPath, linkPath);
     const linked = spawnSync(process.execPath, [launcher, "linked", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 60000 });
