@@ -28,6 +28,21 @@ Every change merges via PR. Worktree threads have own branch; non-worktree chats
 - New chat starting on this laptop while laptop nears its limits gets one more stop: a chat that fits boat starts there ([boat chats](sandboxes-boat-chat.md)).
 - Not caught: changes by shell cmd alone, and 2 chats checking within same minutes.
 
+## Cross-machine handoff and handback
+
+Owner correction (4 December 2026):
+
+- **Hand off machine-bound admin work to a linked machine:** when a job on an unprivileged or headless host hits steps requiring another linked machine's access (admin SSH, password vault, OS key store, or a provider/harness allowed to run those tools), check `t3_environment_links` & launch a top-level thread (`t3_thread_launch`) directly on that linked environment instead of giving the owner a manual multi-step CLI runbook (why: the linked machine's agent already has that access).
+  - Choose provider/model per [model-budget](model-budget.md) when Claude is needed (NEVER start Claude when its usage budget is spent or paused).
+  - For any non-Claude remote launch into a repo checkout, start from a fresh `origin/main` (or repo's default branch) worktree (`workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true }`) AND tell the remote thread in its prompt to run `codex-start-check.mjs <repo> <folder>` on its own machine before any other action and stop on exit `1` (why: `codex-start-check.mjs` cannot inspect remote paths locally, so the remote checkout still needs its trust-boundary check).
+  - Stop for the owner ONLY when no linked environment holds the required access OR a global stop rule requires owner confirmation.
+  - Once launched, state in 1 line where the step went & settle this thread (`t3_thread_organize`, action `settle`).
+- **Always include an explicit handback instruction on cross-machine launches:** whenever launching a thread on another linked machine for a bounded step, include an explicit handback instruction in its prompt telling it to:
+  1. Launch the follow-up job as a fresh top-level thread back on the originating environment once its work is merged/verified, naming exact `environmentId` & `projectId` and a worktree from `origin/main` (or repo's default branch: `workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true }`).
+     - If the handback target is non-Claude, include the same first-action `codex-start-check.mjs <repo> <folder>` (stop on exit `1`) instruction in the handback prompt.
+     - When a Claude session launches the handback via `t3_thread_launch`, check Claude budget per [model-budget](model-budget.md) first, then omit `modelSelection` (uses default) or target `claudeAgent` (why: `codex-start-gate` blocks explicit non-Claude `modelSelection` on `t3_thread_launch`); if Claude budget is paused/spent and a non-Claude target cannot be selected, record the follow-up in the PR/handoff & stop for the owner instead of launching.
+  2. Settle itself (`t3_thread_organize`, action `settle`) afterwards — NEVER ping the old settled thread (why: settled threads stay closed; follow-ups belong in a fresh top-level thread).
+
 ## The handoff is a file per entry
 
 - In multi-chat repos, each entry is a new file `handoff/YYYY-MM-DD-short-name.md`, NEVER a new top of `HANDOFF.md` (why: prevents 2 PRs editing same lines).
