@@ -8,13 +8,15 @@
 //  - before a chat starts a new chat, it is told once to look at the chats that exist, and,
 //    when this laptop nears its limits, to start a chat that fits boat there;
 //  - before a chat's first change to a file of a repository, it is told once to look at the
-//    chats that exist and at the files the open pull requests change.
+//    chats that exist, at the files the open pull requests change and at the board (every
+//    chat's claim, scripts/board.mjs), and to post its own claim there.
 // The list is a pointer, never a source: any chat on this PC could write the file, so what
 // the owner answered is read only from the host's own record of the chat that asked. Every
-// value this module puts in front of a model is a number, a date, or a chat id in one of
-// the host's own shapes (hexadecimal digits). Pure functions; owner-answers-store.mjs does
+// value this module puts in front of a model is a number, a date, a chat id in one of the
+// host's own shapes (hexadecimal digits), or the fixed path of this plugin's board script. Pure functions; owner-answers-store.mjs does
 // the reading and writing.
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export const WINDOW_MS = 72 * 3_600_000; // a note points other chats at a chat for three days
 export const OPEN_MS = 12 * 3_600_000; // a dialog with no answer counts as open this long
@@ -176,11 +178,17 @@ export function recordAnswers({ input, env = {}, now, repo = "" }) {
     .map((q) => noteFor(q, { input, env, now, repo, state: "answered" }));
 }
 
+// The board (recipes/parallel-chats.md): every chat's claim, on the laptop and the Spine
+// server alike. Its path is this plugin's own file, so nothing a chat wrote is in the texts.
+export const BOARD = fileURLToPath(new URL("../skills/cookbook/scripts/board.mjs", import.meta.url));
+const boardLook = `3. \`node "${BOARD}" look\`: the board, where each chat on either machine claims its repository, areas and files with what, why, ETA and what it waits on; OVERLAP marks a claim that shares an area or files with yours.`;
+
 const LAUNCH_REASON = [
   "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before a new chat starts, see whether a chat or a pull request already has this job.",
   "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and the linked pull requests (`titleContains` narrows it).",
   "2. `gh pr list --json number,title,headRefName,files` in the job's repository: the files each open pull request changes.",
-  "If one has the job, start no second chat: send that chat what you know with `t3_thread_send`. If one only edits the same files, name it in the new chat's brief and say which files stay out.",
+  boardLook,
+  "If one has the job, start no second chat: send that chat what you know with `t3_thread_send`. If one only edits the same files or areas, name it in the new chat's brief and say which stay out.",
   "Then call this tool again: it passes for ten minutes.",
 ].join("\n");
 
@@ -192,7 +200,9 @@ const editReason = (onDefault) => [
   "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before this chat's first change in this repository, see whether a chat or a pull request already has the job or the files.",
   "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and the linked pull requests.",
   "2. `gh pr list --json number,title,headRefName,files` in this repository: the files each open pull request changes.",
-  "One has the job: change nothing here. Send that chat what you know with `t3_thread_send`, and say in your message which chat has it. One only changes the same files: build on its branch, wait for its merge or keep to other files, and say which.",
+  boardLook,
+  "One has the job: change nothing here. Send that chat what you know with `t3_thread_send`, and say in your message which chat has it. One only changes the same files or areas: build on its branch, wait for its merge or keep to other files, and say which.",
+  `4. None has it: post this chat's claim before the change, \`node "${BOARD}" claim --repo <owner/name> --area <a,b> --files <paths> --what <job> --why <reason> --eta <when> [--waiting <on whom>]\`; run it again when any of that changes, and \`node "${BOARD}" done\` when the job closes.`,
   onDefault ? "This checkout is on the default branch, which every chat without a worktree shares: move to a worktree or a branch of your own before the change." : null,
   "Then repeat the call: it passes for four hours in this repository.",
 ].filter(Boolean).join("\n");

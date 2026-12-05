@@ -11,19 +11,21 @@ Every change merges via PR. Worktree threads have own branch; non-worktree chats
   - Different item (another PR, site, key, payment, file): separate question. Ask every ground-rule stop (spend, deletion, access, security finding, etc.) each time.
   - Still open in other chat: NO second dialog. Do independent work, then re-check.
   - None matches yours: call `AskUserQuestion` again -> passes.
-- Hook judges nothing and shows no chat-written text (only counts, dates, chat IDs in host's own shape). Hook err lets call pass. Nothing noted outside a repo or shared across repos -> same question can still reach owner once per repo.
+- Hook judges nothing and shows no chat-written text (only counts, dates, chat IDs in host's own shape, and plugin's fixed board-script path). Hook err lets call pass. Nothing noted outside a repo or shared across repos -> same question can still reach owner once per repo.
 
 ## Before a chat changes a file or starts a new chat
 
 - Same hook stops chat once (never stops delegates) before:
   - First `Edit`, `Write`, or `NotebookEdit` in a GitHub repo (re-stops after 4h; skipped for subagents).
   - `t3_thread_launch` and `create_threads` (then passes for 10 min).
-- Check both:
+- Check all 3:
   1. `t3_thread_list` w/ `allProjects: true`, `settled: false`, `includeSubagents: false` (titles & linked PRs).
   2. `gh pr list --json number,title,headRefName,files` in job's repo.
+  3. `node <cookbook skill folder>/scripts/board.mjs look` (hook stop text prints full path; [board](board.md): every chat's claim, both machines).
 - If overlap found:
   - Chat/PR already owns job: send what you know (`t3_thread_send`), change nothing, start no second chat.
-  - Chat/PR only changes same files: build on its branch, wait for its merge, or keep to other files; name it in any new chat's brief.
+  - Chat/PR only changes same files or areas: build on its branch, wait for its merge, or keep to other files; name it in any new chat's brief.
+- No owner found: post own claim before first change ([board](board.md)).
 - On default branch: move to worktree or branch first.
 - New chat starting on this laptop while laptop nears its limits gets one more stop: a chat that fits boat starts there ([boat chats](sandboxes-boat-chat.md)).
 - Not caught: changes by shell cmd alone, and 2 chats checking within same minutes.

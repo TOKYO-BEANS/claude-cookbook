@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,7 @@ import {
   repoLabel,
   run,
   sessionKey,
+  BOARD,
 } from "../plugins/cookbook/hooks/owner-answers-lib.mjs";
 import { onDefaultBranch, openStore, originUrl } from "../plugins/cookbook/hooks/owner-answers-store.mjs";
 
@@ -256,6 +257,8 @@ test("a new chat is stopped once, then passes for ten minutes", () => {
   assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
   assert.match(reason(out), /t3_thread_list/);
   assert.match(reason(out), /gh pr list/);
+  assert.match(reason(out), /board\.mjs" look`: the board/);
+  assert.ok(existsSync(BOARD), "the board script the text names is there");
   assert.equal(run({ input: launch("me"), env: {}, now: NOW + 60_000, io: s.io }), null);
   assert.equal(run({ input: { ...launch("me"), tool_name: "mcp__t3-code__create_threads" }, env: {}, now: NOW + LAUNCH_PASS_MS - 1, io: s.io }), null);
   assert.equal(run({ input: launch("me"), env: {}, now: NOW + LAUNCH_PASS_MS + 1, io: s.io }).hookSpecificOutput.permissionDecision, "deny");
@@ -486,6 +489,9 @@ test("a chat's first change in a repository is stopped once, then passes for fou
   assert.match(reason(out), /t3_thread_list/);
   assert.match(reason(out), /includeSubagents/);
   assert.match(reason(out), /gh pr list --json number,title,headRefName,files/);
+  assert.match(reason(out), /board\.mjs" look`/);
+  assert.match(reason(out), /board\.mjs" claim --repo <owner\/name> --area/);
+  assert.match(reason(out), /board\.mjs" done`/);
   assert.doesNotMatch(reason(out), /default branch/);
   assert.equal(run({ input: edit("me"), env: {}, now: NOW + 1000, io: s.io }), null);
   for (const tool of ["Write", "NotebookEdit"]) assert.equal(run({ input: { ...edit("me"), tool_name: tool }, env: {}, now: NOW + EDIT_PASS_MS - 1, io: s.io }), null, tool);

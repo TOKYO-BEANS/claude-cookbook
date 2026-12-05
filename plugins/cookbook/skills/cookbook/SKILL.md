@@ -86,7 +86,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Compaction | Jev compaction (`fast-jev-compaction-atlas` plugin) | built-in compactor | [compaction](recipes/compaction.md) |
 | Open owner questions and settling finished chats | Cookbook `owner-questions` Stop hook, judged by **TypeSafe / Jev** | hook phrase list, say aloud | [owner-questions](recipes/owner-questions.md) |
 | Replies to owner: clear, low-fatigue, context-sized | global `CLAUDE.md` rule and weekly-lessons length check | — | [owner-replies](recipes/owner-replies.md) |
-| Parallel chats: other chat's owner question, or job/file it holds | Cookbook `owner-answers` hooks; **T3 Code** thread list and read | same two checks by hand before asking or editing file | [parallel-chats](recipes/parallel-chats.md) |
+| Parallel chats: other chat's owner question, or job/file/area it holds | Cookbook `owner-answers` hooks and board (`board.mjs` claims); **T3 Code** thread list and read | same checks by hand before asking or editing file | [parallel-chats](recipes/parallel-chats.md), [board](recipes/board.md) |
 | Memory; lessons | project handoff (`HANDOFF.md` or `handoff/`); auto-memory for owner preferences | — | [parallel-chats](recipes/parallel-chats.md), [learning-loop](recipes/learning-loop.md) |
 | Scheduled plain script | systemd user timer | — | [scheduled-runs](recipes/scheduled-runs.md) |
 | Scheduled agent run | **T3 Code** scheduled task | — | [scheduled-runs](recipes/scheduled-runs.md) |
