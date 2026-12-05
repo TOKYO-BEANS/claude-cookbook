@@ -238,9 +238,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/board.md": {
-      "compressed_sha": "be06e7893d89fdf0",
-      "bytes": 2803,
-      "est_tokens": 701,
+      "compressed_sha": "b76fec71d7772f31",
+      "bytes": 3770,
+      "est_tokens": 943,
       "audited": true,
       "updated_at": "2026-12-05"
     },
@@ -518,9 +518,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
-      "compressed_sha": "a0c13078f8393b01",
-      "bytes": 6218,
-      "est_tokens": 1555,
+      "compressed_sha": "79c81c88db6628e2",
+      "bytes": 6405,
+      "est_tokens": 1602,
       "audited": true,
       "updated_at": "2026-12-05"
     },

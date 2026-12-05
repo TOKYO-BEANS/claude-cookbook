@@ -11,6 +11,7 @@ Every change merges via PR. Worktree threads have own branch; non-worktree chats
   - Different item (another PR, site, key, payment, file): separate question. Ask every ground-rule stop (spend, deletion, access, security finding, etc.) each time.
   - Still open in other chat: NO second dialog. Do independent work, then re-check.
   - None matches yours: call `AskUserQuestion` again -> passes.
+- Same hook, in or out of a repo, never for delegates or subagents: stops chat's first question (again after 4h) for a [board](board.md) look, & notes board once at chat's first message.
 - Hook judges nothing and shows no chat-written text (only counts, dates, chat IDs in host's own shape, and plugin's fixed board-script path). Hook err lets call pass. Nothing noted outside a repo or shared across repos -> same question can still reach owner once per repo.
 
 ## Before a chat changes a file or starts a new chat
