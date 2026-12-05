@@ -90,7 +90,7 @@ test("a writer's clock ahead never hides or removes a claim; one dated past DROP
   go(io, B, ["claim", "--repo", "o/r", "--what", "a clock 2 h fast"], { now: NOW + 2 * HOUR });
   go(io, "mcp:cccccccc", ["claim", "--repo", "o/r", "--what", "from far ahead"], { now: NOW + DROP_MS + HOUR });
   const look = go(io, A, ["look"]).out;
-  assert.match(look, /- SAME REPO, working, updated 0 min ago, this machine\. Says:\n  chat mcp:launch:7eb3fd8d0000 .*\n.*\n  what a clock 2 h fast/, "a reader whose clock is behind sees the claim as just updated");
+  assert.match(look, /- working, updated 0 min ago, this machine\. Says:\n  chat mcp:launch:7eb3fd8d0000 .*\n.*\n  what a clock 2 h fast/, "a reader whose clock is behind sees the claim as just updated");
   assert.doesNotMatch(look, /from far ahead/);
   go(io, A, ["claim", "--repo", "o/r", "--what", "x"]);
   assert.ok(io.files.has(fileName(B)), "a reader whose clock is behind keeps it");
@@ -120,8 +120,9 @@ test("nothing a chat wrote stands before \"Says:\", and a file of this chat's na
 
 test("a claim too large to read back is refused; the largest normal claim fits", () => {
   const io = memory();
-  const long = (n, c) => Array.from({ length: n }, (_, i) => `${c}${i}`.padEnd(190, c)).join(",");
-  const big = go(io, A, ["claim", "--repo", "o/r", "--files", long(20, "f"), "--area", long(20, "a"), "--what", "\\".repeat(300), "--why", '"'.repeat(300), "--waiting", "w".repeat(300)]);
+  // Quotes and backslashes take two characters each once written as JSON.
+  const long = (n, c) => Array.from({ length: n }, (_, i) => `${i}`.padEnd(200, c)).join(",");
+  const big = go(io, A, ["claim", "--repo", "o/r", "--files", long(20, '"'), "--area", long(20, "a"), "--what", "\\".repeat(300), "--why", '"'.repeat(300), "--waiting", "w".repeat(300)]);
   assert.equal(big.code, 1);
   assert.match(big.out, /at most: shorten/);
   assert.equal(io.files.size, 0);
