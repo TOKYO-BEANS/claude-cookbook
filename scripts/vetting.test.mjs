@@ -3,7 +3,7 @@
 // against a stand-in for the sandbox runner (sandbox-run.mjs). No sandbox is started and nothing is installed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -335,6 +335,73 @@ test("a first install: no earlier version to keep, the vetted lockfile is instal
   assert.equal(runIn(root, "pinned-install.sh", ["tool", "2.0.0"]).status, 0);
   assert.equal(at("package-lock.json"), lock("2.0.0"));
   assert.equal(at(".previous/package-lock.json"), lock("1.0.0"));
+});
+
+test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the install fails when the read-back is not off", { skip }, () => {
+  // A stand-in for the CLI's program: `off` writes a flag only when SHOPIFY_STUB_BROKEN is unset;
+  // `status` reports what the flag says, then a notice, and exits non-zero. Every call is logged
+  // with whether npm_config_prefix points at a throwaway folder in .previous.
+  const fakeCli = [
+    'const fs = require("node:fs"), path = require("node:path");',
+    'const dir = path.join(__dirname, "..");',
+    'fs.appendFileSync(path.join(dir, "calls.log"), process.argv.slice(2).join(" ") + "|" + (process.env.SHOPIFY_CLI_NO_ANALYTICS || "") + "|" + (process.env.npm_config_prefix || "").includes(path.join("tool", ".previous")) + "\\n");',
+    'const [a, b, c] = process.argv.slice(2);',
+    'if (a === "config" && b === "autoupgrade" && c === "off" && !process.env.SHOPIFY_STUB_BROKEN) fs.writeFileSync(path.join(dir, "off"), "");',
+    'if (a === "config" && b === "autoupgrade" && c === "status") { console.log(fs.existsSync(path.join(dir, "off")) ? "Auto-upgrade off." : "Auto-upgrade on."); console.log("a notice after the status"); process.exitCode = 3; }',
+    "",
+  ].join("\n");
+  const files = {
+    "share/tool/package.json": lock("1.0.0"),
+    "share/tool/package-lock.json": lock("1.0.0"),
+    "share/tool/node_modules/@shopify/cli/bin/run.js": fakeCli,
+    "share/vetting/tool-2.0.0/lock/package.json": lock("2.0.0"),
+    "share/vetting/tool-2.0.0/lock/package-lock.json": lock("2.0.0"),
+  };
+  const cli = (root, file) => path.join(root, "share", "tool", "node_modules", "@shopify", "cli", file);
+
+  const good = shareWith(files);
+  stub(good, "npm", ["exit 0"]);
+  const r = runIn(good, "pinned-install.sh", ["tool", "2.0.0"]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Shopify CLI auto-upgrade: off/);
+  // The throwaway prefix is gone afterwards: only the usual files stay in .previous.
+  assert.deepEqual(readdirSync(path.join(good, "share", "tool", ".previous")).filter((f) => f.startsWith("tmp.")), []);
+  assert.equal(readFileSync(cli(good, "calls.log"), "utf8"), "config autoupgrade off|1|true\nconfig autoupgrade status|1|true\n");
+
+  const broken = shareWith(files);
+  stub(broken, "npm", ["exit 0"]);
+  const b = runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" });
+  assert.equal(b.status, 4, b.out);
+  assert.match(b.out, /Shopify CLI auto-upgrade could not be turned off/);
+  // The run stays pending, so a second try keeps the backup of the last good version.
+  const tool = (root, file) => path.join(root, "share", "tool", file);
+  assert.ok(existsSync(tool(broken, ".previous/pending")), "a failed Shopify step left the run finished");
+  assert.equal(runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" }).status, 4);
+  assert.equal(readFileSync(tool(broken, ".previous/package-lock.json"), "utf8"), lock("1.0.0"), "the backup was replaced");
+  assert.ok(!existsSync(tool(good, ".previous/pending")), "a good run stayed pending");
+
+  // No throwaway folder: the CLI is not started, and the run ends with exit 4 and the message.
+  const noTmp = shareWith(files);
+  stub(noTmp, "npm", ["exit 0"]);
+  stub(noTmp, "mktemp", ["exit 1"]);
+  const t = runIn(noTmp, "pinned-install.sh", ["tool", "2.0.0"]);
+  assert.equal(t.status, 4, t.out);
+  assert.match(t.out, /Shopify CLI auto-upgrade could not be turned off/);
+  assert.ok(!existsSync(cli(noTmp, "calls.log")), "the CLI ran without the throwaway prefix");
+
+  // The package without its program: nothing to start, and the run says so.
+  const moved = shareWith({ ...files, "share/tool/node_modules/@shopify/cli/package.json": lock("2.0.0") });
+  rmSync(cli(moved, "bin/run.js"));
+  stub(moved, "npm", ["exit 0"]);
+  const m = runIn(moved, "pinned-install.sh", ["tool", "2.0.0"]);
+  assert.equal(m.status, 4, m.out);
+  assert.match(m.out, /bin\/run\.js is missing/);
+
+  // A failed npm ci never starts the CLI.
+  const failed = shareWith(files);
+  stub(failed, "npm", ["exit 1"]);
+  assert.equal(runIn(failed, "pinned-install.sh", ["tool", "2.0.0"]).status, 1);
+  assert.ok(!existsSync(cli(failed, "calls.log")), "the CLI ran after a failed install");
 });
 
 test("a first install that failed, then a retry whose copy fails: cleaned up, and nobody is sent to --back", { skip }, () => {

@@ -54,6 +54,30 @@ else
 fi
 cd "$D" || exit 1
 npm ci --ignore-scripts --no-audit --no-fund > "$D/.previous/last-install.log" 2>&1; code=$?
-[ "$code" -eq 0 ] && rm -f "$D/.previous/pending"
 echo "npm ci exit $code"; tail -2 "$D/.previous/last-install.log" | cut -c1-160
+# Shopify CLI upgrades itself after its commands (npm install -g @shopify/cli@latest), which
+# skips the 24 h rule and the vetting. A copy that holds it gets the setting turned off and
+# read back after every install; when that fails, the run ends with exit 4 and stays pending,
+# so the backup of the last good version is kept and --back can put it back.
+NOT_OFF="Shopify CLI auto-upgrade could not be turned off: run shopify config autoupgrade off and check shopify config autoupgrade status"
+CLI="$D/node_modules/@shopify/cli/bin/run.js"
+if [ "$code" -eq 0 ] && [ -f "$D/node_modules/@shopify/cli/package.json" ] && [ ! -f "$CLI" ]; then
+  echo "Shopify CLI is installed but bin/run.js is missing. $NOT_OFF"
+  code=4
+elif [ "$code" -eq 0 ] && [ -f "$CLI" ]; then
+  # While the setting may still be on, npm's global prefix points at a throwaway folder, so a
+  # self-upgrade these two calls start cannot reach the real global install or the launcher.
+  if GUARD="$(mktemp -d -p "$D/.previous")"; then
+    SHOPIFY_CLI_NO_ANALYTICS=1 npm_config_prefix="$GUARD" node "$CLI" config autoupgrade off > "$D/.previous/autoupgrade.log" 2>&1
+    status="$(SHOPIFY_CLI_NO_ANALYTICS=1 npm_config_prefix="$GUARD" node "$CLI" config autoupgrade status 2>&1)"
+    rm -r "$GUARD"
+  else
+    status=""
+  fi
+  case "$status" in
+    *"Auto-upgrade off"*) echo "Shopify CLI auto-upgrade: off" ;;
+    *) echo "$NOT_OFF"; code=4 ;;
+  esac
+fi
+[ "$code" -eq 0 ] && rm -f "$D/.previous/pending"
 exit $code
