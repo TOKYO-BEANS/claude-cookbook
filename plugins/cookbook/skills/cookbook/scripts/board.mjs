@@ -30,9 +30,11 @@ const HOST = /^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/;
 
 const str = (v) => (typeof v === "string" ? v : "");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-// One line of plain text: no control or direction-changing characters, no runs of spaces.
+// One line of plain text, no runs of spaces, and nothing a reader cannot see: control and
+// format characters (direction marks, zero-width marks, Unicode tag characters that can
+// carry hidden words), private-use and unassigned code points all become a space.
 export const clean = (v, max = MAX_FIELD) =>
-  str(v).replace(/[\p{Cc}\u200B-\u200F\u202A-\u202E\u2066-\u2069]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
+  str(v).replace(/[\p{Cc}\p{Cf}\p{Co}\p{Cn}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 export const tag = (v) => clean(v, 80).toLowerCase().replace(/\s*\/\s*/g, "/").replace(/\s+/g, "-").replace(/^\/+|\/+$/g, "");
 export const filePath = (v) => clean(v, 200).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/\*{1,2}$/, "").replace(/\/+$/, "");
 const list = (v, fn) => [...new Set((Array.isArray(v) ? v : str(v).split(",")).map(fn).filter(Boolean))].slice(0, MAX_LIST);

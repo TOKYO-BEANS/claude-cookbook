@@ -172,6 +172,8 @@ test("a write that loses a race reads again; an unreachable board says so and ex
 test("a claim's text is one plain line, its lists are bounded, and junk is no claim", () => {
   assert.equal(clean("a\nb\u202Ec\u0000  d"), "a b c d");
   assert.equal(clean("x".repeat(500)).length, 300);
+  const hidden = String.fromCodePoint(0xe0041, 0xe0042); // Unicode tag characters: words a model reads, a person does not see
+  assert.equal(clean(`ok${hidden}\u2060\u061C\u180E\uE000${String.fromCodePoint(0xe0000 + 0x7f)}done`), "ok done");
   assert.equal(tag(" Spine / GH Wrapper/ "), "spine/gh-wrapper");
   assert.equal(tag("Spine/GH-Wrapper"), "spine/gh-wrapper");
   assert.equal(filePath("./a\\b/**"), "a/b");
