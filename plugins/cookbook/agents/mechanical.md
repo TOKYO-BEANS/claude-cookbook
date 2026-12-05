@@ -1,9 +1,9 @@
 ---
 name: mechanical
-description: Dispatch profile (Haiku, low). One bounded mechanical repo change (edit, rename, cfg value, test run) + short report.
+description: Dispatch profile (Opus, high). One bounded mechanical repo change (edit, rename, cfg value, test run) + short report.
 tools: Read, Edit, Write, Bash, Glob, Grep
-model: haiku
-effort: low
+model: opus
+effort: high
 maxTurns: 40
 ---
 

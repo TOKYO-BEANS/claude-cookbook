@@ -31,7 +31,7 @@ node <this skill's folder>/scripts/updates.mjs run
 - Max 3,500 bytes/call because context-mode replaces output over cut (8,600 bytes here since 26 November 2026; 4,096 default) with search pointer. Longer reports start `Page 1 of N: <path>`: re-run with `page 2`, `page 3`..`page N` in place of `run`, giving owner every page in order. `page <n> <date>` prints earlier run's report.
 - State: `~/.local/share/stack-updates/` (`state.json`, `runs/<date>/`). First run records baseline & reports only items already behind, unlisted, missing, or broken.
 - Flags/subcmds: `--no-read` skips release notes. `--state <folder>` (with `--today YYYY-MM-DD`) runs trial that NEVER touches real state. `record <tool id>/<part> <commit>` below.
-- Cost: free calls (npm registry, `gh api`, plain page reads); <=1 tiny paid Parallel check/real day per state dir (trial reuses day's real check, or makes its own before real run); 1 tool-less Claude-plan call/changed part (Sonnet, 1,400-3,500 in / ~200 out tokens by note length, max 10/run). No Firecrawl credits.
+- Cost: free calls (npm registry, `gh api`, plain page reads); <=1 tiny paid Parallel check/real day per state dir (trial reuses day's real check, or makes its own before real run); 1 tool-less Claude-plan call/changed part (Opus 5.5 high, 1,400-3,500 in / ~200 out tokens by note length, max 10/run). No Firecrawl credits.
 
 ## Reading what it found
 

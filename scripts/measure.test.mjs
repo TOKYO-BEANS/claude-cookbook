@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolve } from "node:path";
-import { aggregate, buildPrompt, claudeArgs, discardedRow, foreignRows, loadTasks, parseAnswer, parseFlags, parseLimits, probeVerdict, readRule, runProblem, scoredRows, spentSoFar, runSettings, scoreAnswer, summarizeStream, TOOLS } from "./measure/measure.mjs";
+import { aggregate, buildPrompt, claudeArgs, claudeEnv, discardedRow, foreignRows, loadTasks, parseAnswer, parseFlags, parseLimits, probeVerdict, readRule, runProblem, scoredRows, spentSoFar, runSettings, scoreAnswer, summarizeStream, TOOLS } from "./measure/measure.mjs";
 
 const { tasks, suffix, set } = loadTasks();
 const task = (id) => tasks.find((t) => t.id === id);
@@ -49,6 +49,7 @@ test("a run is read-only, capped, on no MCP server, and excludes the user's own 
   const args = claudeArgs({ sideDir: "sides/before", emptyMcp: "e.json", settings: "s.json", model: "m", cap: 1 });
   const after = (flag) => args[args.indexOf(flag) + 1];
   assert.deepEqual(args.slice(args.indexOf("--tools") + 1, args.indexOf("--permission-mode")), [...TOOLS]);
+  assert.equal(after("--effort"), "high");
   assert.equal(after("--permission-mode"), "dontAsk");
   assert.deepEqual(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--strict-mcp-config")), ["Skill", readRule(resolve("sides/before"))], "no unscoped Read, Glob or Grep is allowed");
   assert.equal(readRule("C:\\x\\sides\\before"), "Read(//c/x/sides/before/**)");
@@ -59,6 +60,12 @@ test("a run is read-only, capped, on no MCP server, and excludes the user's own 
   for (const flag of ["--strict-mcp-config", "--no-session-persistence"]) assert.ok(args.includes(flag));
   for (const bad of ["bypassPermissions", "--dangerously-skip-permissions", "Bash", "PowerShell", "Edit", "Write"]) assert.ok(!args.includes(bad));
   assert.ok(runSettings().claudeMdExcludes.every((p) => /[\\/]\.claude[\\/]CLAUDE\.md$/.test(p)));
+  const env = claudeEnv({ PATH: "/bin", CLAUDE_CODE_EFFORT_LEVEL: "low", claude_code_effort_level: "medium" });
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.CLAUDE_CODE_EFFORT_LEVEL, undefined);
+  assert.equal(env.claude_code_effort_level, undefined);
+  assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
+  assert.equal(env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL, "1");
 });
 
 test("a stream is reduced to its requests, tool calls and result; a message split over events counts once", () => {
@@ -97,10 +104,24 @@ test("a flag without a value is an error", () => {
   for (const bad of [["--limit"], ["--limit", "--out", "o"], ["limit", "5"]]) assert.throws(() => parseFlags(bad), /needs a value/);
 });
 
-test("rows of another task set or model in the folder are found; a row from before the model was recorded counts as this model", () => {
-  const rows = [{ set: "a", task: "T" }, { set: "a", model: "m" }, { set: "b", model: "m" }, { set: "a", model: "other" }];
-  assert.deepEqual(foreignRows(rows, "a", "m"), [rows[2], rows[3]]);
+test("rows of another task set, model or effort in the folder are found; a missing or different effort is foreign", () => {
+  const rows = [
+    { set: "a", task: "T", effort: "high" },
+    { set: "a", model: "m", effort: "high" },
+    { set: "b", model: "m", effort: "high" },
+    { set: "a", model: "other", effort: "high" },
+    { set: "a", model: "m" },
+    { set: "a", model: "m", effort: "medium" },
+  ];
+  assert.deepEqual(foreignRows(rows, "a", "m"), [rows[2], rows[3], rows[4], rows[5]]);
   assert.deepEqual(foreignRows(rows.slice(0, 2), "a", "m"), []);
+});
+
+test("a folder whose rows all lack effort is still reported against its own effort", () => {
+  const old = [{ set: "a", model: "m" }, { set: "a", model: "m" }];
+  assert.deepEqual(foreignRows(old, "a", "m", old[0].effort ?? null), []);
+  assert.equal(foreignRows([...old, { set: "a", model: "m", effort: "high" }], "a", "m", null).length, 1);
+  assert.deepEqual(foreignRows(old, "a", "m"), old, "the run path still refuses rows without effort");
 });
 
 test("requests are counted for the model the session reports, also when --model was an alias", () => {

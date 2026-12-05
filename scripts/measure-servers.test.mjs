@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { aggregate, armSettings, blockCommand, deferConfig, entryFingerprint, buildRow, claudeArgs, expectedServers, loadServers, makeTemp, otherModel, parseArm, parseFlags, parseLimits, plainHelper, plainUrl, removeTemp, reportText, serversOfPlugin, serverStates, settled, toolsByServer } from "./measure/servers.mjs";
+import { aggregate, armSettings, blockCommand, claudeEnv, deferConfig, entryFingerprint, buildRow, claudeArgs, expectedServers, loadServers, makeTemp, otherModel, parseArm, parseFlags, parseLimits, plainHelper, plainUrl, removeTemp, reportText, serversOfPlugin, serverStates, settled, toolsByServer } from "./measure/servers.mjs";
 
 test("a run's temporary folder is private, its debug log exists before the session, and it is deleted after", () => {
   const root = mkdtempSync(join(tmpdir(), "measure-servers-test-"));
@@ -114,10 +114,16 @@ test("a run in which the model tried a tool is not counted, and the row names th
 
 test("the command line allows nothing and keeps no transcript", () => {
   const a = claudeArgs({ settings: "s.json", model: "m", cap: 1, debug: "d.log" });
+  assert.deepEqual(a.slice(a.indexOf("--effort"), a.indexOf("--effort") + 2), ["--effort", "high"]);
   assert.deepEqual(a.slice(a.indexOf("--permission-mode"), a.indexOf("--permission-mode") + 2), ["--permission-mode", "dontAsk"]);
   assert.ok(a.includes("--no-session-persistence"));
   assert.deepEqual(a.slice(a.indexOf("--max-budget-usd"), a.indexOf("--max-budget-usd") + 2), ["--max-budget-usd", "1"]);
   for (const never of ["--allowedTools", "--dangerously-skip-permissions", "bypassPermissions"]) assert.ok(!a.includes(never));
+  const env = claudeEnv({ PATH: "/bin", CLAUDE_CODE_EFFORT_LEVEL: "low", claude_code_effort_level: "medium" });
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.CLAUDE_CODE_EFFORT_LEVEL, undefined);
+  assert.equal(env.claude_code_effort_level, undefined);
+  assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
 });
 
 test("tools are counted per server by the name Claude Code gives them", () => {
@@ -192,12 +198,14 @@ test("a deferred server is the user's own entry with alwaysLoad false, copied on
   assert.ok(!a.includes("--strict-mcp-config"));
 });
 
-test("a folder is of one requested model: an alias the session reports under its full id is not another model", () => {
+test("a folder is of one requested model and effort: an alias the session reports under its full id is not another model, and a missing or different effort is refused", () => {
   const row = rowOf({ model: "opus", summary: summary({ init: { tools: [], plugins: [], skills: 0, login: "plan", model: "claude-opus-5-5", version: "2.1.325" } }) });
-  assert.deepEqual([row.requested, row.model], ["opus", "claude-opus-5-5"]);
+  assert.deepEqual([row.requested, row.model, row.effort], ["opus", "claude-opus-5-5", "high"]);
   assert.ok(!otherModel([row], "opus"));
   assert.ok(otherModel([row], "claude-opus-5-5"));
-  assert.ok(!otherModel([{ model: "claude-opus-5-5" }], "claude-opus-5-5"), "a row from before the field has the reported model only");
-  assert.ok(otherModel([{ model: "claude-opus-5-5" }], "claude-haiku-5-5"));
+  assert.ok(!otherModel([{ model: "claude-opus-5-5", effort: "high" }], "claude-opus-5-5"), "a row from before requested has the reported model only");
+  assert.ok(otherModel([{ model: "claude-opus-5-5" }], "claude-opus-5-5"), "a row without effort is refused so efforts are not mixed");
+  assert.ok(otherModel([{ model: "claude-opus-5-5", effort: "medium" }], "claude-opus-5-5"));
+  assert.ok(otherModel([{ model: "claude-opus-5-5", effort: "high" }], "claude-haiku-5-5"));
   assert.ok(!otherModel([], "x"));
 });

@@ -1,9 +1,9 @@
 ---
 name: reader-graph
-description: Dispatch profile (Sonnet, medium). Reader + 4 Graphify read tools (find, callers, impact, trace); no shell, no file write, no tool search, no subagent. For sa-triage triager.
+description: Dispatch profile (Opus, high). Reader + 4 Graphify read tools (find, callers, impact, trace); no shell, no file write, no tool search, no subagent. For sa-triage triager.
 tools: Read, Grep, Glob, mcp__graphify__graphify_find, mcp__graphify__graphify_callers, mcp__graphify__graphify_impact, mcp__graphify__graphify_trace
-model: sonnet
-effort: medium
+model: opus
+effort: high
 maxTurns: 300
 ---
 

@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   buildRequest, parseAnswers, readChange, readEnv,
-  READ_MODEL, READ_BUDGET_USD, READ_TIMEOUT_MS, READ_OUTPUT_LIMIT, RELEASE_TEXT_LIMIT,
+  READ_MODEL, READ_EFFORT, READ_BUDGET_USD, READ_TIMEOUT_MS, READ_OUTPUT_LIMIT, RELEASE_TEXT_LIMIT,
 } from "../plugins/cookbook/skills/stack-updates/scripts/lib/read.mjs";
 import { runEnv } from "../plugins/cookbook/skills/stack-updates/scripts/lib/inventory.mjs";
 
@@ -47,14 +47,16 @@ const ok = (stdout) => ({ code: 0, stdout, stderr: "" });
 
 // ---- buildRequest ------------------------------------------------------------
 
-test("buildRequest: the argv has the model, dontAsk, an empty tool list, no MCP servers, no persistence and the budget", () => {
+test("buildRequest: the argv has the model, effort, dontAsk, an empty tool list, no MCP servers, no persistence and the budget", () => {
   const { argv } = buildRequest(change, tool, recipe, notes);
-  assert.equal(READ_MODEL, "claude-sonnet-5-5");
+  assert.equal(READ_MODEL, "claude-opus-5-5");
+  assert.equal(READ_EFFORT, "high");
   assert.equal(READ_BUDGET_USD, "0.50");
   assert.equal(argv[0], "claude");
   assert.equal(argv[1], "-p");
   const value = (flag) => { const i = argv.indexOf(flag); assert.ok(i > 0, `${flag} is passed`); return argv[i + 1]; };
   assert.equal(value("--model"), READ_MODEL);
+  assert.equal(value("--effort"), READ_EFFORT);
   assert.equal(value("--permission-mode"), "dontAsk");
   assert.equal(value("--tools"), "");
   assert.equal(value("--mcp-config"), '{"mcpServers":{}}');
@@ -289,7 +291,7 @@ test("readChange: a tool-use event in the stream fails the read", async () => {
     [stream(ev.init(), ev.result(answer, { usage: { input_tokens: 1, output_tokens: 1, server_tool_use: { web_search_requests: 1 } } })), /tool/],
     [stream(ev.init({ tools: ["Bash"] }), ev.result(answer)), /tools were available/],
     [stream(ev.init({ mcp_servers: [{ name: "x", status: "connected" }] }), ev.result(answer)), /MCP servers/],
-    [stream(ev.init({ model: "claude-opus-5-5" }), ev.result(answer)), /model was claude-opus-5-5/],
+    [stream(ev.init({ model: "claude-sonnet-5-5" }), ev.result(answer)), /model was claude-sonnet-5-5/],
     [stream(ev.result(answer)), /no init event/],
     [stream(ev.init(), ev.result(answer), ev.text(answer)), /no final result/],
     [stream(ev.init(), ev.init(), ev.result(answer)), /more than one init event/],
@@ -297,7 +299,7 @@ test("readChange: a tool-use event in the stream fails the read", async () => {
     [stream(ev.init({ apiKeySource: "ANTHROPIC_API_KEY" }), ev.result(answer)), /not on the plan login/],
     [stream(ev.init({ apiKeySource: undefined }), ev.result(answer)), /not on the plan login/],
     [stream(ev.init(), ev.result(answer, { modelUsage: { [READ_MODEL]: {}, "claude-haiku-5-5": {} } })), /another model was used/],
-    [stream(ev.init(), ev.result(answer, { modelUsage: { "claude-opus-5-5": {} } })), /another model was used/],
+    [stream(ev.init(), ev.result(answer, { modelUsage: { "claude-sonnet-5-5": {} } })), /another model was used/],
     [stream(ev.init()) + "not json\n" + stream(ev.result(answer)), /not JSON lines/],
   ];
   for (const [out, want] of streams) {

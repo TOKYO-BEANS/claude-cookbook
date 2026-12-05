@@ -1,10 +1,10 @@
 ---
 name: research
-description: Dispatch profile (Sonnet, medium). Cited answer to public question via Parallel Search & hosted Firecrawl; no shell, no file writes.
+description: Dispatch profile (Opus, high). Cited answer to public question via Parallel Search & hosted Firecrawl; no shell, no file writes.
 tools: Read, Grep, Glob, mcp__plugin_parallel_parallel-search__*, mcp__firecrawl__*
 disallowedTools: mcp__firecrawl__firecrawl_crawl, mcp__firecrawl__firecrawl_agent, mcp__firecrawl__firecrawl_interact, mcp__firecrawl__firecrawl_parse, mcp__firecrawl__firecrawl_monitor_create, mcp__firecrawl__firecrawl_monitor_update, mcp__firecrawl__firecrawl_monitor_run, mcp__firecrawl__firecrawl_monitor_delete
-model: sonnet
-effort: medium
+model: opus
+effort: high
 maxTurns: 30
 ---
 

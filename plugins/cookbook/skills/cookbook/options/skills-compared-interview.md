@@ -18,7 +18,7 @@ Page 3 of [skills compared](skills-compared.md). Author's 2-hr interview (Networ
 | Structure review finding shallow modules (56, 61) | [architecture-review](../recipes/architecture-review.md): 1st candidate built |
 | Daily structure review opening PR, 1-in-5 sampled (62) | Not taken: ours triggers on code sign, 1 walk ~142,000 tokens, 1st repo has candidates waiting |
 | Word list & decision records/repo (14-23) | Not taken: `domain-modeling` showed no 1-task gain & was not run longer. Handoff holds decisions |
-| Medium effort except verification, web research, debugging (30-32, 47) | Not measured here: [model-budget](../recipes/model-budget.md) decides |
+| Medium effort except verification, web research, debugging (30-32, 47) | Not adopted: owner 5 Dec 2026 rule requires `high` effort only ([model-budget](../recipes/model-budget.md)) |
 
 **Setting gap:** his = personal software, no security work, person reads one-way doors (47, 80). Ours = no person reads code -> upkeep is a tool's job and needs a trigger, making structure review's built result worth more than the table.
 

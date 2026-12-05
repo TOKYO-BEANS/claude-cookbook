@@ -11,8 +11,8 @@ const OTHER_BUILT_INS = ["Agent", "AskUserQuestion", "EndConversation", "EnterPl
 // The plugin that delivers each plugin server in the register: Claude Code names those tools
 // mcp__plugin_<plugin>_<server>__<tool>. A profile that names another plugin server adds it here.
 const PLUGIN_OF = { "parallel-search": "parallel", cloudflare: "cloudflare", "aikido-mcp": "aikido", "wix-mcp": "wix" };
-const MODELS = ["haiku", "sonnet", "opus"];
-const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const MODELS = ["opus"];
+const EFFORTS = ["high"];
 const MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions", "inherit"];
 const SIDE_CHATS = ["code", "design", "ops-deploy"];
 // What a description promises, and the entries in `tools` that would break it. The description is
@@ -25,7 +25,7 @@ const PROMISES = [
 ];
 const BUILT_IN = /^[A-Z][A-Za-z]+$/;
 const MCP = /^mcp__([A-Za-z0-9_-]+?)__(\*|[A-Za-z0-9_-]+)$/;
-const MODEL_ID = /^claude-(fable|opus|sonnet|haiku)-\d+(-\d+)*$/;
+const MODEL_ID = /^claude-(opus-5-5|fable-5-2)$/;
 
 // Flat `key: value` frontmatter, which is all an agent file here uses.
 function frontmatter(text) {
@@ -89,7 +89,7 @@ export function checkAgents({ files, registerText, profilesText }) {
     // Claude Code reads the frontmatter as YAML, where an unquoted value with ": " or " #" in it is
     // a mapping or a comment, not the text.
     if (/: | #/.test(f.description ?? "")) errors.push(`${at}: description must not contain ": " or " #" (YAML would not read it as text)`);
-    if (!MODELS.includes(f.model)) errors.push(`${at}: model must be haiku, sonnet or opus`);
+    if (!MODELS.includes(f.model)) errors.push(`${at}: model must be ${MODELS.join(" or ")}`);
     if (!EFFORTS.includes(f.effort)) errors.push(`${at}: effort must be one of ${EFFORTS.join(", ")}`);
     if ("maxTurns" in f && !/^[1-9]\d{0,2}$/.test(f.maxTurns)) errors.push(`${at}: maxTurns must be a whole number`);
     if (!list(f.tools).length) errors.push(`${at}: tools must list what the profile may use (without it, it inherits every tool)`);
@@ -123,7 +123,7 @@ export function checkAgents({ files, registerText, profilesText }) {
     errors.push("dispatch-profiles.md: the side-chat table needs code, design and ops-deploy");
   for (const [profile, model, effort, mode, worktree] of sideRows) {
     const at = `side chat ${profile}`;
-    if (!MODEL_ID.test(model)) errors.push(`${at}: model must be a full model ID such as claude-sonnet-5-5`);
+    if (!MODEL_ID.test(model)) errors.push(`${at}: model must be claude-opus-5-5 or claude-fable-5-2`);
     if (!EFFORTS.includes(effort)) errors.push(`${at}: effort must be one of ${EFFORTS.join(", ")}`);
     if (!MODES.includes(mode)) errors.push(`${at}: permission mode must be a start_session value or inherit`);
     if (!["true", "false"].includes(worktree)) errors.push(`${at}: use_worktree must be true or false`);

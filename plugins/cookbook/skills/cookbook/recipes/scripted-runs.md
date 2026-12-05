@@ -2,7 +2,7 @@
 
 From 94 local headless runs (Claude Code 2.1.314, Oct 2026); each rule below was broken >=1 time.
 
-- Pass every limit on CLI: `--model`, `--permission-mode` (`dontAsk` or `default`, each w/ `--allowedTools`, or `acceptEdits`; NEVER `bypassPermissions` or `--dangerously-skip-permissions`), `--max-budget-usd`, `--no-session-persistence` (why: w/o it, transcript saves under `~/.claude/projects`).
+- Pass every limit on CLI: `--model` (`claude-opus-5-5` or `claude-fable-5-2`; NEVER Sonnet or Haiku per owner 5 Dec 2026 rule), `--effort high` (NEVER `low`/`medium`), `--permission-mode` (`dontAsk` or `default`, each w/ `--allowedTools`, or `acceptEdits`; NEVER `bypassPermissions` or `--dangerously-skip-permissions`), `--max-budget-usd`, `--no-session-persistence` (why: w/o it, transcript saves under `~/.claude/projects`).
 - Load only needed capabilities: `--tools` (built-ins), `--strict-mcp-config` + `--mcp-config` (MCP servers). Dropping `user` from `--setting-sources` also drops user deny rules -> drop `user` ONLY when both tools & MCP servers are limited to the job.
 - `--tools ""` is incomplete (Claude Code 2.1.323, 13 Nov 2026): run still receives server-side advisor tool (hidden from stream tool list; visible only in `--debug-file` log). `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` (not in `--help`) removes it.
   - `--setting-sources ""` keeps user plugins from loading & their prompt hooks from receiving prompt.

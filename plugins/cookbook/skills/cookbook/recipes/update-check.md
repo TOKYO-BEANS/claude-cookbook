@@ -7,7 +7,7 @@ Cookbook's `stack-updates` skill (owner, 13 November 2026): compares every `cata
 - **State:** `~/.local/share/stack-updates/` (`state.json`, `runs/<date>/` w/ `result.json` & `report.md`). 1st run records baseline. Trials pass `--state <folder>` so real baseline is not created.
 - **Project dependency:** catalog is public, so part names a key (`"project": "first-site"`), NEVER a repo. Hand-written `~/.local/share/stack-updates/projects.json` on this PC maps `{ "<key>": "owner/name" }` & is always read from there regardless of `--state`. W/o it -> `"could not check"`. Reads root `package-lock.json`; part `"path"` names another dir's lockfile.
 - **Project-only plugin (OpenSEO):** check lists MCP servers in its own dir, so hand-written `~/.local/share/stack-updates/.claude/settings.json` enables it (`{"enabledPlugins": {"openseo@openseo": true}}`). W/o that file, server reads `"not listed"` (NOT a connection fault).
-- **Release text is data:** kept in `runs/<date>/texts/`, which no session opens. Only reader: script's `claude -p` on Sonnet w/ no tools, no MCP servers, no user settings, & advisor tool off; returns 3 short text fields.
+- **Release text is data:** kept in `runs/<date>/texts/`, which no session opens. Only reader: script's `claude -p` on Opus 5.5 (`effort: high`) w/ no tools, no MCP servers, no user settings, & advisor tool off; returns 3 short text fields.
 - **Cost:**
   - Free: npm registry, `gh api`, plain page reads.
   - 1 tiny paid Parallel check, max 1/real day per state dir (trial dir reuses day's real run check; before that run, makes its own).
