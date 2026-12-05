@@ -3,7 +3,7 @@
 // against a stand-in for the sandbox runner (sandbox-run.mjs). No sandbox is started and nothing is installed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -339,14 +339,15 @@ test("a first install: no earlier version to keep, the vetted lockfile is instal
 
 test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the install fails when the read-back is not off", { skip }, () => {
   // A stand-in for the CLI's program: `off` writes a flag only when SHOPIFY_STUB_BROKEN is unset;
-  // `status` reports what the flag says. Every call is logged.
+  // `status` reports what the flag says, then a notice, and exits non-zero. Every call is logged
+  // with whether npm_config_prefix points at a throwaway folder in .previous.
   const fakeCli = [
     'const fs = require("node:fs"), path = require("node:path");',
     'const dir = path.join(__dirname, "..");',
-    'fs.appendFileSync(path.join(dir, "calls.log"), process.argv.slice(2).join(" ") + "|" + (process.env.SHOPIFY_CLI_NO_ANALYTICS || "") + "\\n");',
+    'fs.appendFileSync(path.join(dir, "calls.log"), process.argv.slice(2).join(" ") + "|" + (process.env.SHOPIFY_CLI_NO_ANALYTICS || "") + "|" + (process.env.npm_config_prefix || "").includes(path.join("tool", ".previous")) + "\\n");',
     'const [a, b, c] = process.argv.slice(2);',
     'if (a === "config" && b === "autoupgrade" && c === "off" && !process.env.SHOPIFY_STUB_BROKEN) fs.writeFileSync(path.join(dir, "off"), "");',
-    'if (a === "config" && b === "autoupgrade" && c === "status") console.log(fs.existsSync(path.join(dir, "off")) ? "Auto-upgrade off." : "Auto-upgrade on.");',
+    'if (a === "config" && b === "autoupgrade" && c === "status") { console.log(fs.existsSync(path.join(dir, "off")) ? "Auto-upgrade off." : "Auto-upgrade on."); console.log("a notice after the status"); process.exitCode = 3; }',
     "",
   ].join("\n");
   const files = {
@@ -363,7 +364,9 @@ test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the in
   const r = runIn(good, "pinned-install.sh", ["tool", "2.0.0"]);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /Shopify CLI auto-upgrade: off/);
-  assert.equal(readFileSync(cli(good, "calls.log"), "utf8"), "config autoupgrade off|1\nconfig autoupgrade status|1\n");
+  // The throwaway prefix is gone afterwards: only the usual files stay in .previous.
+  assert.deepEqual(readdirSync(path.join(good, "share", "tool", ".previous")).filter((f) => f.startsWith("tmp.")), []);
+  assert.equal(readFileSync(cli(good, "calls.log"), "utf8"), "config autoupgrade off|1|true\nconfig autoupgrade status|1|true\n");
 
   const broken = shareWith(files);
   stub(broken, "npm", ["exit 0"]);

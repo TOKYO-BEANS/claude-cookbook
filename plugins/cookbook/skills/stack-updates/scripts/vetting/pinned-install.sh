@@ -64,12 +64,18 @@ if [ "$code" -eq 0 ] && [ -f "$D/node_modules/@shopify/cli/package.json" ] && [ 
   echo "Shopify CLI is installed but bin/run.js is missing: its auto-upgrade could not be turned off"
   code=4
 elif [ "$code" -eq 0 ] && [ -f "$CLI" ]; then
-  SHOPIFY_CLI_NO_ANALYTICS=1 node "$CLI" config autoupgrade off > "$D/.previous/autoupgrade.log" 2>&1
-  if SHOPIFY_CLI_NO_ANALYTICS=1 node "$CLI" config autoupgrade status 2>&1 | grep -q "Auto-upgrade off"; then
-    echo "Shopify CLI auto-upgrade: off"
-  else
-    echo "Shopify CLI auto-upgrade could not be turned off: run shopify config autoupgrade off and check shopify config autoupgrade status"
-    code=4
-  fi
+  # While the setting may still be on, npm's global prefix points at a throwaway folder, so a
+  # self-upgrade these two calls start cannot reach the real global install or the launcher.
+  GUARD="$(mktemp -d -p "$D/.previous")" || exit 1
+  SHOPIFY_CLI_NO_ANALYTICS=1 npm_config_prefix="$GUARD" node "$CLI" config autoupgrade off > "$D/.previous/autoupgrade.log" 2>&1
+  status="$(SHOPIFY_CLI_NO_ANALYTICS=1 npm_config_prefix="$GUARD" node "$CLI" config autoupgrade status 2>&1)"
+  rm -r "$GUARD"
+  case "$status" in
+    *"Auto-upgrade off"*) echo "Shopify CLI auto-upgrade: off" ;;
+    *)
+      echo "Shopify CLI auto-upgrade could not be turned off: run shopify config autoupgrade off and check shopify config autoupgrade status"
+      code=4
+      ;;
+  esac
 fi
 exit $code
