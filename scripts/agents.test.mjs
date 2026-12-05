@@ -110,10 +110,12 @@ test("the recipe's subagent table matches the agent files", () => {
 test("the side-chat table uses real start_session values and enforces top models at high effort", () => {
   const bad = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, "$1`opus`");
   assert.ok(errors({ profilesText: bad }).some((e) => /side chat code: model/.test(e)));
-  for (const banned of ["claude-sonnet-5-5", "claude-haiku-5-5"]) {
+  for (const banned of ["claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-4-1", "claude-fable-5-0"]) {
     const dis = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, `$1\`${banned}\``);
     assert.ok(errors({ profilesText: dis }).some((e) => /side chat code: model/.test(e)), banned);
   }
+  const fable = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, "$1`claude-fable-5-2`");
+  assert.deepEqual(errors({ profilesText: fable }), []);
   for (const eff of ["low", "medium"]) {
     const low = real.profilesText.replace(/^(\| code \| `claude-opus-5-5` \| )high/m, `$1${eff}`);
     assert.ok(errors({ profilesText: low }).some((e) => /side chat code: effort/.test(e)), eff);

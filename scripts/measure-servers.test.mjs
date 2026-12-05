@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { test } from "node:test";
-import { aggregate, armSettings, blockCommand, deferConfig, entryFingerprint, buildRow, claudeArgs, expectedServers, loadServers, makeTemp, otherModel, parseArm, parseFlags, parseLimits, plainHelper, plainUrl, removeTemp, reportText, serversOfPlugin, serverStates, settled, toolsByServer } from "./measure/servers.mjs";
+import { aggregate, armSettings, blockCommand, claudeEnv, deferConfig, entryFingerprint, buildRow, claudeArgs, expectedServers, loadServers, makeTemp, otherModel, parseArm, parseFlags, parseLimits, plainHelper, plainUrl, removeTemp, reportText, serversOfPlugin, serverStates, settled, toolsByServer } from "./measure/servers.mjs";
 
 test("a run's temporary folder is private, its debug log exists before the session, and it is deleted after", () => {
   const root = mkdtempSync(join(tmpdir(), "measure-servers-test-"));
@@ -119,6 +119,11 @@ test("the command line allows nothing and keeps no transcript", () => {
   assert.ok(a.includes("--no-session-persistence"));
   assert.deepEqual(a.slice(a.indexOf("--max-budget-usd"), a.indexOf("--max-budget-usd") + 2), ["--max-budget-usd", "1"]);
   for (const never of ["--allowedTools", "--dangerously-skip-permissions", "bypassPermissions"]) assert.ok(!a.includes(never));
+  const env = claudeEnv({ PATH: "/bin", CLAUDE_CODE_EFFORT_LEVEL: "low", claude_code_effort_level: "medium" });
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.CLAUDE_CODE_EFFORT_LEVEL, undefined);
+  assert.equal(env.claude_code_effort_level, undefined);
+  assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
 });
 
 test("tools are counted per server by the name Claude Code gives them", () => {

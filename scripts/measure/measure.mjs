@@ -110,9 +110,15 @@ export function claudeArgs({ sideDir, emptyMcp, settings, model, effort = DEFAUL
   ];
 }
 
+// Drops CLAUDE_CODE_EFFORT_LEVEL (any case) so an inherited setting cannot override `--effort high`.
+export function claudeEnv(base = process.env) {
+  const env = Object.fromEntries(Object.entries(base).filter(([k]) => k.toUpperCase() !== "CLAUDE_CODE_EFFORT_LEVEL"));
+  return { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1" };
+}
+
 function runClaude(args, cwd, prompt) {
   return new Promise((done, fail) => {
-    const child = spawn("claude", args, { cwd, env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("claude", args, { cwd, env: claudeEnv(), stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { err += d; });

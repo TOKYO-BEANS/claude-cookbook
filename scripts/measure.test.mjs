@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { resolve } from "node:path";
-import { aggregate, buildPrompt, claudeArgs, discardedRow, foreignRows, loadTasks, parseAnswer, parseFlags, parseLimits, probeVerdict, readRule, runProblem, scoredRows, spentSoFar, runSettings, scoreAnswer, summarizeStream, TOOLS } from "./measure/measure.mjs";
+import { aggregate, buildPrompt, claudeArgs, claudeEnv, discardedRow, foreignRows, loadTasks, parseAnswer, parseFlags, parseLimits, probeVerdict, readRule, runProblem, scoredRows, spentSoFar, runSettings, scoreAnswer, summarizeStream, TOOLS } from "./measure/measure.mjs";
 
 const { tasks, suffix, set } = loadTasks();
 const task = (id) => tasks.find((t) => t.id === id);
@@ -60,6 +60,12 @@ test("a run is read-only, capped, on no MCP server, and excludes the user's own 
   for (const flag of ["--strict-mcp-config", "--no-session-persistence"]) assert.ok(args.includes(flag));
   for (const bad of ["bypassPermissions", "--dangerously-skip-permissions", "Bash", "PowerShell", "Edit", "Write"]) assert.ok(!args.includes(bad));
   assert.ok(runSettings().claudeMdExcludes.every((p) => /[\\/]\.claude[\\/]CLAUDE\.md$/.test(p)));
+  const env = claudeEnv({ PATH: "/bin", CLAUDE_CODE_EFFORT_LEVEL: "low", claude_code_effort_level: "medium" });
+  assert.equal(env.PATH, "/bin");
+  assert.equal(env.CLAUDE_CODE_EFFORT_LEVEL, undefined);
+  assert.equal(env.claude_code_effort_level, undefined);
+  assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, "1");
+  assert.equal(env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL, "1");
 });
 
 test("a stream is reduced to its requests, tool calls and result; a message split over events counts once", () => {

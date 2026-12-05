@@ -212,9 +212,15 @@ const readRows = (outDir) => {
   return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
 };
 
+// Drops CLAUDE_CODE_EFFORT_LEVEL (any case) so an inherited setting cannot override `--effort high`.
+export function claudeEnv(base = process.env) {
+  const env = Object.fromEntries(Object.entries(base).filter(([k]) => k.toUpperCase() !== "CLAUDE_CODE_EFFORT_LEVEL"));
+  return { ...env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" };
+}
+
 function session(argv, cwd, debugFile, expected) {
   return new Promise((done) => {
-    const child = spawn("claude", argv, { cwd, env: { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1" }, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    const child = spawn("claude", argv, { cwd, env: claudeEnv(), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
     let out = "", stopped = null, sent = false, settledAt = 0;
     const started = Date.now();
     let waitMs = 0;

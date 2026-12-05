@@ -25,7 +25,7 @@ const PROMISES = [
 ];
 const BUILT_IN = /^[A-Z][A-Za-z]+$/;
 const MCP = /^mcp__([A-Za-z0-9_-]+?)__(\*|[A-Za-z0-9_-]+)$/;
-const MODEL_ID = /^claude-(fable|opus)-\d+(-\d+)*$/;
+const MODEL_ID = /^claude-(opus-5-5|fable-5-2)$/;
 
 // Flat `key: value` frontmatter, which is all an agent file here uses.
 function frontmatter(text) {
@@ -123,7 +123,7 @@ export function checkAgents({ files, registerText, profilesText }) {
     errors.push("dispatch-profiles.md: the side-chat table needs code, design and ops-deploy");
   for (const [profile, model, effort, mode, worktree] of sideRows) {
     const at = `side chat ${profile}`;
-    if (!MODEL_ID.test(model)) errors.push(`${at}: model must be a full Opus or Fable model ID such as claude-opus-5-5`);
+    if (!MODEL_ID.test(model)) errors.push(`${at}: model must be claude-opus-5-5 or claude-fable-5-2`);
     if (!EFFORTS.includes(effort)) errors.push(`${at}: effort must be one of ${EFFORTS.join(", ")}`);
     if (!MODES.includes(mode)) errors.push(`${at}: permission mode must be a start_session value or inherit`);
     if (!["true", "false"].includes(worktree)) errors.push(`${at}: use_worktree must be true or false`);
