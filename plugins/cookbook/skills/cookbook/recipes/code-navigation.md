@@ -3,7 +3,7 @@
 - **Graphify (hosted):** answers structure queries from indexed snapshot. Compare `commitSha` w/ branch. Semantic match may name a different symbol. Empty caller list does NOT prove code is unused.
   - Unindexed changes (branch, local edits) -> `rg` & reading.
   - `set_workspace` changes account-wide default & `remember` saves workspace-shared note -> use either ONLY on purpose. Keep private data out of queries.
-- **graphifyy (local offline AST graph, `Graphify-Labs/graphify`, Apache-2.0):** `uv tool` `graphifyy[mcp]==0.9.125` (`graphify`, `graphify-mcp`). Builds local `graphify-out/graph.json` w/o cloud indexing or LLM calls; 3 synthetic test-fixture Gitleaks hits in `0.9.125` sdist (`tests/test_security.py:504-505`, 0 in wheel) accepted by owner 3 December 2026.
+- **graphifyy (local offline AST graph, `Graphify-Labs/graphify`, Apache-2.0):** `uv tool` `graphifyy[mcp]==0.9.125` (`graphify`, `graphify-mcp`). Builds local `graphify-out/graph.json` w/o cloud indexing or LLM calls; 3 synthetic test-fixture Gitleaks hits in `0.9.125` sdist (`tests/test_security.py:504-505`, 0 in wheel) accepted by owner 3 December 2026. Spine 0.9.126 (5 December 2026): wheel 0 hits; owner accepted 11 `generic-api-key` hits in deps (cryptography/PyJWT key type names, numpy test hashes; same 11 in 0.9.125 env).
   - ALWAYS run offline AST mode (`--code-only` or `update`) & set `GRAPHIFY_NO_CTA=1` (why: keeps runs offline, deterministic, & free of CTA noise/cloud prompts).
   - Serve existing `graphify-out/graph.json` via `graphify-mcp` only when an MCP reader needs it (`--graph <path>`).
   - NEVER run `graphify install` or any platform `install` subcommand (why: writes directly into agent/platform config dirs outside Cookbook control).
