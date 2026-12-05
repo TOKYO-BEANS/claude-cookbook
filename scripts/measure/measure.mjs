@@ -147,7 +147,7 @@ export function parseLimits(opts) {
 // model and effort only, so `run` and `report` stop on them. A row written before `model` was
 // recorded has none; a row with a missing or different `effort` is foreign when an effort is set.
 export const foreignRows = (rows, set, model, effort = DEFAULTS.effort) =>
-  rows.filter((r) => r.set !== set || (r.model !== undefined && r.model !== model) || r.effort !== effort);
+  rows.filter((r) => r.set !== set || (r.model !== undefined && r.model !== model) || (r.effort ?? null) !== effort);
 const refuseForeign = (rows, set, model, outDir, effort = DEFAULTS.effort) => {
   const other = foreignRows(rows, set, model, effort);
   if (other.length) throw new Error(`${outDir} holds ${other.length} result(s) of another task set, model or effort (${[...new Set(other.map((r) => `${r.set}, ${r.model ?? "model not recorded"}, ${r.effort ?? "effort not recorded"}`))].join("; ")}): use a new --out folder`);
@@ -284,7 +284,7 @@ export function aggregate(rows) {
 
 function report(opts) {
   const all = readSummaries(resolve(opts.out));
-  if (all.length) refuseForeign(all, all[0].set, all.find((r) => r.model !== undefined)?.model, resolve(opts.out), all[0].effort);
+  if (all.length) refuseForeign(all, all[0].set, all.find((r) => r.model !== undefined)?.model, resolve(opts.out), all[0].effort ?? null);
   const rows = scoredRows(all);
   const agg = aggregate(rows);
   const lines = ["| Task | Side | Input tokens (range) | First request | Largest request | Output | Turns | Seconds | USD | Checks |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"];

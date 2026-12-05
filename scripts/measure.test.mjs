@@ -111,6 +111,13 @@ test("rows of another task set, model or effort in the folder are found; a missi
   assert.deepEqual(foreignRows(rows.slice(0, 2), "a", "m"), []);
 });
 
+test("a folder whose rows all lack effort is still reported against its own effort", () => {
+  const old = [{ set: "a", model: "m" }, { set: "a", model: "m" }];
+  assert.deepEqual(foreignRows(old, "a", "m", old[0].effort ?? null), []);
+  assert.equal(foreignRows([...old, { set: "a", model: "m", effort: "high" }], "a", "m", null).length, 1);
+  assert.deepEqual(foreignRows(old, "a", "m"), old, "the run path still refuses rows without effort");
+});
+
 test("requests are counted for the model the session reports, also when --model was an alias", () => {
   const lines = [
     { type: "system", subtype: "init", model: "claude-x-1" },
