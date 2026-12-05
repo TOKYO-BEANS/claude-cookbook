@@ -373,6 +373,21 @@ test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the in
   const b = runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" });
   assert.equal(b.status, 4, b.out);
   assert.match(b.out, /Shopify CLI auto-upgrade could not be turned off/);
+  // The run stays pending, so a second try keeps the backup of the last good version.
+  const tool = (root, file) => path.join(root, "share", "tool", file);
+  assert.ok(existsSync(tool(broken, ".previous/pending")), "a failed Shopify step left the run finished");
+  assert.equal(runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" }).status, 4);
+  assert.equal(readFileSync(tool(broken, ".previous/package-lock.json"), "utf8"), lock("1.0.0"), "the backup was replaced");
+  assert.ok(!existsSync(tool(good, ".previous/pending")), "a good run stayed pending");
+
+  // No throwaway folder: the CLI is not started, and the run ends with exit 4 and the message.
+  const noTmp = shareWith(files);
+  stub(noTmp, "npm", ["exit 0"]);
+  stub(noTmp, "mktemp", ["exit 1"]);
+  const t = runIn(noTmp, "pinned-install.sh", ["tool", "2.0.0"]);
+  assert.equal(t.status, 4, t.out);
+  assert.match(t.out, /Shopify CLI auto-upgrade could not be turned off/);
+  assert.ok(!existsSync(cli(noTmp, "calls.log")), "the CLI ran without the throwaway prefix");
 
   // The package without its program: nothing to start, and the run says so.
   const moved = shareWith({ ...files, "share/tool/node_modules/@shopify/cli/package.json": lock("2.0.0") });
