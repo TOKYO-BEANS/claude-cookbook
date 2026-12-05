@@ -44,9 +44,12 @@ test("what a description promises, the tool list keeps", () => {
   assert.deepEqual(add("mechanical", "PowerShell"), []);
 });
 
-test("model and effort are required and known", () => {
+test("model and effort are required and reject non-top models or below-high effort", () => {
   assert.ok(errors({ files: edit("mechanical", (t) => t.replace(/^model: .*\n/m, "")) }).some((e) => /mechanical: model/.test(e)));
-  assert.ok(errors({ files: edit("mechanical", (t) => t.replace(/^effort: .*$/m, "effort: extreme")) }).some((e) => /mechanical: effort/.test(e)));
+  for (const badModel of ["haiku", "sonnet"])
+    assert.ok(errors({ files: edit("mechanical", (t) => t.replace(/^model: .*$/m, `model: ${badModel}`)) }).some((e) => /mechanical: model/.test(e)), badModel);
+  for (const badEffort of ["low", "medium", "xhigh", "max", "extreme"])
+    assert.ok(errors({ files: edit("mechanical", (t) => t.replace(/^effort: .*$/m, `effort: ${badEffort}`)) }).some((e) => /mechanical: effort/.test(e)), badEffort);
 });
 
 test("a profile needs its own tool list", () => {
@@ -93,20 +96,28 @@ test("built-in names are checked in both lists", () => {
 
 test("a profile has one row in the subagent table", () => {
   const row = real.profilesText.match(/^\| mechanical \|.*$/m)[0];
-  const profilesText = real.profilesText.replace(row, `${row.replace(" haiku | low ", " sonnet | high ")}\n${row}`);
+  const profilesText = real.profilesText.replace(row, `${row.replace(" opus | high ", " sonnet | high ")}\n${row}`);
   assert.ok(errors({ profilesText }).some((e) => /subagent table: mechanical has more than one row/.test(e)));
 });
 
 test("the recipe's subagent table matches the agent files", () => {
-  const profilesText = real.profilesText.replace(/^(\| mechanical \|[^|]*\|) haiku \|/m, "$1 sonnet |");
+  const profilesText = real.profilesText.replace(/^(\| mechanical \|[^|]*\|) opus \|/m, "$1 sonnet |");
   assert.ok(errors({ profilesText }).some((e) => /mechanical: the subagent table says model sonnet/.test(e)));
   const missing = real.profilesText.replace(/^\| review \|.*\n/m, "");
   assert.ok(errors({ profilesText: missing }).some((e) => /review: no row in the subagent table/.test(e)));
 });
 
-test("the side-chat table uses real start_session values", () => {
-  const bad = real.profilesText.replace(/^(\| code \| )`claude-sonnet-5-5`/m, "$1`sonnet`");
+test("the side-chat table uses real start_session values and enforces top models at high effort", () => {
+  const bad = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, "$1`opus`");
   assert.ok(errors({ profilesText: bad }).some((e) => /side chat code: model/.test(e)));
+  for (const banned of ["claude-sonnet-5-5", "claude-haiku-5-5"]) {
+    const dis = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, `$1\`${banned}\``);
+    assert.ok(errors({ profilesText: dis }).some((e) => /side chat code: model/.test(e)), banned);
+  }
+  for (const eff of ["low", "medium"]) {
+    const low = real.profilesText.replace(/^(\| code \| `claude-opus-5-5` \| )high/m, `$1${eff}`);
+    assert.ok(errors({ profilesText: low }).some((e) => /side chat code: effort/.test(e)), eff);
+  }
   const mode = real.profilesText.replace(/^(\| ops-deploy \|.*?\| )`default`/m, "$1`ask`");
   assert.ok(errors({ profilesText: mode }).some((e) => /side chat ops-deploy: permission mode/.test(e)));
   const gone = real.profilesText.replace(/^\| design \|.*\n/m, "");

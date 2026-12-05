@@ -6,7 +6,7 @@ Split (3 Nov 2026, dispatcher phase B0, platform limits):
 - **Subagent:** bounded piece ending in report that gains from a tool limit (only subagents can enforce tool lists; B0 probe: ~14,000 tokens vs ~119,000 for desktop side chat, register measurement).
 - **Side chat (`start_session`):** owner must be able to open, steer, or approve inside it, or it ends in its own branch/PR.
 
-Main chat runs Opus 5.5 medium because `start_session` caps side chats at caller's model family & effort, and later raises miss turn 1 (where most work happens).
+Owner directive (5 Dec 2026): ONLY Gemini 4 Neon (`thought_level: "high"`), Claude Opus 5.5 (`effort: high`), or Claude Fable 5.2 (`effort: high`) everywhere (threads, project defaults, scheduled tasks, delegations, subagents, workflows) — NEVER Sonnet, Haiku, or `low`/`medium` effort. Main chat runs Fable 5.2 high or Opus 5.5 high per [model-budget](recipes/model-budget.md) (also because `start_session` caps side chats at caller's model family & effort, and later raises miss turn 1 where most work happens).
 
 ## Subagent profiles
 
@@ -17,11 +17,11 @@ Agent files in `agents/`. Call Agent tool with `subagent_type: "cookbook:<profil
 
 | Profile | Agent | Model | Effort | May use | Refused |
 | --- | --- | --- | --- | --- | --- |
-| mechanical | `cookbook:mechanical` | haiku | low | Read, Edit, Write, Bash, Glob, Grep | all MCP/connectors, web, Skill, Agent |
-| research | `cookbook:research` | sonnet | medium | Read, Grep, Glob, Parallel Search MCP, hosted Firecrawl MCP | shell, file writes, Firecrawl crawl, agent, interact, parse (local-file upload), monitor changes, other MCP |
+| mechanical | `cookbook:mechanical` | opus | high | Read, Edit, Write, Bash, Glob, Grep | all MCP/connectors, web, Skill, Agent |
+| research | `cookbook:research` | opus | high | Read, Grep, Glob, Parallel Search MCP, hosted Firecrawl MCP | shell, file writes, Firecrawl crawl, agent, interact, parse (local-file upload), monitor changes, other MCP |
 | review | `cookbook:review` | opus | high | Read, Grep, Glob, Bash, Graphify MCP | Edit, Write, NotebookEdit, Graphify `remember`, `set_workspace`, web, other MCP |
-| reader | `cookbook:reader` | sonnet | medium | Read, Grep, Glob | shell, file writes, ToolSearch, all MCP/connectors, web, Skill, Agent |
-| reader-graph | `cookbook:reader-graph` | sonnet | medium | Read, Grep, Glob, Graphify `find`, `callers`, `impact`, `trace` | shell, file writes, ToolSearch, other Graphify, other MCP/connectors, web, Skill, Agent |
+| reader | `cookbook:reader` | opus | high | Read, Grep, Glob | shell, file writes, ToolSearch, all MCP/connectors, web, Skill, Agent |
+| reader-graph | `cookbook:reader-graph` | opus | high | Read, Grep, Glob, Graphify `find`, `callers`, `impact`, `trace` | shell, file writes, ToolSearch, other Graphify, other MCP/connectors, web, Skill, Agent |
 
 - **Third-party text (16 Nov 2026):** steps reading text others wrote (diff, evidence, brief, finding titles) run on `reader` or `reader-graph` because such text can request commands and shell profiles can run them (`review`/`mechanical` rely only on prompt rules; readers have no run/write/fetch tool so tool list enforces limit). What they cannot do, they cannot check: test runs, command output, and git history must arrive as prior evidence or be reported not checked. `maxTurns` is `300` (large diffs read ~40 lines at a time).
 - **Workflow step:** `agent(prompt, { agentType: "cookbook:<profile>" })` gets profile tools + `StructuredOutput` when step has schema.
@@ -32,7 +32,7 @@ Agent files in `agents/`. Call Agent tool with `subagent_type: "cookbook:<profil
 
 ### Proofs
 
-- **Agent calls (3 Nov 2026, `claude -p`, CLI 2.1.316):** Haiku-medium parent (`dontAsk`, 11 MCP servers incl. Claude Docs connector, `--plugin-dir`, installed copy off) made 1 call/profile; transcripts (`prefix.json`, `api-request`) confirmed each got only its listed servers/tools, model & effort:
+- **Agent calls (3 Nov 2026, `claude -p`, CLI 2.1.316; historical pre-5 Dec 2026 profile models; tool-list enforcement unchanged):** Haiku-medium parent (`dontAsk`, 11 MCP servers incl. Claude Docs connector, `--plugin-dir`, installed copy off) made 1 call/profile; transcripts (`prefix.json`, `api-request`) confirmed each got only its listed servers/tools, model & effort:
   - `mechanical` (foreground & background): 6 built-ins, no MCP | `claude-haiku-5-5` low | renamed function; test printed `ok` | forbidden Graphify, WebFetch: "No such tool available".
   - `research`: Read, Grep, Glob, 2 Parallel, 20 Firecrawl (none of the 8 withheld) | `claude-sonnet-5-5` medium | cited subagent-docs answer, 1 Parallel call | forbidden Write (1st run), `firecrawl_parse`, `firecrawl_crawl`: "No such tool available".
   - `review`: Read, Grep, Glob, Bash, 26 Graphify (excl. `remember`, `set_workspace`) | `claude-opus-5-5` high (above Haiku-medium parent -> model/effort hold either way) | found both seeded bugs (each shown by `node` check) | forbidden Edit, Parallel `web_search`: not available.
@@ -44,12 +44,12 @@ Agent files in `agents/`. Call Agent tool with `subagent_type: "cookbook:<profil
 
 | Profile | `model` | `effort` | `permission_mode` | `use_worktree` | Ends in |
 | --- | --- | --- | --- | --- | --- |
-| code | `claude-sonnet-5-5` | medium | `inherit` | true | branch & PR via Superpowers test-first work & review |
-| design | `claude-opus-5-5` | medium | `inherit` | false | 2-3 Claude Design options for owner pick; building pick is `code` piece |
-| ops-deploy | `claude-opus-5-5` | medium | `default` | true | deploy prepared at merged commit, stopped for owner's yes in that chat |
+| code | `claude-opus-5-5` | high | `inherit` | true | branch & PR via Superpowers test-first work & review |
+| design | `claude-opus-5-5` | high | `inherit` | false | 2-3 Claude Design options for owner pick; building pick is `code` piece |
+| ops-deploy | `claude-opus-5-5` | high | `default` | true | deploy prepared at merged commit, stopped for owner's yes in that chat |
 
 - `inherit` = omit `permission_mode` (gets main chat's mode).
-- `ops-deploy`: starts in `default` so commands outside allow rules ask owner in that chat (production step cannot pass without click). Runs `medium`, not `high`, because deploy is an owner-approved script (owner can raise effort in that chat).
+- `ops-deploy`: starts in `default` so commands outside allow rules ask owner in that chat (production step cannot pass without click). Runs `high` like every profile per 5 Dec 2026 owner directive.
 - `design`: no worktree because it changes no repo files (brief says so).
 - Starts use `context: "fresh"`, brief below, and `background` >= 80 chars.
 

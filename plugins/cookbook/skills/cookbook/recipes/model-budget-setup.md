@@ -4,7 +4,7 @@ Part of [model-budget](model-budget.md). Checked 16 Nov 2026.
 
 ## T3 Code's own settings
 
-`~/.t3/userdata/settings.json` (Settings -> Threads), set 16 Nov 2026:
+`~/.t3/userdata/settings.json` (Settings -> Threads), set 16 Nov 2026; standing rule (5 Dec 2026): ONLY Gemini 4 Neon (`thought_level: "high"`), Claude Opus 5.5 (`effort: high`), or Claude Fable 5.2 (`effort: high`) across all threads, project defaults, scheduled tasks, delegations, subagents, & workflows — NEVER Sonnet, Haiku, or below-high effort:
 - `defaultModelSelection`: Fable 5.2, effort high (new threads start here).
 - `fallbackModelSelection`: Opus 5.5, effort high (new threads start here while a default-model limit reads 100%; acts ONLY at 100% & ONLY for new threads).
 - `autoResumeLimitedThreads`: `true` (limit-stopped thread resumes at reset).

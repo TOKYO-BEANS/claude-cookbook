@@ -6,9 +6,10 @@
 // The answer is three short strings, kept as data.
 //
 // READ_ARGV was proved by hand on Claude Code 2.1.323 (13 November 2026): the
-// stream's init event showed `tools: []`, `mcp_servers: []`, the model
-// claude-sonnet-5-5, no skills, commands, hooks or user plugins, and
-// `apiKeySource: "none"` (the Claude plan login).
+// stream's init event showed `tools: []`, `mcp_servers: []`, the named model
+// (switched to claude-opus-5-5 at high effort on 5 December 2026 per owner
+// directive), no skills, commands, hooks or user plugins, and `apiKeySource: "none"`
+// (the Claude plan login).
 // - `--tools ""`: no built-in tool.
 // - `--strict-mcp-config --mcp-config {"mcpServers":{}}`: no MCP server, claude.ai
 //   connectors included.
@@ -36,7 +37,8 @@
 import { createHash } from "node:crypto";
 import { defaultRun } from "./inventory.mjs";
 
-export const READ_MODEL = "claude-sonnet-5-5";
+export const READ_MODEL = "claude-opus-5-5";
+export const READ_EFFORT = "high";
 export const READ_BUDGET_USD = "0.50";
 export const READ_TIMEOUT_MS = 120_000;
 export const READ_OUTPUT_LIMIT = 400_000; // bytes of the stream read; a longer stream is a failed read
@@ -55,6 +57,7 @@ const SYSTEM_PROMPT =
 const READ_ARGV = Object.freeze([
   "claude", "-p",
   "--model", READ_MODEL,
+  "--effort", READ_EFFORT,
   "--permission-mode", "dontAsk",
   "--tools", "",
   "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',

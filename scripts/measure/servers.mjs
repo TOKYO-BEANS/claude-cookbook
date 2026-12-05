@@ -122,7 +122,7 @@ export const settled = (debugText, expected) => Object.keys(serverStates(debugTe
 export function claudeArgs({ settings, model, cap, debug, mcpConfig }) {
   return [
     ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
-    "-p", "--model", model, "--permission-mode", "dontAsk", "--settings", settings,
+    "-p", "--model", model, "--effort", "high", "--permission-mode", "dontAsk", "--settings", settings,
     "--max-budget-usd", String(cap), "--no-session-persistence",
     "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--debug-file", debug,
   ];

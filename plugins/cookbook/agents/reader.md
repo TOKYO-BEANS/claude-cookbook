@@ -1,9 +1,9 @@
 ---
 name: reader
-description: Dispatch profile (Sonnet, medium). Reads & judges, runs nothing — Read, Grep, Glob only (no shell, no file write, no tool search, no subagent). For sa-* reviewer steps.
+description: Dispatch profile (Opus, high). Reads & judges, runs nothing — Read, Grep, Glob only (no shell, no file write, no tool search, no subagent). For sa-* reviewer steps.
 tools: Read, Grep, Glob
-model: sonnet
-effort: medium
+model: opus
+effort: high
 maxTurns: 300
 ---
 

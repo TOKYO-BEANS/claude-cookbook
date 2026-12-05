@@ -49,6 +49,7 @@ test("a run is read-only, capped, on no MCP server, and excludes the user's own 
   const args = claudeArgs({ sideDir: "sides/before", emptyMcp: "e.json", settings: "s.json", model: "m", cap: 1 });
   const after = (flag) => args[args.indexOf(flag) + 1];
   assert.deepEqual(args.slice(args.indexOf("--tools") + 1, args.indexOf("--permission-mode")), [...TOOLS]);
+  assert.equal(after("--effort"), "high");
   assert.equal(after("--permission-mode"), "dontAsk");
   assert.deepEqual(args.slice(args.indexOf("--allowedTools") + 1, args.indexOf("--strict-mcp-config")), ["Skill", readRule(resolve("sides/before"))], "no unscoped Read, Glob or Grep is allowed");
   assert.equal(readRule("C:\\x\\sides\\before"), "Read(//c/x/sides/before/**)");

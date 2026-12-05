@@ -1,6 +1,6 @@
 # The model for a thread (the model budget)
 
-Plan has 1 weekly limit across all models + a Fable limit inside it: Fable may take half the week, and Fable usage also consumes Opus capacity. Usage credits are off & stay off (why: buying usage is owner's decision). Threads run on Fable 5.2 high or Opus 5.5 high; script chooses.
+Plan has 1 weekly limit across all models + a Fable limit inside it: Fable may take half the week, and Fable usage also consumes Opus capacity. Usage credits are off & stay off (why: buying usage is owner's decision). Standing rule (owner, 5 Dec 2026): ONLY Gemini 4 Neon (`thought_level: "high"`), Claude Opus 5.5 (`effort: high`), or Claude Fable 5.2 (`effort: high`) everywhere (threads, project defaults, scheduled tasks, delegations, subagents, workflows) — NEVER Sonnet, Haiku, or below-high effort. Claude threads run Fable 5.2 high or Opus 5.5 high; script chooses.
 
 - **The line:** `node <skill folder>/scripts/model-budget.mjs` (`--json` for numbers) prints week, Fable share, pace, weekly reset, model to use, & banked resets.
   - Plugin hook sends every session advice ONLY (model or reset to request, NO figures) at start & as "Model budget changed" on change (post-tool, checked at most every 5 min).
@@ -12,7 +12,7 @@ Plan has 1 weekly limit across all models + a Fable limit inside it: Fable may t
   - **Opus:** when Fable is >10 pts ahead, when whole week is ahead of pace, & always from >=90% Fable share (so no turn is held on Fable limit).
   - **"Wait":** when week or session window is spent -> nothing runs before named time.
 - **Switching this thread (T3 Code):** call `t3_thread_configure` w/ `modelSelection` (instance `claudeAgent`, model id, option `effort` `high`). Current turn keeps its model; switch applies next turn. Finish step, queue rest to this thread (`t3_thread_send`, `mode: "queue"`, msg stating what's left), end turn. State switch in 1 line & do NOT ask. Outside T3 Code only owner can switch (`/model`): say the line.
-- **Pieces:** dispatch profile keeps its own model. Untyped subagent or fork inherits thread's: on Opus advice, pass `model: "opus"`.
+- **Pieces:** dispatch profiles all run Opus 5.5 high (since 5 Dec 2026). Untyped subagent or fork inherits thread's: on Opus advice, pass `model: "opus"` (`effort: high`; NEVER Sonnet, Haiku, or below-high effort).
 - **Banked reset:** Anthropic grants expiring limit resets occasionally.
   - Optimal thresholds: Fable reset at 95% Fable share; weekly/full reset at 95% whole week; session reset at 95% session window.
   - NEVER redeem one leaving week or session window spent (why: nothing could run).

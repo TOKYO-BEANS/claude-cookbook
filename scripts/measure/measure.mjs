@@ -99,7 +99,7 @@ export const runSettings = () => {
 // user can read, the user's own rules file included.
 export function claudeArgs({ sideDir, emptyMcp, settings, model, cap }) {
   return [
-    "-p", "--model", model, "--output-format", "stream-json", "--verbose",
+    "-p", "--model", model, "--effort", "high", "--output-format", "stream-json", "--verbose",
     "--tools", ...TOOLS,
     "--permission-mode", "dontAsk", "--allowedTools", "Skill", readRule(resolve(sideDir)),
     "--strict-mcp-config", "--mcp-config", emptyMcp,

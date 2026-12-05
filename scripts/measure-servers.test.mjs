@@ -114,6 +114,7 @@ test("a run in which the model tried a tool is not counted, and the row names th
 
 test("the command line allows nothing and keeps no transcript", () => {
   const a = claudeArgs({ settings: "s.json", model: "m", cap: 1, debug: "d.log" });
+  assert.deepEqual(a.slice(a.indexOf("--effort"), a.indexOf("--effort") + 2), ["--effort", "high"]);
   assert.deepEqual(a.slice(a.indexOf("--permission-mode"), a.indexOf("--permission-mode") + 2), ["--permission-mode", "dontAsk"]);
   assert.ok(a.includes("--no-session-persistence"));
   assert.deepEqual(a.slice(a.indexOf("--max-budget-usd"), a.indexOf("--max-budget-usd") + 2), ["--max-budget-usd", "1"]);
