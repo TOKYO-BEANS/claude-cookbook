@@ -75,9 +75,10 @@ test("files overlap only in the same repository; a chat with no claim is told to
 
 test("a stale claim is marked, an old one is hidden and removed by the next claim, an unreadable file kept", () => {
   const io = memory();
+  // Oldest first: a claim posted "earlier" sees one posted "later" as dated in the future.
+  go(io, "mcp:dddddddd", ["claim", "--repo", "o/r", "--what", "older"], { now: NOW - DROP_MS - HOUR });
   go(io, B, ["claim", "--repo", "o/r", "--what", "old job"], { now: NOW - STALE_MS - HOUR });
   assert.match(go(io, A, ["look"]).out, /STALE/);
-  go(io, "mcp:dddddddd", ["claim", "--repo", "o/r", "--what", "older"], { now: NOW - DROP_MS - HOUR });
   io.files.set("junk.json", { text: "not a claim", sha: "j" });
   assert.doesNotMatch(go(io, A, ["look"]).out, /older/);
   go(io, A, ["claim", "--repo", "o/r", "--what", "new"]);
