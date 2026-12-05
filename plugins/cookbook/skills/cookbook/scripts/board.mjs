@@ -179,7 +179,8 @@ const OPTIONS = ["chat", "repo", "area", "files", "what", "why", "eta", "waiting
 const USAGE = "Usage: board.mjs look | claim --repo owner/name [--area a,b] [--files p,q] [--what ..] [--why ..] [--eta ..] [--waiting ..] | done   (chat: T3CODE_THREAD_ID or --chat)";
 
 // One command: { code, out }. Writes only this chat's own file, and removes claims that
-// nobody updated for DROP_MS (and files that are not claims).
+// nobody updated for DROP_MS. A file it cannot read as a claim stays: it may be a claim of a
+// newer board.mjs on the other machine (5 December 2026: an older copy hid a delegate's claim).
 export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io }) {
   let parsed;
   try {
@@ -210,7 +211,7 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
         if (!files.length) io.ensureBranch();
         io.put(name, `${JSON.stringify(claim, null, 2)}\n`, own?.sha);
         for (const f of files) {
-          if (f.name === name || (f.claim && now - Date.parse(f.claim.updated) < DROP_MS)) continue;
+          if (f.name === name || !f.claim || now - Date.parse(f.claim.updated) < DROP_MS) continue;
           try {
             io.del(f.name, f.sha);
           } catch {

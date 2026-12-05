@@ -73,7 +73,7 @@ test("files overlap only in the same repository; a chat with no claim is told to
   assert.match(go(io, "mcp:cccccccc", ["claim", "--repo", "o/r", "--what", "z"]).out, /SAME REPO chat mcp:4e78d8d9/);
 });
 
-test("a stale claim is marked, an old one is hidden and removed by the next claim", () => {
+test("a stale claim is marked, an old one is hidden and removed by the next claim, an unreadable file kept", () => {
   const io = memory();
   go(io, B, ["claim", "--repo", "o/r", "--what", "old job"], { now: NOW - STALE_MS - HOUR });
   assert.match(go(io, A, ["look"]).out, /STALE/);
@@ -81,7 +81,7 @@ test("a stale claim is marked, an old one is hidden and removed by the next clai
   io.files.set("junk.json", { text: "not a claim", sha: "j" });
   assert.doesNotMatch(go(io, A, ["look"]).out, /older/);
   go(io, A, ["claim", "--repo", "o/r", "--what", "new"]);
-  assert.deepEqual([...io.files.keys()].sort(), [fileName(A), fileName(B)].sort(), "the week-old claim and the junk file are gone");
+  assert.deepEqual([...io.files.keys()].sort(), [fileName(A), fileName(B), "junk.json"].sort(), "the week-old claim is gone; a file that is no claim stays (a newer script's, maybe)");
 });
 
 test("wrong use is refused before the board is touched", () => {
