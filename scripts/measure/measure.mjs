@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 
 export const TOOLS = Object.freeze(["Skill", "Read", "Glob", "Grep"]);
 export const SIDES = Object.freeze(["before", "after"]);
-export const DEFAULTS = Object.freeze({ model: "claude-opus-5-5", cap: 1, limit: 30, reps: 2 });
+export const DEFAULTS = Object.freeze({ model: "claude-opus-5-5", effort: "high", cap: 1, limit: 30, reps: 2 });
 
 export const loadTasks = (file = fileURLToPath(new URL("./tasks.json", import.meta.url))) => JSON.parse(readFileSync(file, "utf8"));
 
@@ -97,9 +97,9 @@ export const runSettings = () => {
 // under `dontAsk` all three work inside the side folder and are refused outside it (proved with one
 // run on Claude Code 2.1.325). A bare `Glob` or `Grep` here would let a run search every file the
 // user can read, the user's own rules file included.
-export function claudeArgs({ sideDir, emptyMcp, settings, model, cap }) {
+export function claudeArgs({ sideDir, emptyMcp, settings, model, effort = DEFAULTS.effort, cap }) {
   return [
-    "-p", "--model", model, "--effort", "high", "--output-format", "stream-json", "--verbose",
+    "-p", "--model", model, "--effort", effort, "--output-format", "stream-json", "--verbose",
     "--tools", ...TOOLS,
     "--permission-mode", "dontAsk", "--allowedTools", "Skill", readRule(resolve(sideDir)),
     "--strict-mcp-config", "--mcp-config", emptyMcp,
@@ -143,12 +143,14 @@ export function parseLimits(opts) {
   return { cap, limit, reps, model: opts.model ?? DEFAULTS.model, transcripts: opts.transcripts === "yes" };
 }
 
-// Rows of another task set or model in the same folder: results compare within one set and one
-// model only, so `run` and `report` stop on them. A row written before `model` was recorded has none.
-export const foreignRows = (rows, set, model) => rows.filter((r) => r.set !== set || (r.model !== undefined && r.model !== model));
-const refuseForeign = (rows, set, model, outDir) => {
-  const other = foreignRows(rows, set, model);
-  if (other.length) throw new Error(`${outDir} holds ${other.length} result(s) of another task set or model (${[...new Set(other.map((r) => `${r.set}, ${r.model ?? "model not recorded"}`))].join("; ")}): use a new --out folder`);
+// Rows of another task set, model or effort in the same folder: results compare within one set,
+// model and effort only, so `run` and `report` stop on them. A row written before `model` was
+// recorded has none; a row with a missing or different `effort` is foreign when an effort is set.
+export const foreignRows = (rows, set, model, effort = DEFAULTS.effort) =>
+  rows.filter((r) => r.set !== set || (r.model !== undefined && r.model !== model) || r.effort !== effort);
+const refuseForeign = (rows, set, model, outDir, effort = DEFAULTS.effort) => {
+  const other = foreignRows(rows, set, model, effort);
+  if (other.length) throw new Error(`${outDir} holds ${other.length} result(s) of another task set, model or effort (${[...new Set(other.map((r) => `${r.set}, ${r.model ?? "model not recorded"}, ${r.effort ?? "effort not recorded"}`))].join("; ")}): use a new --out folder`);
 };
 
 // Flags come in pairs; a flag without a value is an error, never a silent default.
@@ -174,9 +176,9 @@ export function runProblem(s, exitCode, model) {
 // A run that is not scored has still spent money. Its row is kept as `discarded`, so the batch
 // stop counts it, and it is left out of the resume check and the report. A run with no result
 // or a result that reports no cost is counted at the full cap, the most it can have spent.
-export const discardedRow = ({ set, model, task, side, rep, problem, result, cap }) => {
+export const discardedRow = ({ set, model, effort = DEFAULTS.effort, task, side, rep, problem, result, cap }) => {
   const costKnown = Boolean(result) && result.costReported !== false && Number.isFinite(result.costUsd);
-  return { set, model, task, side, rep, discarded: problem, costUsd: costKnown ? result.costUsd : cap, costKnown };
+  return { set, model, effort, task, side, rep, discarded: problem, costUsd: costKnown ? result.costUsd : cap, costKnown };
 };
 export const scoredRows = (rows) => rows.filter((r) => !r.discarded);
 export const spentSoFar = (rows) => rows.reduce((a, r) => a + (Number.isFinite(r.costUsd) ? r.costUsd : 0), 0);
@@ -197,14 +199,14 @@ async function run(opts) {
     for (const task of chosen) {
       for (const side of sides) {
         const done = readSummaries(outDir);
-        refuseForeign(done, set, model, outDir);
+        refuseForeign(done, set, model, outDir, DEFAULTS.effort);
         if (scoredRows(done).some((r) => r.task === task.id && r.side === side && r.rep === rep)) continue;
         const spent = spentSoFar(done);
         if (spent + cap > limit) { console.log(`STOPPED: ${spent.toFixed(2)} spent, the next run could pass the limit of ${limit}`); return; }
         const sideDir = join(sidesDir, side);
         const name = `${side}-${task.id}-r${rep}`;
         const started = Date.now();
-        const res = await runClaude(claudeArgs({ sideDir, emptyMcp, settings, model, cap }), join(sideDir, "work"), buildPrompt(task, suffix));
+        const res = await runClaude(claudeArgs({ sideDir, emptyMcp, settings, model, effort: DEFAULTS.effort, cap }), join(sideDir, "work"), buildPrompt(task, suffix));
         const wallMs = Date.now() - started;
         if (transcripts) {
           writeFileSync(join(outDir, `${name}.jsonl`), res.out);
@@ -213,13 +215,13 @@ async function run(opts) {
         const s = summarizeStream(res.out.split("\n"), model);
         const problem = runProblem(s, res.code, model);
         if (problem) {
-          const lost = discardedRow({ set, model, task: task.id, side, rep, problem, result: s.result, cap });
+          const lost = discardedRow({ set, model, effort: DEFAULTS.effort, task: task.id, side, rep, problem, result: s.result, cap });
           appendFileSync(join(outDir, "summary.jsonl"), `${JSON.stringify(lost)}\n`);
           console.log(`${name}: ${problem}; stopped, not scored; USD ${lost.costUsd.toFixed(3)}${lost.costKnown ? "" : " (no cost reported: the full cap)"} counted against the limit${transcripts ? `; see ${name}.jsonl` : "; run it again with --transcripts yes to keep its output"}`);
           return;
         }
         const score = scoreAnswer(task, s.result.text);
-        const row = { set, model, task: task.id, group: task.group, side, rep, exit: res.code, wallMs, ...s.result, calls: s.calls, firstContext: s.firstContext, peakContext: s.peakContext, toolCalls: s.toolCalls, passed: score.passed, of: score.of, failed: score.checks.filter((c) => !c.pass).map((c) => c.label), login: s.init?.login, plugins: s.init?.plugins, tools: s.init?.tools, mcp: s.init?.mcp, version: s.init?.version };
+        const row = { set, model, effort: DEFAULTS.effort, task: task.id, group: task.group, side, rep, exit: res.code, wallMs, ...s.result, calls: s.calls, firstContext: s.firstContext, peakContext: s.peakContext, toolCalls: s.toolCalls, passed: score.passed, of: score.of, failed: score.checks.filter((c) => !c.pass).map((c) => c.label), login: s.init?.login, plugins: s.init?.plugins, tools: s.init?.tools, mcp: s.init?.mcp, version: s.init?.version };
         delete row.text;
         appendFileSync(join(outDir, "summary.jsonl"), `${JSON.stringify(row)}\n`);
         console.log(`${name}: ${score.passed}/${score.of} | in ${row.input + row.cacheWrite + row.cacheRead} out ${row.output} | turns ${row.turns} | ${(row.durationMs / 1000).toFixed(1)}s | USD ${row.costUsd.toFixed(3)} | ${[...new Set(row.toolCalls.map((t) => t.split(" ")[0]))].join(", ") || "no tools"}${row.failed.length ? ` | missed: ${row.failed.join("; ")}` : ""}${row.denials ? ` | ${row.denials} denied` : ""}`);
@@ -282,7 +284,7 @@ export function aggregate(rows) {
 
 function report(opts) {
   const all = readSummaries(resolve(opts.out));
-  if (all.length) refuseForeign(all, all[0].set, all.find((r) => r.model !== undefined)?.model, resolve(opts.out));
+  if (all.length) refuseForeign(all, all[0].set, all.find((r) => r.model !== undefined)?.model, resolve(opts.out), all[0].effort);
   const rows = scoredRows(all);
   const agg = aggregate(rows);
   const lines = ["| Task | Side | Input tokens (range) | First request | Largest request | Output | Turns | Seconds | USD | Checks |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"];

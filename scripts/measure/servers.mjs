@@ -30,7 +30,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { summarizeStream } from "./measure.mjs";
 
-export const DEFAULTS = Object.freeze({ model: "claude-opus-5-5", cap: 1, limit: 15, reps: 3 });
+export const DEFAULTS = Object.freeze({ model: "claude-opus-5-5", effort: "high", cap: 1, limit: 15, reps: 3 });
 export const PROMPT = "Reply with the single word OK.";
 const CONNECT_SECONDS = 100;
 const GRACE_MS = 4000; // a server lists its tools a moment after it connects
@@ -119,10 +119,10 @@ export function serverStates(debugText, names) {
 }
 export const settled = (debugText, expected) => Object.keys(serverStates(debugText, expected)).length === expected.length;
 
-export function claudeArgs({ settings, model, cap, debug, mcpConfig }) {
+export function claudeArgs({ settings, model, effort = DEFAULTS.effort, cap, debug, mcpConfig }) {
   return [
     ...(mcpConfig ? ["--mcp-config", mcpConfig] : []),
-    "-p", "--model", model, "--effort", "high", "--permission-mode", "dontAsk", "--settings", settings,
+    "-p", "--model", model, "--effort", effort, "--permission-mode", "dontAsk", "--settings", settings,
     "--max-budget-usd", String(cap), "--no-session-persistence",
     "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--debug-file", debug,
   ];
@@ -142,7 +142,7 @@ export function toolsByServer(tools, servers) {
 }
 
 // One run as a row of numbers and names. `problem` names why a row is not to be counted.
-export function buildRow({ arm, rep, model, cap, expected, states, all, waitMs, exit, stopped, summary: s }) {
+export function buildRow({ arm, rep, model, effort = DEFAULTS.effort, cap, expected, states, all, waitMs, exit, stopped, summary: s }) {
   const r = s.result;
   const unexpected = all.filter((n) => !expected.includes(n) && states.other?.[n] === "connected");
   const missing = expected.filter((n) => states.expected[n] !== "connected");
@@ -155,7 +155,7 @@ export function buildRow({ arm, rep, model, cap, expected, states, all, waitMs, 
     : unexpected.length ? `connected though left out: ${unexpected.join(", ")}`
     : null;
   return {
-    arm, rep, requested: model, model: s.init?.model ?? model, version: s.init?.version ?? null, planLogin: s.init?.login === "plan",
+    arm, rep, requested: model, model: s.init?.model ?? model, effort, version: s.init?.version ?? null, planLogin: s.init?.login === "plan",
     firstContext: s.firstContext, requests: s.calls, waitMs, exit,
     costUsd: r && r.costReported ? r.costUsd : cap, costReported: Boolean(r?.costReported),
     toolCalls: s.toolCalls.length, tools: s.init ? toolsByServer(s.init.tools, all) : null, plugins: s.init?.plugins ?? null, skills: s.init?.skills ?? null,
@@ -163,10 +163,12 @@ export function buildRow({ arm, rep, model, cap, expected, states, all, waitMs, 
   };
 }
 
-// A folder holds the runs of one requested model. The model a session reports can be another
-// name for it (`opus` against its full id), so the comparison is on what was asked for; a row
-// from before that field existed has only the reported one.
-export const otherModel = (rows, model) => rows.some((r) => (r.requested ?? r.model) && (r.requested ?? r.model) !== model);
+// A folder holds the runs of one requested model and effort. The model a session reports can be
+// another name for it (`opus` against its full id), so the comparison is on what was asked for;
+// a row from before `requested` existed has only the reported model, and a missing or different
+// `effort` is refused so runs at different efforts are never mixed.
+export const otherModel = (rows, model, effort = DEFAULTS.effort) =>
+  rows.some((r) => ((r.requested ?? r.model) && (r.requested ?? r.model) !== model) || r.effort !== effort);
 
 export const spentSoFar = (rows) => rows.reduce((a, r) => a + (r.costUsd ?? 0), 0);
 
@@ -302,7 +304,7 @@ async function run(opts) {
   const expected = expectedServers(arm, catalog.servers);
   mkdirSync(opts.out, { recursive: true });
   const rows = readRows(opts.out);
-  if (otherModel(rows, model)) throw new Error("this folder holds runs of another model");
+  if (otherModel(rows, model, DEFAULTS.effort)) throw new Error("this folder holds runs of another model or effort");
   let spent = spentSoFar(rows);
   const have = rows.filter((r) => r.arm === arm.arm && !r.problem).length;
   for (let rep = have + 1; rep <= reps; rep += 1) {

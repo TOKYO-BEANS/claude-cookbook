@@ -193,12 +193,14 @@ test("a deferred server is the user's own entry with alwaysLoad false, copied on
   assert.ok(!a.includes("--strict-mcp-config"));
 });
 
-test("a folder is of one requested model: an alias the session reports under its full id is not another model", () => {
+test("a folder is of one requested model and effort: an alias the session reports under its full id is not another model, and a missing or different effort is refused", () => {
   const row = rowOf({ model: "opus", summary: summary({ init: { tools: [], plugins: [], skills: 0, login: "plan", model: "claude-opus-5-5", version: "2.1.325" } }) });
-  assert.deepEqual([row.requested, row.model], ["opus", "claude-opus-5-5"]);
+  assert.deepEqual([row.requested, row.model, row.effort], ["opus", "claude-opus-5-5", "high"]);
   assert.ok(!otherModel([row], "opus"));
   assert.ok(otherModel([row], "claude-opus-5-5"));
-  assert.ok(!otherModel([{ model: "claude-opus-5-5" }], "claude-opus-5-5"), "a row from before the field has the reported model only");
-  assert.ok(otherModel([{ model: "claude-opus-5-5" }], "claude-haiku-5-5"));
+  assert.ok(!otherModel([{ model: "claude-opus-5-5", effort: "high" }], "claude-opus-5-5"), "a row from before requested has the reported model only");
+  assert.ok(otherModel([{ model: "claude-opus-5-5" }], "claude-opus-5-5"), "a row without effort is refused so efforts are not mixed");
+  assert.ok(otherModel([{ model: "claude-opus-5-5", effort: "medium" }], "claude-opus-5-5"));
+  assert.ok(otherModel([{ model: "claude-opus-5-5", effort: "high" }], "claude-haiku-5-5"));
   assert.ok(!otherModel([], "x"));
 });

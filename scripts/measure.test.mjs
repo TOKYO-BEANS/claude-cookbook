@@ -98,9 +98,16 @@ test("a flag without a value is an error", () => {
   for (const bad of [["--limit"], ["--limit", "--out", "o"], ["limit", "5"]]) assert.throws(() => parseFlags(bad), /needs a value/);
 });
 
-test("rows of another task set or model in the folder are found; a row from before the model was recorded counts as this model", () => {
-  const rows = [{ set: "a", task: "T" }, { set: "a", model: "m" }, { set: "b", model: "m" }, { set: "a", model: "other" }];
-  assert.deepEqual(foreignRows(rows, "a", "m"), [rows[2], rows[3]]);
+test("rows of another task set, model or effort in the folder are found; a missing or different effort is foreign", () => {
+  const rows = [
+    { set: "a", task: "T", effort: "high" },
+    { set: "a", model: "m", effort: "high" },
+    { set: "b", model: "m", effort: "high" },
+    { set: "a", model: "other", effort: "high" },
+    { set: "a", model: "m" },
+    { set: "a", model: "m", effort: "medium" },
+  ];
+  assert.deepEqual(foreignRows(rows, "a", "m"), [rows[2], rows[3], rows[4], rows[5]]);
   assert.deepEqual(foreignRows(rows.slice(0, 2), "a", "m"), []);
 });
 

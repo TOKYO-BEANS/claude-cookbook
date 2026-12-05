@@ -39,28 +39,28 @@
       "bytes": 1923,
       "est_tokens": 481,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/architecture-review/SKILL.md": {
       "compressed_sha": "d1acd09d3dedc99c",
       "bytes": 5253,
       "est_tokens": 1314,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/SKILL.md": {
       "compressed_sha": "97fce55c042f14be",
       "bytes": 13069,
       "est_tokens": 3268,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/connector-register.md": {
       "compressed_sha": "fa6abc39c4017a44",
       "bytes": 9620,
       "est_tokens": 2405,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/dispatch-profiles.md": {
       "compressed_sha": "f6da2945b33debd0",
@@ -74,91 +74,91 @@
       "bytes": 2996,
       "est_tokens": 749,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/ci-depot-vs-blacksmith.md": {
       "compressed_sha": "7f2bef5514031d6d",
       "bytes": 2769,
       "est_tokens": 693,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/design-skills-compared.md": {
       "compressed_sha": "103d3ff7e02fc318",
       "bytes": 3362,
       "est_tokens": 841,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/gpu-rental.md": {
       "compressed_sha": "32b71a6b35170922",
       "bytes": 5256,
       "est_tokens": 1314,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/keep-healthy.md": {
       "compressed_sha": "bcdaafb70ce6c604",
       "bytes": 2816,
       "est_tokens": 704,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/mcp-features.md": {
       "compressed_sha": "b30e09ba266526ec",
       "bytes": 2418,
       "est_tokens": 605,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/plan-and-build.md": {
       "compressed_sha": "ea95cb911b61f508",
       "bytes": 3335,
       "est_tokens": 834,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/reach-outside.md": {
       "compressed_sha": "a7a175aa1e79fdbe",
       "bytes": 2810,
       "est_tokens": 703,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/sandboxes.md": {
       "compressed_sha": "ca29e56ddf833e15",
       "bytes": 3491,
       "est_tokens": 873,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/security-platforms.md": {
       "compressed_sha": "4c4f69bd05643f4d",
       "bytes": 2187,
       "est_tokens": 547,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/semgrep-code-vs-codeql.md": {
       "compressed_sha": "9a5ce039671b6c80",
       "bytes": 2868,
       "est_tokens": 717,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/ship.md": {
       "compressed_sha": "7779474582bc1cf7",
       "bytes": 2963,
       "est_tokens": 741,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/sign-in-workos.md": {
       "compressed_sha": "6ee91d5598fb09a6",
       "bytes": 2265,
       "est_tokens": 567,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/skills-compared-interview.md": {
       "compressed_sha": "3e8f224114c3984e",
@@ -172,217 +172,217 @@
       "bytes": 2787,
       "est_tokens": 697,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/skills-compared.md": {
       "compressed_sha": "e1ce355939317d61",
       "bytes": 2840,
       "est_tokens": 710,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/options/tests-in-a-sandbox.md": {
       "compressed_sha": "bff7d69080899aeb",
       "bytes": 2111,
       "est_tokens": 528,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/add-ons.md": {
       "compressed_sha": "4a11416a2f29281a",
       "bytes": 3119,
       "est_tokens": 780,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/agent-audit.md": {
       "compressed_sha": "bf9b92863a5a0e40",
       "bytes": 2971,
       "est_tokens": 743,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/agent-changes.md": {
       "compressed_sha": "a0588ce178969e4c",
       "bytes": 3132,
       "est_tokens": 783,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/ai-review-fallback.md": {
       "compressed_sha": "fe160a722ef499a8",
       "bytes": 2432,
       "est_tokens": 608,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/ai-review.md": {
       "compressed_sha": "904aac74c2c04119",
       "bytes": 2676,
       "est_tokens": 669,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/architecture-review.md": {
       "compressed_sha": "c09ec3a1bdabb2c6",
       "bytes": 2836,
       "est_tokens": 709,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/artcraft.md": {
       "compressed_sha": "529e1177d5083a3c",
       "bytes": 3785,
       "est_tokens": 947,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/build-principles.md": {
       "compressed_sha": "ce4042ebc5486273",
       "bytes": 5739,
       "est_tokens": 1435,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/building.md": {
       "compressed_sha": "c590bd8e46fc66ae",
       "bytes": 1172,
       "est_tokens": 293,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/ci-releases.md": {
       "compressed_sha": "1a1cfdb334f555ff",
       "bytes": 4082,
       "est_tokens": 1021,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/cloud-browser-rules.md": {
       "compressed_sha": "5a13b54d8c1bc357",
       "bytes": 1580,
       "est_tokens": 395,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/cloud-browser-setup.md": {
       "compressed_sha": "7e7b008addf329f6",
       "bytes": 2476,
       "est_tokens": 619,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/cloud-browser.md": {
       "compressed_sha": "e07961b7c23fe46e",
       "bytes": 1695,
       "est_tokens": 424,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/cloudflare.md": {
       "compressed_sha": "c23bcb6c49410837",
       "bytes": 3103,
       "est_tokens": 776,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/code-navigation.md": {
       "compressed_sha": "9d91499790cf8139",
       "bytes": 2511,
       "est_tokens": 628,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/codeql.md": {
       "compressed_sha": "20b622e0e8b524c4",
       "bytes": 2596,
       "est_tokens": 649,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/codex-consult.md": {
       "compressed_sha": "8aea83bab3512065",
       "bytes": 2806,
       "est_tokens": 702,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/codex-decisions.md": {
       "compressed_sha": "8f4fb686295de104",
       "bytes": 1802,
       "est_tokens": 451,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/codex-limits.md": {
       "compressed_sha": "4b4f2e9a1226f19c",
       "bytes": 2907,
       "est_tokens": 727,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/codex-setup.md": {
       "compressed_sha": "c088222ff3a0526c",
       "bytes": 3016,
       "est_tokens": 754,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/codex.md": {
       "compressed_sha": "08f04355ed7e5356",
       "bytes": 3204,
       "est_tokens": 801,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/compaction.md": {
       "compressed_sha": "420e6fb62afe95fa",
       "bytes": 2179,
       "est_tokens": 545,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/connecting-load.md": {
       "compressed_sha": "f655666859ad4315",
       "bytes": 2492,
       "est_tokens": 623,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/connecting.md": {
       "compressed_sha": "547c17483b9ae5d9",
       "bytes": 3742,
       "est_tokens": 936,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/context-compression.md": {
       "compressed_sha": "400f85f8f12a5328",
       "bytes": 4323,
       "est_tokens": 1081,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/context-mode.md": {
       "compressed_sha": "4c8b50a3157b6cc5",
       "bytes": 3358,
       "est_tokens": 840,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/creative-kit.md": {
       "compressed_sha": "b3e37d3dfe376e4e",
       "bytes": 2641,
       "est_tokens": 661,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/debugging.md": {
       "compressed_sha": "c5c40d306a805a53",
       "bytes": 606,
       "est_tokens": 152,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/dispatch.md": {
       "compressed_sha": "27eac75a7584d74f",
@@ -396,21 +396,21 @@
       "bytes": 2743,
       "est_tokens": 686,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/fast-merges.md": {
       "compressed_sha": "9d6e048989365fb1",
       "bytes": 3426,
       "est_tokens": 857,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/firecrawl.md": {
       "compressed_sha": "7390b3ee229462b5",
       "bytes": 2652,
       "est_tokens": 663,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/gemini-teaming.md": {
       "compressed_sha": "9f2d0e7516d2693d",
@@ -424,7 +424,7 @@
       "bytes": 5668,
       "est_tokens": 1417,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/goal-runs.md": {
       "compressed_sha": "35f5643367d3c6f2",
@@ -438,49 +438,49 @@
       "bytes": 2476,
       "est_tokens": 619,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/google.md": {
       "compressed_sha": "651b16a320926793",
       "bytes": 1932,
       "est_tokens": 483,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/jj.md": {
       "compressed_sha": "ba92ccaa82895fe8",
       "bytes": 1735,
       "est_tokens": 434,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/judgement.md": {
       "compressed_sha": "3283706d8f383bfb",
       "bytes": 1929,
       "est_tokens": 483,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/keys.md": {
       "compressed_sha": "73d9d50e7869c7c6",
       "bytes": 3634,
       "est_tokens": 909,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/learning-loop.md": {
       "compressed_sha": "d30fc63302b3238d",
       "bytes": 3795,
       "est_tokens": 949,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/model-budget-resets.md": {
       "compressed_sha": "f5d5f06af4db873d",
       "bytes": 2862,
       "est_tokens": 716,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/model-budget-setup.md": {
       "compressed_sha": "dadf8816e5d5579c",
@@ -501,147 +501,147 @@
       "bytes": 2883,
       "est_tokens": 721,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/owner-replies.md": {
       "compressed_sha": "03f31bc888a5c24f",
       "bytes": 3347,
       "est_tokens": 837,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
       "compressed_sha": "fcf55225a0111197",
       "bytes": 5948,
       "est_tokens": 1487,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/photos.md": {
       "compressed_sha": "02f788aa87bf2fd6",
       "bytes": 3130,
       "est_tokens": 783,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/pinned-copies.md": {
       "compressed_sha": "af38cab6cef019f4",
       "bytes": 3314,
       "est_tokens": 829,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/plugin-version.md": {
       "compressed_sha": "7442cce48a153450",
       "bytes": 1955,
       "est_tokens": 489,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/posthog-privacy.md": {
       "compressed_sha": "71a1bd5e081811e4",
       "bytes": 3122,
       "est_tokens": 781,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/posthog.md": {
       "compressed_sha": "34f8b569b5b7aceb",
       "bytes": 4570,
       "est_tokens": 1143,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/pre-read.md": {
       "compressed_sha": "a93700a0173c1f95",
       "bytes": 2048,
       "est_tokens": 512,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/proton-mail-setup.md": {
       "compressed_sha": "ff45cac1f999ceab",
       "bytes": 829,
       "est_tokens": 208,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/proton-mail-sorting.md": {
       "compressed_sha": "1b72163524bfd10f",
       "bytes": 3491,
       "est_tokens": 873,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/proton-mail.md": {
       "compressed_sha": "37e2ae907cea2c09",
       "bytes": 2792,
       "est_tokens": 698,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/quality-fix.md": {
       "compressed_sha": "cd8c70d96aac789f",
       "bytes": 4677,
       "est_tokens": 1170,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/rea.md": {
       "compressed_sha": "9a2d3bfce9aaec8d",
       "bytes": 2278,
       "est_tokens": 570,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/research.md": {
       "compressed_sha": "1f97fad72f377a90",
       "bytes": 734,
       "est_tokens": 184,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/review-threads.md": {
       "compressed_sha": "5e855432bcf45363",
       "bytes": 2632,
       "est_tokens": 658,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/safe-chain.md": {
       "compressed_sha": "aa01b3e25cf20c4e",
       "bytes": 1986,
       "est_tokens": 497,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sandboxes-boat-chat.md": {
       "compressed_sha": "b6673016dadb41cb",
       "bytes": 6278,
       "est_tokens": 1570,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sandboxes-claude.md": {
       "compressed_sha": "bfa5c23578e896b0",
       "bytes": 3013,
       "est_tokens": 754,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sandboxes-setup.md": {
       "compressed_sha": "20d7dc39e29f6bd0",
       "bytes": 3783,
       "est_tokens": 946,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sandboxes.md": {
       "compressed_sha": "2d650011a143e48a",
       "bytes": 3187,
       "est_tokens": 797,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/scheduled-runs.md": {
       "compressed_sha": "a8a108146026c976",
@@ -655,7 +655,7 @@
       "bytes": 1968,
       "est_tokens": 492,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/scripted-runs.md": {
       "compressed_sha": "923ff2fe93efed14",
@@ -669,63 +669,63 @@
       "bytes": 3681,
       "est_tokens": 921,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/security.md": {
       "compressed_sha": "358278b649df1fab",
       "bytes": 3114,
       "est_tokens": 779,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/seo.md": {
       "compressed_sha": "0493c66a08c99d2d",
       "bytes": 1607,
       "est_tokens": 402,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sign-ins-mail-and-access.md": {
       "compressed_sha": "25237f88a042cef0",
       "bytes": 2484,
       "est_tokens": 621,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sign-ins-setup.md": {
       "compressed_sha": "81cad6ee5847f43b",
       "bytes": 3168,
       "est_tokens": 792,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sign-ins.md": {
       "compressed_sha": "463a1d0fe4c87d37",
       "bytes": 3352,
       "est_tokens": 838,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/stagehand-rules.md": {
       "compressed_sha": "1dfb5d373d8e8303",
       "bytes": 1535,
       "est_tokens": 384,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/stagehand-setup.md": {
       "compressed_sha": "7687388bc8a7359e",
       "bytes": 2723,
       "est_tokens": 681,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/stagehand-update.md": {
       "compressed_sha": "c77f8d4d142429c4",
       "bytes": 1437,
       "est_tokens": 360,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/stagehand.md": {
       "compressed_sha": "5c6e17a8247b4e2d",
@@ -739,35 +739,35 @@
       "bytes": 3177,
       "est_tokens": 795,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/subscription-proxy.md": {
       "compressed_sha": "f7301ef1688f3479",
       "bytes": 3020,
       "est_tokens": 755,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/ui-checklist-method.md": {
       "compressed_sha": "8f4264e2c2e84a22",
       "bytes": 5495,
       "est_tokens": 1374,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/ui-checklist.md": {
       "compressed_sha": "2c58e10f45ea0e9c",
       "bytes": 6513,
       "est_tokens": 1629,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/update-check-routine.md": {
       "compressed_sha": "cb887512a34f5e2f",
       "bytes": 2519,
       "est_tokens": 630,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/update-check.md": {
       "compressed_sha": "cc7c18bc512f08f7",
@@ -781,42 +781,42 @@
       "bytes": 2682,
       "est_tokens": 671,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/vercel-with-workers.md": {
       "compressed_sha": "3e8954825fee0238",
       "bytes": 5967,
       "est_tokens": 1492,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/vercel.md": {
       "compressed_sha": "eb6ada432c3f29f2",
       "bytes": 6294,
       "est_tokens": 1574,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/vetting-sandbox-report.md": {
       "compressed_sha": "74d00389d45222bc",
       "bytes": 1971,
       "est_tokens": 493,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/vetting-sandbox.md": {
       "compressed_sha": "917b54472757c99a",
       "bytes": 1968,
       "est_tokens": 492,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/video.md": {
       "compressed_sha": "837b43f8cc866258",
       "bytes": 2781,
       "est_tokens": 696,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/visual-check-build.md": {
       "compressed_sha": "e5923c004843b7b2",
@@ -830,42 +830,42 @@
       "bytes": 3267,
       "est_tokens": 817,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/visual-design.md": {
       "compressed_sha": "0440618c0766fc2c",
       "bytes": 1822,
       "est_tokens": 456,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/web-batch-measure.md": {
       "compressed_sha": "c7e9ac9209f5997f",
       "bytes": 957,
       "est_tokens": 240,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/web-batch.md": {
       "compressed_sha": "01bb7d176bc01ad4",
       "bytes": 1946,
       "est_tokens": 487,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/wix-ask-first.md": {
       "compressed_sha": "a74f6b75a08bab90",
       "bytes": 1648,
       "est_tokens": 412,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/workflows.md": {
       "compressed_sha": "c3d2cce74b97cb58",
       "bytes": 1979,
       "est_tokens": 495,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-03"
     },
     "skills/stack-updates/SKILL.md": {
       "compressed_sha": "b392ae9d468730d0",
