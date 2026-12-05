@@ -22,6 +22,7 @@ import {
   decideAsk,
   decideEdit,
   decideLaunch,
+  decidePrompt,
   launchesHere,
   entryId,
   parseLedger,
@@ -60,7 +61,8 @@ function store(lines = []) {
     },
     readLedger: () => s.lines.join("\n"),
     append: (notes) => s.lines.push(...notes.map(line)),
-    readState: (key) => s.states.get(key) ?? {},
+    // A chat in these tests already took the board look before its first question (tested below).
+    readState: (key) => s.states.get(key) ?? { askBoardAt: NOW },
     writeState: (key, state) => s.states.set(key, state),
     repo: () => REPO,
     checkout: () => s.where,
@@ -457,16 +459,26 @@ test("the hook file, end to end on a folder of its own", () => {
   const cwd = checkout("one"), other = checkout("two"), outside = join(home, "plain");
   mkdirSync(outside);
   const fire = (input, thread) => spawnSync(process.execPath, [hook], { input: JSON.stringify(input), env: { ...env, T3CODE_THREAD_ID: thread }, encoding: "utf8" });
-  assert.equal(fire({ ...ask("a"), cwd }, CHAT.a).stdout, "");
+  // A chat's first question is stopped for the board look; the second call is the real test.
+  const looked = (input, thread) => {
+    assert.match(reason(JSON.parse(fire(input, thread).stdout)), /Board check/);
+    return fire(input, thread);
+  };
+  assert.equal(looked({ ...ask("a"), cwd }, CHAT.a).stdout, "");
   assert.equal(fire({ ...answered("a", { [Q]: `Merge once ${SECRET_WORDS}` }), cwd }, CHAT.a).stdout, "");
-  assert.equal(fire({ ...ask("c"), cwd: other }, CHAT.other).stdout, "", "a chat in another repository is told nothing");
-  assert.equal(fire({ ...ask("d"), cwd: outside }, CHAT.me).stdout, "", "a chat outside a repository is told nothing");
+  assert.equal(looked({ ...ask("c"), cwd: other }, CHAT.other).stdout, "", "a chat in another repository is told nothing");
+  assert.equal(looked({ ...ask("d"), cwd: outside }, CHAT.me).stdout, "", "a chat outside a repository is told nothing");
   const denied = JSON.parse(fire({ ...ask("b"), cwd }, CHAT.b).stdout);
+  assert.match(reason(denied), /Board check/, "the other chats and the board look come in one stop");
   const rows = reason(denied).split("\n").filter((l) => l.startsWith("- "));
   assert.equal(rows.length, 1);
   assert.match(rows[0], ROW);
   assert.ok(rows[0].startsWith(`- chat ${CHAT.a}: 1 answered; last `));
   assert.equal(fire({ ...ask("b"), cwd }, CHAT.b).stdout, "");
+  const prompt = { hook_event_name: "UserPromptSubmit", session_id: "p", cwd, prompt: SECRET_WORDS };
+  const note = JSON.parse(fire(prompt, CHAT.me).stdout);
+  assert.match(note.hookSpecificOutput.additionalContext, /before investigating/);
+  assert.equal(fire(prompt, CHAT.me).stdout, "", "the start note comes once per chat");
   const broken = spawnSync(process.execPath, [hook], { input: "not json", env, encoding: "utf8" });
   assert.equal(broken.status, 0);
   assert.equal(broken.stdout, "");
@@ -476,6 +488,47 @@ test("the hook file, end to end on a folder of its own", () => {
   assert.ok(notes.length >= 4);
   assert.ok(notes.every((n) => n.repo === "owner/one" || n.repo === "owner/two"), "nothing is written without a repository");
   for (const said of ["credit", "Merge", SECRET_WORDS, "hand review"]) assert.ok(!text.includes(said), said);
+});
+
+// The board (recipes/board.md): a look before a chat's first question to the owner, and a
+// note at its first message (5 December 2026: a chat investigated and asked the owner twice
+// about a fix another chat's pull request held; the edit stop came too late).
+test("a chat's first question is stopped once for the board, again after four hours; a delegate never", () => {
+  const s = store();
+  s.io.readState = (key) => s.states.get(key) ?? {};
+  const first = run({ input: ask("me"), env: { T3CODE_THREAD_ID: CHAT.me }, now: NOW, io: s.io });
+  assert.match(reason(first), /^Board check/);
+  assert.ok(reason(first).includes(`node "${BOARD}" look`));
+  assert.doesNotMatch(reason(first), new RegExp(SECRET_WORDS));
+  assert.equal(s.lines.length, 0, "a stopped dialog is not noted");
+  assert.equal(run({ input: ask("me"), env: { T3CODE_THREAD_ID: CHAT.me }, now: NOW + 1000, io: s.io }), null);
+  assert.equal(s.lines.length, 1);
+  assert.equal(run({ input: ask("me"), env: {}, now: NOW + EDIT_PASS_MS - 1, io: s.io }), null);
+  assert.match(reason(run({ input: ask("me"), env: {}, now: NOW + EDIT_PASS_MS + 1, io: s.io })), /Board check/);
+  assert.equal(run({ input: ask("kid"), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, io: s.io }), null);
+  assert.equal(run({ input: { ...ask("sub"), agent_id: "x" }, env: {}, now: NOW, io: s.io }), null);
+  const outside = store();
+  outside.io.readState = (key) => outside.states.get(key) ?? {};
+  outside.io.repo = () => "";
+  assert.match(reason(run({ input: ask("o"), env: {}, now: NOW, io: outside.io })), /Board check/, "outside a repository too");
+  assert.equal(run({ input: ask("o"), env: {}, now: NOW + 1, io: outside.io }), null);
+  assert.equal(outside.lines.length, 0, "and nothing is noted there");
+});
+
+test("a chat's first message gets the board note once; a delegate and a subagent never", () => {
+  const s = store();
+  const prompt = (session, over = {}) => ({ hook_event_name: "UserPromptSubmit", session_id: session, prompt: SECRET_WORDS, ...over });
+  const out = run({ input: prompt("me"), env: { T3CODE_THREAD_ID: CHAT.me }, now: NOW, io: s.io });
+  assert.equal(out.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+  const text = out.hookSpecificOutput.additionalContext;
+  for (const want of ["before investigating", `node "${BOARD}" look`, `node "${BOARD}" claim --repo`, `node "${BOARD}" done`]) assert.ok(text.includes(want), want);
+  assert.doesNotMatch(text, new RegExp(SECRET_WORDS));
+  assert.equal(out.hookSpecificOutput.permissionDecision, undefined, "a note, never a stop");
+  assert.equal(run({ input: prompt("me"), env: {}, now: NOW + 5 * EDIT_PASS_MS, io: s.io }), null);
+  assert.ok(run({ input: prompt("you"), env: {}, now: NOW, io: s.io }), "another chat gets its own note");
+  assert.equal(decidePrompt({ input: prompt("kid"), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, state: {} }).output, null);
+  assert.equal(decidePrompt({ input: prompt("sub", { agent_id: "a" }), env: {}, now: NOW, state: {} }).output, null);
+  assert.equal(s.lines.length, 0);
 });
 
 // The look before a chat's first change in a repository (Edit, Write, NotebookEdit).
