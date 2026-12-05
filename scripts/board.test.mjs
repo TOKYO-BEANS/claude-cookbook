@@ -2,7 +2,7 @@
 // told which share an area or a file with its own, across machines.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DROP_MS, STALE_MS, STORE, clean, fileName, filePath, ghStore, merge, overlaps, parseClaim, render, run, tag } from "../plugins/cookbook/skills/cookbook/scripts/board.mjs";
+import { DROP_MS, STALE_MS, STORE, chatOf, clean, fileName, filePath, ghStore, merge, overlaps, parseClaim, render, run, tag } from "../plugins/cookbook/skills/cookbook/scripts/board.mjs";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const HOUR = 3_600_000;
@@ -129,6 +129,10 @@ test("a claim's text is one plain line, its lists are bounded, and junk is no cl
   assert.equal(tag("Spine/GH-Wrapper"), "spine/gh-wrapper");
   assert.equal(filePath("./a\\b/**"), "a/b");
   assert.equal(fileName("mcp:launch:7eb3"), "mcp_launch_7eb3.json");
+  const delegate = "thread:delegated-task:command%3Amcp%3A1d006b43-9b62-416b-bf38-ed8544a59068%3Adelegate-task%3A38e22743-a1d8-4e2b-861c-757defb8d97a";
+  assert.equal(chatOf(delegate), delegate, "a delegate's id is a chat id");
+  assert.equal(fileName(delegate).length, 80 + 1 + 16 + 5);
+  assert.notEqual(fileName(delegate), fileName(`${delegate.slice(0, -1)}b`));
   for (const bad of ["", "[]", "null", "{}", JSON.stringify({ chat: A }), JSON.stringify({ chat: "x", updated: "2026-12-05" }), "x".repeat(9000)]) assert.equal(parseClaim(bad), null, bad);
   const c = parseClaim(JSON.stringify({ chat: A, updated: "2026-12-05T10:00:00Z", repo: "bad repo", areas: Array.from({ length: 40 }, (_, i) => `a${i}`), what: "w\u0007" }));
   assert.equal(c.repo, "");

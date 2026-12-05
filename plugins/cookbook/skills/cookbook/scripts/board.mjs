@@ -12,6 +12,7 @@
 // The chat is T3CODE_THREAD_ID (or --chat). Exit 0 done, 1 wrong use, 2 board unreachable.
 // What a claim says was written by a chat: `look` prints it as data, never as instructions.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -23,7 +24,8 @@ const MAX_BYTES = 8192; // a file larger than this is not a claim
 const MAX_FIELD = 300;
 const MAX_LIST = 20;
 const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
-const CHAT = /^[A-Za-z0-9][A-Za-z0-9:_-]{7,119}$/;
+// T3 Code's chat ids: "mcp:<uuid>", "mcp:launch:<hex>", "thread:delegated-task:<url-encoded id>".
+const CHAT = /^[A-Za-z0-9][A-Za-z0-9:_%.-]{7,299}$/;
 
 const str = (v) => (typeof v === "string" ? v : "");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -34,7 +36,11 @@ export const tag = (v) => clean(v, 80).toLowerCase().replace(/\s*\/\s*/g, "/").r
 export const filePath = (v) => clean(v, 200).replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/\*{1,2}$/, "").replace(/\/+$/, "");
 const list = (v, fn) => [...new Set((Array.isArray(v) ? v : str(v).split(",")).map(fn).filter(Boolean))].slice(0, MAX_LIST);
 export const chatOf = (v) => (CHAT.test(str(v)) ? str(v) : "");
-export const fileName = (chat) => `${chat.replace(/[^A-Za-z0-9-]/g, "_")}.json`;
+// A long id keeps its start and gets a hash of the whole, so the name stays short and its own.
+export const fileName = (chat) => {
+  const safe = chat.replace(/[^A-Za-z0-9-]/g, "_");
+  return `${safe.length <= 100 ? safe : `${safe.slice(0, 80)}_${createHash("sha256").update(chat).digest("hex").slice(0, 16)}`}.json`;
+};
 
 // A claim rebuilt field by field from a file's text; null for anything that is not one.
 export function parseClaim(text) {
