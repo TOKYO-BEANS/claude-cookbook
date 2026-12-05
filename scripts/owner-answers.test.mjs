@@ -505,8 +505,10 @@ test("a chat's first question is stopped once for the board, again after four ho
   assert.equal(s.lines.length, 1);
   assert.equal(run({ input: ask("me"), env: {}, now: NOW + EDIT_PASS_MS - 1, io: s.io }), null);
   assert.match(reason(run({ input: ask("me"), env: {}, now: NOW + EDIT_PASS_MS + 1, io: s.io })), /Board check/);
-  assert.equal(run({ input: ask("kid"), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, io: s.io }), null);
-  assert.equal(run({ input: { ...ask("sub"), agent_id: "x" }, env: {}, now: NOW, io: s.io }), null);
+  const fresh = store();
+  fresh.io.readState = (key) => fresh.states.get(key) ?? {};
+  assert.equal(run({ input: ask("kid"), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, io: fresh.io }), null);
+  assert.equal(run({ input: { ...ask("sub"), agent_id: "x" }, env: {}, now: NOW, io: fresh.io }), null);
   const outside = store();
   outside.io.readState = (key) => outside.states.get(key) ?? {};
   outside.io.repo = () => "";
