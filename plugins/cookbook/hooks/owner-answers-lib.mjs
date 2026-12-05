@@ -7,14 +7,19 @@
 //    questions to the owner, so it can read the owner's answer there, in the chat itself;
 //  - before a chat starts a new chat, it is told once to look at the chats that exist, and,
 //    when this laptop nears its limits, to start a chat that fits boat there;
+//  - at a chat's first message, it is told once to look at the board before investigating
+//    and to claim its job there as soon as it is known; before its first question to the
+//    owner (and after four hours), it is stopped once to look at the board;
 //  - before a chat's first change to a file of a repository, it is told once to look at the
-//    chats that exist and at the files the open pull requests change.
+//    chats that exist, at the files the open pull requests change and at the board (every
+//    chat's claim, scripts/board.mjs), and to post its own claim there.
 // The list is a pointer, never a source: any chat on this PC could write the file, so what
 // the owner answered is read only from the host's own record of the chat that asked. Every
-// value this module puts in front of a model is a number, a date, or a chat id in one of
-// the host's own shapes (hexadecimal digits). Pure functions; owner-answers-store.mjs does
+// value this module puts in front of a model is a number, a date, a chat id in one of the
+// host's own shapes (hexadecimal digits), or the fixed path of this plugin's board script. Pure functions; owner-answers-store.mjs does
 // the reading and writing.
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export const WINDOW_MS = 72 * 3_600_000; // a note points other chats at a chat for three days
 export const OPEN_MS = 12 * 3_600_000; // a dialog with no answer counts as open this long
@@ -143,18 +148,25 @@ function noteFor(q, { input, env, now, repo, state }) {
 
 // Before a dialog: { output, append, state }. A denial tells everything not yet told.
 // Outside a repository nothing is told and nothing is written.
+// The board look is due before a chat's first question to the owner, and again after
+// EDIT_PASS_MS, in or out of a repository; never for a subagent or a delegate child.
 export function decideAsk({ input, env = {}, now, ledgerText, state = {}, repo = "" }) {
   const questions = questionsOf(input);
-  if (!questions.length || !REPO.test(repo)) return { output: null, append: [], state };
+  if (!questions.length) return { output: null, append: [], state };
+  const board = !input.agent_id && !isDelegate(env) && !passed(state.askBoardAt, now, EDIT_PASS_MS);
+  const boardState = board ? { askBoardAt: now } : {};
+  const inRepo = REPO.test(repo);
   const shown = Array.isArray(state.shown) ? state.shown : [];
-  const found = candidates(parseLedger(ledgerText), { session: str(input.session_id), thread: chatId(env.T3CODE_THREAD_ID), repo, now, shown });
-  if (found.length) {
+  const found = inRepo ? candidates(parseLedger(ledgerText), { session: str(input.session_id), thread: chatId(env.T3CODE_THREAD_ID), repo, now, shown }) : [];
+  if (found.length || board) {
+    const reason = [found.length ? askReason(chatLines(found)) : null, board ? ASK_BOARD_REASON : null].filter(Boolean).join("\n\n");
     return {
-      output: deny(askReason(chatLines(found))),
+      output: deny(reason),
       append: [],
-      state: { ...state, shown: [...shown, ...found.map(shownMark)].slice(-2000) },
+      state: { ...state, ...boardState, ...(found.length ? { shown: [...shown, ...found.map(shownMark)].slice(-2000) } : {}) },
     };
   }
+  if (!inRepo) return { output: null, append: [], state };
   return { output: null, append: questions.map((q) => noteFor(q, { input, env, now, repo, state: "asked" })), state };
 }
 
@@ -176,11 +188,38 @@ export function recordAnswers({ input, env = {}, now, repo = "" }) {
     .map((q) => noteFor(q, { input, env, now, repo, state: "answered" }));
 }
 
+// The board (recipes/parallel-chats.md): every chat's claim, on the laptop and the Spine
+// server alike. Its path is this plugin's own file, so nothing a chat wrote is in the texts.
+export const BOARD = fileURLToPath(new URL("../skills/cookbook/scripts/board.mjs", import.meta.url));
+const boardLook = `3. \`node "${BOARD}" look\`: the board, where each chat on either machine claims its repository, areas and files with what, why, ETA and what it waits on; OVERLAP marks a claim that shares an area or files with yours.`;
+
+const ASK_BOARD_REASON = [
+  "Board check (the Cookbook, recipes/board.md): before this chat's first question to the owner (and again after four hours), see whether another chat already claimed this subject.",
+  `\`node "${BOARD}" look\`: a chat whose claim shares this question's area (OVERLAP, or the same subject under another tag) may hold the job, a fix or the owner's answer. Read it (\`t3_thread_read\`) and act on what the owner answered there, or send it what you know (\`t3_thread_send\`), instead of asking. Post or update this chat's claim if it has none.`,
+  "Then call AskUserQuestion again: it passes.",
+].join("\n");
+
+// At a chat's first message: look before investigating, claim as soon as the job is known
+// (why, 5 December 2026: a chat investigated for 30 minutes and asked the owner twice about
+// a fix another chat's pull request already held; the edit and launch stops came too late).
+const START_NOTE = [
+  `Board (the Cookbook, recipes/board.md): before investigating, run \`node "${BOARD}" look\` to see what the chats on the laptop and the Spine server claimed (repository, areas, files, what, why, ETA, waiting-on).`,
+  "A chat that holds this job or area: read it and send it what you know instead of redoing its work.",
+  `As soon as this chat's job and areas are known, before investigating further, post its claim: \`node "${BOARD}" claim --repo <owner/name> --area <a,b> --what <job> --why <reason> --eta <when>\` (\`--files\` once known); update it on any change, \`node "${BOARD}" done\` at close.`,
+].join("\n");
+
+// A chat's first message: { output, state }. Once per chat; never for a delegate child.
+export function decidePrompt({ input, env = {}, now, state = {} }) {
+  if (input?.agent_id || isDelegate(env) || typeof state.startNoteAt === "number") return { output: null, state };
+  return { output: { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: START_NOTE } }, state: { ...state, startNoteAt: now } };
+}
+
 const LAUNCH_REASON = [
   "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before a new chat starts, see whether a chat or a pull request already has this job.",
   "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and the linked pull requests (`titleContains` narrows it).",
   "2. `gh pr list --json number,title,headRefName,files` in the job's repository: the files each open pull request changes.",
-  "If one has the job, start no second chat: send that chat what you know with `t3_thread_send`. If one only edits the same files, name it in the new chat's brief and say which files stay out.",
+  boardLook,
+  "If one has the job, start no second chat: send that chat what you know with `t3_thread_send`. If one only edits the same files or areas, name it in the new chat's brief and say which stay out.",
   "Then call this tool again: it passes for ten minutes.",
 ].join("\n");
 
@@ -192,7 +231,9 @@ const editReason = (onDefault) => [
   "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before this chat's first change in this repository, see whether a chat or a pull request already has the job or the files.",
   "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and the linked pull requests.",
   "2. `gh pr list --json number,title,headRefName,files` in this repository: the files each open pull request changes.",
-  "One has the job: change nothing here. Send that chat what you know with `t3_thread_send`, and say in your message which chat has it. One only changes the same files: build on its branch, wait for its merge or keep to other files, and say which.",
+  boardLook,
+  "One has the job: change nothing here. Send that chat what you know with `t3_thread_send`, and say in your message which chat has it. One only changes the same files or areas: build on its branch, wait for its merge or keep to other files, and say which.",
+  `4. None has it: post this chat's claim before the change, \`node "${BOARD}" claim --repo <owner/name> --area <a,b> --files <paths> --what <job> --why <reason> --eta <when> [--waiting <on whom>]\`; run it again when any of that changes, and \`node "${BOARD}" done\` when the job closes.`,
   onDefault ? "This checkout is on the default branch, which every chat without a worktree shares: move to a worktree or a branch of your own before the change." : null,
   "Then repeat the call: it passes for four hours in this repository.",
 ].filter(Boolean).join("\n");
@@ -246,6 +287,11 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     // Reading the list, deciding and writing are one turn at the list: two chats that ask in
     // the same moment then see each other's dialog.
     const turn = (fn) => (typeof io.locked === "function" ? io.locked(fn) : fn());
+    if (event === "UserPromptSubmit") {
+      const r = decidePrompt({ input, env, now, state: io.readState(session) });
+      if (r.output) io.writeState(session, r.state);
+      return r.output;
+    }
     if (tool === ASK && event === "PreToolUse") {
       const repo = io.repo(str(input.cwd));
       return turn(() => {
