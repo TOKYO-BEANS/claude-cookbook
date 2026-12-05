@@ -357,11 +357,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/connecting.md": {
-      "compressed_sha": "547c17483b9ae5d9",
-      "bytes": 3742,
-      "est_tokens": 936,
+      "compressed_sha": "47f9bdf7f8d93760",
+      "bytes": 4021,
+      "est_tokens": 1006,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-05"
     },
     "skills/cookbook/recipes/context-compression.md": {
       "compressed_sha": "400f85f8f12a5328",
@@ -532,9 +532,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/pinned-copies.md": {
-      "compressed_sha": "f512e01ac23bad8f",
-      "bytes": 3931,
-      "est_tokens": 983,
+      "compressed_sha": "5ece7260244f4be0",
+      "bytes": 4166,
+      "est_tokens": 1042,
       "audited": true,
       "updated_at": "2026-12-05"
     },

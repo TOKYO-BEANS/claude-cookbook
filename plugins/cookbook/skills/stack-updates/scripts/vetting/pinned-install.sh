@@ -56,4 +56,20 @@ cd "$D" || exit 1
 npm ci --ignore-scripts --no-audit --no-fund > "$D/.previous/last-install.log" 2>&1; code=$?
 [ "$code" -eq 0 ] && rm -f "$D/.previous/pending"
 echo "npm ci exit $code"; tail -2 "$D/.previous/last-install.log" | cut -c1-160
+# Shopify CLI upgrades itself after its commands (npm install -g @shopify/cli@latest), which
+# skips the 24 h rule and the vetting. A copy that holds it gets the setting turned off and
+# read back after every install; when the read does not say off, the run fails with exit 4.
+CLI="$D/node_modules/@shopify/cli/bin/run.js"
+if [ "$code" -eq 0 ] && [ -f "$D/node_modules/@shopify/cli/package.json" ] && [ ! -f "$CLI" ]; then
+  echo "Shopify CLI is installed but bin/run.js is missing: its auto-upgrade could not be turned off"
+  code=4
+elif [ "$code" -eq 0 ] && [ -f "$CLI" ]; then
+  SHOPIFY_CLI_NO_ANALYTICS=1 node "$CLI" config autoupgrade off > "$D/.previous/autoupgrade.log" 2>&1
+  if SHOPIFY_CLI_NO_ANALYTICS=1 node "$CLI" config autoupgrade status 2>&1 | grep -q "Auto-upgrade off"; then
+    echo "Shopify CLI auto-upgrade: off"
+  else
+    echo "Shopify CLI auto-upgrade could not be turned off: run shopify config autoupgrade off and check shopify config autoupgrade status"
+    code=4
+  fi
+fi
 exit $code

@@ -23,7 +23,12 @@ Each: download + published checksum (and GitHub digest) compared, OSV-Scanner + 
 
 - Shopify CLI auto-upgrade: 5.0.2 ran `npm install -g @shopify/cli@latest` by itself after `shopify version`
   (failed: EACCES `/usr/lib/node_modules`). Set `shopify config autoupgrade off` on spine; status
-  `Auto-upgrade off`. Rule added to `recipes/pinned-copies.md`.
+  `Auto-upgrade off`. After #336's AI review (medium): `pinned-install.sh` now turns it off after
+  every install of a copy holding `@shopify/cli` and fails with exit 4 unless the read-back says
+  off (test `a copy that holds Shopify CLI gets its auto-upgrade turned off, and the install fails
+  when the read-back is not off`); rule in `recipes/pinned-copies.md`.
+- Per-version acceptance (AI review, low): `recipes/connecting.md` now says an acceptance covers
+  only the version it names (jj 0.48.0 was installed before the owner's yes for it).
 - Shopify 5.2.1 vs Molebo-Shopify (local only): theme subcommands same; flags of `theme
   check/list/pull/push/publish/duplicate` same, `theme dev` adds `--json`; `theme check`
   horizon exit 1 before & after (same 1 `ImgWidthAndHeight` error), warnings 7 -> 49 and atelier
@@ -48,10 +53,14 @@ Each: download + published checksum (and GitHub digest) compared, OSV-Scanner + 
   `mise.jdx.dev` (mise start, owner accepted).
 - Spine #37 merged after all checks passed and AI review had no findings.
 
+- Laptop Shopify check (5 Dec 2026, delegated chat on the laptop, files read before any CLI start):
+  launcher intact (19 Nov), pinned copy 5.0.2, no global `~/.local/lib/node_modules/@shopify/cli`,
+  no `@shopify/cli` in `~/.npm/_logs`; `autoUpgradeEnabled` was unset (default on). Ran
+  `shopify config autoupgrade off` -> config `{"autoUpgradeEnabled":false}`. An empty
+  `~/.local/lib/node_modules/@shopify/` (3 Dec 22:42) exists; nothing in it, left alone.
+
 ## Outstanding
-- Laptop: still old versions (not touched here); its Shopify CLI copy may have auto-upgrade on.
-  With npm prefix `~/.local` an auto-upgrade there could succeed and replace the launcher. Check
-  `shopify config autoupgrade status` / `shopify version` on the laptop and set it off. Owner: none; Claude on laptop.
+- Laptop: other five tools still on old versions (not touched here).
 - Spine #37 merged; nothing on the host changes until a later `dev-tools` run, which now keeps these versions.
 
 ## Dead ends

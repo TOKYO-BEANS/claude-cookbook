@@ -337,6 +337,55 @@ test("a first install: no earlier version to keep, the vetted lockfile is instal
   assert.equal(at(".previous/package-lock.json"), lock("1.0.0"));
 });
 
+test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the install fails when the read-back is not off", { skip }, () => {
+  // A stand-in for the CLI's program: `off` writes a flag only when SHOPIFY_STUB_BROKEN is unset;
+  // `status` reports what the flag says. Every call is logged.
+  const fakeCli = [
+    'const fs = require("node:fs"), path = require("node:path");',
+    'const dir = path.join(__dirname, "..");',
+    'fs.appendFileSync(path.join(dir, "calls.log"), process.argv.slice(2).join(" ") + "|" + (process.env.SHOPIFY_CLI_NO_ANALYTICS || "") + "\\n");',
+    'const [a, b, c] = process.argv.slice(2);',
+    'if (a === "config" && b === "autoupgrade" && c === "off" && !process.env.SHOPIFY_STUB_BROKEN) fs.writeFileSync(path.join(dir, "off"), "");',
+    'if (a === "config" && b === "autoupgrade" && c === "status") console.log(fs.existsSync(path.join(dir, "off")) ? "Auto-upgrade off." : "Auto-upgrade on.");',
+    "",
+  ].join("\n");
+  const files = {
+    "share/tool/package.json": lock("1.0.0"),
+    "share/tool/package-lock.json": lock("1.0.0"),
+    "share/tool/node_modules/@shopify/cli/bin/run.js": fakeCli,
+    "share/vetting/tool-2.0.0/lock/package.json": lock("2.0.0"),
+    "share/vetting/tool-2.0.0/lock/package-lock.json": lock("2.0.0"),
+  };
+  const cli = (root, file) => path.join(root, "share", "tool", "node_modules", "@shopify", "cli", file);
+
+  const good = shareWith(files);
+  stub(good, "npm", ["exit 0"]);
+  const r = runIn(good, "pinned-install.sh", ["tool", "2.0.0"]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Shopify CLI auto-upgrade: off/);
+  assert.equal(readFileSync(cli(good, "calls.log"), "utf8"), "config autoupgrade off|1\nconfig autoupgrade status|1\n");
+
+  const broken = shareWith(files);
+  stub(broken, "npm", ["exit 0"]);
+  const b = runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" });
+  assert.equal(b.status, 4, b.out);
+  assert.match(b.out, /Shopify CLI auto-upgrade could not be turned off/);
+
+  // The package without its program: nothing to start, and the run says so.
+  const moved = shareWith({ ...files, "share/tool/node_modules/@shopify/cli/package.json": lock("2.0.0") });
+  rmSync(cli(moved, "bin/run.js"));
+  stub(moved, "npm", ["exit 0"]);
+  const m = runIn(moved, "pinned-install.sh", ["tool", "2.0.0"]);
+  assert.equal(m.status, 4, m.out);
+  assert.match(m.out, /bin\/run\.js is missing/);
+
+  // A failed npm ci never starts the CLI.
+  const failed = shareWith(files);
+  stub(failed, "npm", ["exit 1"]);
+  assert.equal(runIn(failed, "pinned-install.sh", ["tool", "2.0.0"]).status, 1);
+  assert.ok(!existsSync(cli(failed, "calls.log")), "the CLI ran after a failed install");
+});
+
 test("a first install that failed, then a retry whose copy fails: cleaned up, and nobody is sent to --back", { skip }, () => {
   const root = shareWith({
     "share/vetting/tool-1.0.0/lock/package.json": lock("1.0.0"),
