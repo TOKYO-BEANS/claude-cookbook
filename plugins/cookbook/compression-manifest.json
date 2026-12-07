@@ -812,11 +812,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/vetting-sandbox.md": {
-      "compressed_sha": "917b54472757c99a",
-      "bytes": 1968,
-      "est_tokens": 492,
+      "compressed_sha": "d562a6bd362c3971",
+      "bytes": 2775,
+      "est_tokens": 694,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-07"
     },
     "skills/cookbook/recipes/video.md": {
       "compressed_sha": "837b43f8cc866258",
@@ -875,11 +875,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/stack-updates/SKILL.md": {
-      "compressed_sha": "b392ae9d468730d0",
-      "bytes": 13832,
-      "est_tokens": 3458,
+      "compressed_sha": "8fce64f8855659a7",
+      "bytes": 13939,
+      "est_tokens": 3485,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-07"
     }
   }
 }
