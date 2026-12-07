@@ -51,6 +51,7 @@ import {
 export const FIX_MARKER = "<!-- stack-atlas-ai-fix -->";
 export const MAX_ATTEMPTS = 3;
 export const MAX_PULLS_PER_RUN = 2;
+export const OPT_IN_LABEL = "run-ai-fix";
 export const NO_FIX_LABEL = "no-ai-fix";
 export const LIMITS = { files: 25, lines: 800 };
 export const TOOLS = ["Read", "Edit", "Write", "Glob", "Grep"];
@@ -58,6 +59,13 @@ const DEPOT_APP = "depot-code-access";
 // The app that writes the AI review's comment and this ledger: the same check as
 // the merge gate's (lib/ai-review.mjs AI_REVIEW_APP).
 export const COMMENT_APP = { slug: DEPOT_APP, id: 219785, login: "depot-code-access[bot]" };
+// Standard v42: dedicated GitHub App for the local T3 webhook AI reviewer
+// (matches lib/ai-review.mjs T3_AI_REVIEW_APP).
+export const T3_REVIEW_APP = {
+  slug: "tokyo-beans-ai-review",
+  login: "tokyo-beans-ai-review[bot]",
+  id: null,
+};
 export function ownComment(c, marker) {
   return (
     typeof c?.body === "string" &&
@@ -67,6 +75,42 @@ export function ownComment(c, marker) {
     c.performed_via_github_app?.slug === COMMENT_APP.slug &&
     c.performed_via_github_app?.id === COMMENT_APP.id
   );
+}
+// Standard v42+: AI review comments are trusted only from the Depot CI app or
+// the dedicated T3 AI review GitHub App (once its numeric id is pinned; fails
+// closed while id is null), unedited, with the t3-webhook provenance line and
+// matching head commit when supplied. Never trusts a User comment.
+export function isReviewComment(c, head, t3App = T3_REVIEW_APP) {
+  if (ownComment(c, REVIEW_MARKER)) {
+    if (!head) return true;
+    const named = /<sub>Head commit ([0-9a-f]{40})\.<\/sub>/.exec(c.body.replace(/\r\n/g, "\n"));
+    return named?.[1] === head;
+  }
+  if (
+    !t3App ||
+    !Number.isInteger(t3App.id) ||
+    typeof c?.body !== "string" ||
+    !c.body.startsWith(REVIEW_MARKER) ||
+    c.user?.type !== "Bot" ||
+    c.user?.login !== t3App.login ||
+    c.performed_via_github_app?.slug !== t3App.slug ||
+    c.performed_via_github_app?.id !== t3App.id
+  )
+    return false;
+  if (
+    typeof c.created_at !== "string" ||
+    !c.created_at ||
+    typeof c.updated_at !== "string" ||
+    c.updated_at !== c.created_at
+  )
+    return false;
+  const body = c.body.replace(/\r\n/g, "\n");
+  if (!/^<sub>Reviewer: t3-webhook \([^)\n]{1,120}\)\.<\/sub>$/m.test(body)) return false;
+  if (head) {
+    const named = /^<sub>Head commit ([0-9a-f]{40})\.<\/sub>$/m.exec(body);
+    if (named?.[1] !== head) return false;
+  }
+  return true;
 }
 const FIX_TIMEOUT_MS = 25 * 60 * 1000;
 const LOG_JOBS = 4;
@@ -105,6 +149,7 @@ export function ineligible(pr, repo) {
   if (pr.head?.repo?.full_name !== repo) return "from a fork";
   if (pr.user?.type === "Bot") return "opened by a bot";
   if ((pr.labels ?? []).some((l) => l?.name === NO_FIX_LABEL)) return `labelled ${NO_FIX_LABEL}`;
+  if (!(pr.labels ?? []).some((l) => l?.name === OPT_IN_LABEL)) return `missing ${OPT_IN_LABEL} label`;
   if (!SHA.test(pr.head?.sha ?? "")) return "no head commit";
   if (!validBranch(pr.head?.ref)) return "a branch name the job does not push to";
   if (pr.head.ref === pr.head.repo?.default_branch) return "its head is the default branch";
@@ -187,7 +232,7 @@ export function renderLedger(attempts) {
     FIX_MARKER,
     "### AI fix",
     "",
-    `A model (${MODEL}) made each fix commit below. One attempt per head commit, at most ${MAX_ATTEMPTS} a pull request, for a failed Depot CI check or a high or medium AI review finding. A fix commit runs CI like any push and needs a new AI review; it never merges by itself. The label \`${NO_FIX_LABEL}\` stops it.`,
+    `A model (${MODEL}) made each fix commit below (opt-in via \`${OPT_IN_LABEL}\`). One attempt per head commit, at most ${MAX_ATTEMPTS} a pull request, for a failed Depot CI check or a high or medium AI review finding. A fix commit runs CI like any push and needs a new AI review; it never merges by itself. The label \`${NO_FIX_LABEL}\` stops it.`,
     "",
     `Show changes: the fix commit named on its line. Undo: \`git revert <that commit>\` on the branch, and the label \`${NO_FIX_LABEL}\`, or the AI fix tries again on the new head.`,
     "",
@@ -230,8 +275,27 @@ export function attemptsMade(attempts) {
   return attempts.filter((a) => !isNotTried(a) && a.outcome !== "working").length;
 }
 
+// Extracts the repository-relative path from a review finding's `where`
+// (`path/to/file.js:42` -> `path/to/file.js`), or null when none is named.
+export function findingPath(where) {
+  const raw = String(where ?? "").trim().replace(/:\d+$/, "").replace(/^\.\//, "");
+  return raw || null;
+}
+
+// Why `p` is off limits to the fixer (built-in protectedPath or repository
+// .ai-fix-protected globs), or null when the fixer may touch it.
+export function pathProtection(p, protectedGlobs = []) {
+  const builtIn = protectedPath(p);
+  if (builtIn) return builtIn;
+  const listed = protectedByList(p, protectedGlobs);
+  return listed ? `listed in ${PROTECTED_FILE} (${listed})` : null;
+}
+
 // Whether to try now: { act: true } or { act: false, reason }.
-export function decide({ head, attempts, ci, findings }) {
+// Standard v42: pre-checks protectedPath() and .ai-fix-protected globs before
+// installing or invoking Claude Code, avoiding wasted quota on PRs that only
+// touch protected paths.
+export function decide({ head, attempts, ci, findings, protectedGlobs = [], changedFiles = null }) {
   const mine = attempts.filter((a) => a.head === head);
   // A head recorded only as "not tried" (CI failed, no log) is tried once its
   // review brings findings; anything else recorded for it ends its turn.
@@ -240,6 +304,19 @@ export function decide({ head, attempts, ci, findings }) {
   if (attemptsMade(attempts) >= MAX_ATTEMPTS) return { act: false, reason: `${MAX_ATTEMPTS} attempts made` };
   if (ci.state === "running") return { act: false, reason: "CI still running" };
   if (!ci.failed.length && !findings.length) return { act: false, reason: "nothing to fix" };
+  const fixableFindings = findings.filter((f) => {
+    const p = findingPath(f?.where);
+    return !p || !pathProtection(p, protectedGlobs);
+  });
+  if (!ci.failed.length && findings.length > 0 && fixableFindings.length === 0)
+    return { act: false, reason: "all review findings are in protected paths" };
+  if (
+    Array.isArray(changedFiles) &&
+    changedFiles.length > 0 &&
+    changedFiles.every((p) => pathProtection(p, protectedGlobs) !== null) &&
+    fixableFindings.length === 0
+  )
+    return { act: false, reason: "all changed files are in protected paths" };
   return { act: true };
 }
 
@@ -694,12 +771,15 @@ export function githubClient(env) {
   };
   const botComment = async (number, marker) =>
     (await pages(`/repos/${repo}/issues/${number}/comments`)).findLast((c) => ownComment(c, marker)) ?? null;
+  const reviewComment = async (number, head) =>
+    (await pages(`/repos/${repo}/issues/${number}/comments`)).findLast((c) => isReviewComment(c, head)) ?? null;
   return {
     repo,
     openPulls: () => pages(`/repos/${repo}/pulls?state=open`),
     pull: (n) => call("GET", `/repos/${repo}/pulls/${n}`),
+    pullFiles: async (n) => (await pages(`/repos/${repo}/pulls/${n}/files`)).map((f) => f?.filename).filter(Boolean),
     checkRuns: (sha) => pages(`/repos/${repo}/commits/${sha}/check-runs`, "check_runs"),
-    reviewComment: (n) => botComment(n, REVIEW_MARKER),
+    reviewComment,
     ledgerComment: (n) => botComment(n, FIX_MARKER),
     saveLedger: (n, id, body) =>
       id
@@ -912,19 +992,20 @@ export async function callFixer({ env, cwd, system, input, run = runClaude, bina
 
 // ---- The two steps ------------------------------------------------------------
 
-async function survey(github, pr) {
+async function survey(github, pr, protectedGlobs = []) {
   const why = ineligible(pr, github.repo);
   if (why) return { why };
   const head = pr.head.sha;
-  const [ledger, review, runs] = await Promise.all([
+  const [ledger, review, runs, changedFiles] = await Promise.all([
     github.ledgerComment(pr.number),
-    github.reviewComment(pr.number),
+    github.reviewComment(pr.number, pr.head.sha),
     github.checkRuns(head),
+    typeof github.pullFiles === "function" ? github.pullFiles(pr.number).catch(() => null) : Promise.resolve(null),
   ]);
   const attempts = readLedger(ledger?.body);
   const ci = ciState(runs);
   const findings = reviewFindings(review?.body, head);
-  return { head, ledger, attempts, ci, findings, ...decide({ head, attempts, ci, findings }) };
+  return { head, ledger, attempts, ci, findings, ...decide({ head, attempts, ci, findings, protectedGlobs, changedFiles }) };
 }
 
 const noLogNote = (n) =>
@@ -932,13 +1013,13 @@ const noLogNote = (n) =>
 
 // Lists the pull requests to fix. A head with only failed checks and no logs
 // secret is recorded here as not tried, so Claude Code is not installed for it.
-export async function find({ github, log, env = {} }) {
+export async function find({ github, log, env = {}, protectedGlobs = [] }) {
   const work = [];
   for (const pr of await github.openPulls()) {
     const label = `#${pr.number}`;
     // One pull request's error never stops the others.
     try {
-      const s = await survey(github, pr);
+      const s = await survey(github, pr, protectedGlobs);
       if (s.why) log(`ai-fix: ${label}: left alone: ${s.why}`);
       else if (!s.act) log(`ai-fix: ${label}: nothing now: ${s.reason}`);
       else if (!s.findings.length && !env.DEPOT_CI_LOGS_TOKEN) {
@@ -962,7 +1043,7 @@ export async function fixPull(item, deps) {
   const { github, log } = deps;
   const pr = await github.pull(item.number);
   if (pr?.head?.sha !== item.head) return log(`ai-fix: #${item.number}: the head moved on`);
-  const s = await survey(github, pr);
+  const s = await survey(github, pr, deps.protectedGlobs ?? []);
   if (s.why || !s.act) return log(`ai-fix: #${item.number}: nothing now: ${s.why ?? s.reason}`);
   const attempts = [...s.attempts, { head: s.head, outcome: "working" }];
   let id = s.ledger?.id ?? null;
@@ -1079,7 +1160,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, deps
   try {
     const github = deps.github ?? githubClient(env);
     if (argv[0] === "find") {
-      const work = await find({ github, log, env });
+      const work = await find({ github, log, env, protectedGlobs: repoProtected(process.cwd()) });
       writeFileSync(WORK_FILE(), JSON.stringify(work), "utf8");
       if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `work=${work.length ? "true" : "false"}\n`);
       return work;
