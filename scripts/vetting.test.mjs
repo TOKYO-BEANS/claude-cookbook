@@ -882,3 +882,38 @@ test("a binary run reads a silent scanner as no report, Trivy alone as coverage,
   assert.match(c.out, /SANDBOX: no result \(exit 1\)/);
   assert.equal(c.status, 1, c.out);
 });
+
+test("two downloads that hold the same file stop the run; a bare binary is staged runnable", { skip }, () => {
+  const twice = binShare();
+  tarInto(twice.v, "tool-x86_64.tar.gz", { "tool-2.0.0/tool": ELF });
+  tarInto(twice.v, "tool-aarch64.tar.gz", { "tool-2.0.0/tool": ELF });
+  const a = runIn(twice.root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool"]);
+  assert.equal(a.status, 1, a.out);
+  assert.match(a.out, /VETTING: stopped, tool-2\.0\.0\/tool is in two downloads: vet them apart/);
+  assert.equal(twice.read("calls.txt"), "");
+
+  const bare = binShare();
+  writeFileSync(path.join(bare.v, "dl", "jj"), ELF, { mode: 0o644 });
+  stub(bare.root, "sandbox-run", ['test -x sandbox/jj && echo runnable > "$STUB_ROOT/mode.txt"', 'cat "$STUB_ROOT/run.log"']);
+  const b = runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"]);
+  assert.equal(bare.read("mode.txt"), "runnable\n", b.out);
+});
+
+test("a second run of the same release stops while the first holds the lock", { skip }, () => {
+  const { root, v, read } = binShare();
+  writeFileSync(path.join(v, "dl", "tool"), ELF);
+  const r = spawnSync(
+    bash,
+    [
+      "-c",
+      'N="$(dirname "$(command -v node)")"; export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run" PATH="$PWD/stub:$N:/usr/bin:/bin"; exec 9> "$2/.run.lock"; flock 9; bash "$1" tool 2.0.0 ./tool; exit $?',
+      "run",
+      `${vetting}/binary-vet.sh`,
+      v,
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /VETTING: stopped, another run is vetting tool 2\.0\.0/);
+  assert.equal(read("calls.txt"), "");
+});

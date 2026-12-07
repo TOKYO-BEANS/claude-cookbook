@@ -25,9 +25,13 @@ TOOLS="$(cd "$(dirname "$0")" && pwd)"
 SHARE="${VETTING_SHARE:-$HOME/.local/share}"
 V="$SHARE/vetting/$NAME-$VER"
 [ -d "$V/dl" ] && [ -n "$(ls -A "$V/dl")" ] || { echo "VETTING: stopped, no downloads in $V/dl"; exit 2; }
+# One run per release at a time: a second run would clear the copy and the reports the
+# first is still reading. The lock ends with this process.
+exec 9> "$V/.run.lock"
+flock -n 9 || { echo "VETTING: stopped, another run is vetting $NAME $VER"; exit 2; }
 # What an earlier run of this version left is removed: the scanners read this run only,
 # and a scanner that writes no report must not be read from an earlier one.
-rm -rf "$V/copy" "$V/sandbox"
+rm -rf "$V/copy" "$V/sandbox" "$V/stage"
 mkdir -p "$V/cfg/empty" "$V/out" "$V/copy" "$V/lock"
 rm -f "$V/out/osv.json" "$V/out/osv.log" "$V/out/gitleaks.json" "$V/out/gitleaks.log" \
   "$V/out/trivy.json" "$V/out/trivy.log" "$V/out/sandbox.log" "$V/out/unpack.log"
@@ -38,36 +42,42 @@ shopt -s dotglob nullglob
 for f in "$V/dl"/*; do
   b="$(basename "$f")"
   [ -f "$f" ] && [ ! -L "$f" ] || { echo "VETTING: stopped, dl/ holds $(clean "$b"), which is not a plain file"; exit 1; }
+  # Each download unpacks into a new empty stage, is checked there, and only then joins
+  # the copy: a later download can neither write through an earlier one's link nor
+  # silently replace its files.
+  rm -rf "$V/stage"; mkdir -p "$V/stage"; P="$V/stage"
   case "$b" in
     # Checksum and signature files are read by hand before this run, never scanned as code.
     *.sha256|*.sha256sum|*.sha512|*SHA256SUMS*|*SHASUMS*|*checksums.txt|*sums.txt|*.sig|*.asc|*.minisig|*.pem|*.sigstore.json)
       echo "not scanned (checksum or signature): $(clean "$b")"; continue ;;
-    *.tar.gz|*.tgz) tar -xzf "$f" -C "$V/copy" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
-    *.tar.xz|*.txz) tar -xJf "$f" -C "$V/copy" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
-    *.tar.bz2|*.tbz2) tar -xjf "$f" -C "$V/copy" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
-    *.tar.zst) tar --zstd -xf "$f" -C "$V/copy" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
-    *.tar) tar -xf "$f" -C "$V/copy" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
-    *.zip) unzip -q -o "$f" -d "$V/copy" >> "$V/out/unpack.log" 2>&1 ;;
+    *.tar.gz|*.tgz) tar -xzf "$f" -C "$P" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
+    *.tar.xz|*.txz) tar -xJf "$f" -C "$P" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
+    *.tar.bz2|*.tbz2) tar -xjf "$f" -C "$P" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
+    *.tar.zst) tar --zstd -xf "$f" -C "$P" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
+    *.tar) tar -xf "$f" -C "$P" --no-same-owner >> "$V/out/unpack.log" 2>&1 ;;
+    *.zip) unzip -q "$f" -d "$P" >> "$V/out/unpack.log" 2>&1 ;;
     *)
-      # A bare binary is copied; anything else is a format this script cannot open.
+      # A bare binary is copied, runnable by its owner as a release archive would hold it
+      # (a download has no exec bit); anything else is a format this script cannot open.
       h="$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')"
       case "$h" in
-        7f454c46|feedface|feedfacf|cefaedfe|cffaedfe|cafebabe|4d5a*)
-          [ ! -e "$V/copy/$b" ] || { echo "VETTING: stopped, $(clean "$b") is also in an unpacked archive: vet them apart"; exit 1; }
-          cp "$f" "$V/copy/" ;;
+        7f454c46|feedface|feedfacf|cefaedfe|cffaedfe|cafebabe|4d5a*) cp "$f" "$P/" && chmod u+x "$P/$b" ;;
         *) echo "VETTING: stopped, $(clean "$b") is not an archive this script opens nor a binary: unpack it by hand into dl/"; exit 1 ;;
       esac ;;
   esac
   code=$?
   [ "$code" -eq 0 ] || { echo "VETTING: stopped, $(clean "$b") did not unpack (exit $code); see $V/out/unpack.log"; exit 1; }
-  # Checked after each download, before the next one unpacks: a link could make the next
-  # unpack write outside the copy, or a scanner read outside it. A name with a control
-  # character could forge a line of the scanners' logs.
-  odd="$(find "$V/copy" ! -type f ! -type d | head -1)"
-  [ -z "$odd" ] || { echo "VETTING: stopped, the download holds a link or special file ($(clean "${odd#"$V/copy/"}")): look at it by hand"; exit 1; }
-  odd="$(find "$V/copy" -name $'*[\x01-\x1f\x7f]*' | head -1)"
+  # A link could make a scanner read outside the copy; a name with a control character
+  # could forge a line of the scanners' logs.
+  odd="$(find "$P" ! -type f ! -type d | head -1)"
+  [ -z "$odd" ] || { echo "VETTING: stopped, the download holds a link or special file ($(clean "${odd#"$P/"}")): look at it by hand"; exit 1; }
+  odd="$(find "$P" -name $'*[\x01-\x1f\x7f]*' | head -1)"
   [ -z "$odd" ] || { echo "VETTING: stopped, the download holds a file name with a control character: look at it by hand"; exit 1; }
+  same="$(cd "$P" && find . -type f | while IFS= read -r x; do [ -e "$V/copy/$x" ] && { echo "${x#./}"; break; }; done)"
+  [ -z "$same" ] || { echo "VETTING: stopped, $(clean "$same") is in two downloads: vet them apart"; exit 1; }
+  cp -a "$P/." "$V/copy/" || { echo "VETTING: stopped, $(clean "$b") could not join the copy"; exit 1; }
 done
+rm -rf "$V/stage"
 shopt -u dotglob nullglob
 echo "files $(find "$V/copy" -type f | wc -l), $(du -sm "$V/copy" | cut -f1) MB; lockfiles in lock/: $(ls -A "$V/lock" | tr '\n' ' ')"
 osv-scanner scan source --no-ignore --config "$V/cfg/osv.toml" --x-plugins lockfile,sbom,directory,go/binary,rust/cargoauditable \
