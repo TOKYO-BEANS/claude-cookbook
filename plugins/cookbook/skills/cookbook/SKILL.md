@@ -36,6 +36,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Multiple Claude/Codex subscriptions behind one local address, always on | **CLIProxyAPI** | one subscription as is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
 | Tests, builds, container images | **Depot** CI | GitHub Actions, documented exception only | [ci-releases](recipes/ci-releases.md) |
+| Rule that must hold for every input (small pure decision code, costly if wrong) | **fast-check** property test | example tests | [property-tests](recipes/property-tests.md) |
 | Every PR review | `ai-review` Depot job, once when marked ready | **fallback review** of head by non-author, when API fails | [ai-review](recipes/ai-review.md) |
 | Commit range review, no PR | **sa-review** | `cookbook:review` subagent | [workflows](recipes/workflows.md) |
 | Whole repo structure: where to deepen | **architecture-review** | `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |

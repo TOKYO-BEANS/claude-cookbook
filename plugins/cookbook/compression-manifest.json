@@ -49,11 +49,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "25f55f076dc6018a",
-      "bytes": 13128,
-      "est_tokens": 3282,
+      "compressed_sha": "44c315b2bfc4340e",
+      "bytes": 13305,
+      "est_tokens": 3327,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-07"
     },
     "skills/cookbook/connector-register.md": {
       "compressed_sha": "fa6abc39c4017a44",
@@ -565,6 +565,13 @@
       "est_tokens": 512,
       "audited": true,
       "updated_at": "2026-12-03"
+    },
+    "skills/cookbook/recipes/property-tests.md": {
+      "compressed_sha": "3290db1193b5cf08",
+      "bytes": 4151,
+      "est_tokens": 1038,
+      "audited": true,
+      "updated_at": "2026-12-07"
     },
     "skills/cookbook/recipes/proton-mail-setup.md": {
       "compressed_sha": "ff45cac1f999ceab",
