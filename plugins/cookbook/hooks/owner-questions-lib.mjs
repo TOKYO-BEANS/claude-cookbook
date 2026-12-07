@@ -16,10 +16,15 @@ const OWNER_PHRASES =
   /\b(say (yes|go|so|if|"[^"]+")|your (yes|merge yes|call|decision|answer|sign-in|login)|decision for you|still yours|needed from you|needs? (a |your |one )?(yes|answer|decision|sign-in)|waits? (on|for) your|do you want|should i\b|would you (like|rather)|tell me\b|unless you say|if you.?d rather|is your call|up to you|merge #?\d+\?)/i;
 const DONE_PHRASES =
   /\b(this (chat|job) is (done|finished|complete)|nothing (else|further) is (open|queued|left)|nothing (else )?is left running|nothing else is open)/i;
+// A choice put to the owner in prose: read on a marked chat, where the marker may only stand for an
+// action the owner must do first. Weekly lessons 7 Dec 2026: on the week's 7 marked turns with an owner
+// item and no dialog, it found the 5 prose choices and let the 2 plain waits for an owner action pass.
+const CHOICE_PHRASES =
+  /\b(say "[^"]+"|say (yes|no|go|skip|which)\b|do you want|want me to|should i\b|would you (like|rather)|which (one|option|do you|would you)|if you.?d rather|(is )?your (call|choice)|is up to you|(reply|answer) (with )?"[^"]+")|^\s*[-*]\s*\*\*"[^"]+"\*\*/im;
 
 export function phraseCheck(text) {
   const t = String(text ?? "");
-  return { owner: OWNER_PHRASES.test(t), done: DONE_PHRASES.test(t) };
+  return { owner: OWNER_PHRASES.test(t), done: DONE_PHRASES.test(t), choice: CHOICE_PHRASES.test(t) };
 }
 
 const ownThread = (input, threadId) => !input?.threadId || input.threadId === threadId;
@@ -85,26 +90,32 @@ export function sessionMode({ env = {}, transcript }) {
   return "skip"; // t3-code without T3 tools is a nested `claude -p`; sdk-* is scripted
 }
 
+// Weekly lessons 7 Dec 2026: twice a chat answered "nothing waits on the owner" and stopped with its
+// job unfinished and nothing running, so it sat in the owner's list as waiting on them.
+const NOTHING_OPEN =
+  "If nothing in it waits on the owner, the job's next step still needs doing: do it now, or start it and leave something running that wakes this chat (a background command, a watched pull request, a delegate); if the job is finished or another chat now owns the rest, settle this thread. Then end with one line that says so. A chat that stops unsettled with nothing running shows in the owner's list as waiting on them.";
 const OWNER_FULL = [
   "Owner-question check: your closing message leaves something with the owner (a question, a yes, a choice or an action by them), and this turn neither asked it with AskUserQuestion nor marked the thread as waiting. Do one of these now:",
-  `1. Ask each item with AskUserQuestion, one question per item, each with a "Not now" option, and act on the answers. A "not now" goes into the handoff as outstanding.`,
-  `2. If it has to wait (the owner must do something first): pin this thread (t3_thread_organize, action pin), rename it to "${MARKER}" plus the question in at most 25 characters (t3_thread_update, action rename), and end with a message whose first line is the question.`,
-  "If nothing in it waits on the owner, end with one line that says so.",
+  `1. A question, a yes or a choice: ask each item with AskUserQuestion, one question per item, each with a "Not now" option, and act on the answers. A "not now" goes into the handoff as outstanding.`,
+  `2. Only for an action the owner must do outside this chat first (sign in, add a vault item, approve on a site), never for a choice: pin this thread (t3_thread_organize, action pin), rename it to "${MARKER}" plus that action in at most 25 characters (t3_thread_update, action rename), and end with a message whose first line is the action.`,
+  NOTHING_OPEN,
 ].join("\n");
 const OWNER_DIALOG = [
   "Owner-question check: your closing message leaves something with the owner (a question, a yes, a choice or an action by them), and this turn did not ask it with AskUserQuestion.",
   `Ask each item with AskUserQuestion now, one question per item, each with a "Not now" option, and act on the answers. If nothing in it waits on the owner, end with one line that says so.`,
 ].join("\n");
 const SETTLE =
-  "Owner-question check: your closing message says the job is done, but this turn did not settle the thread. If the job is merged and verified and nothing waits on the owner: write the handoff and save what is durable to memory, then call t3_thread_organize with action settle as the last call. If the job is not done, say in one line what comes next.";
-const UNMARK = `Owner-question check: this thread is still marked as waiting on the owner (its title starts with "${MARKER.trim()}"), but your closing message leaves nothing with them. If the question is answered: unpin the thread (t3_thread_organize, action unpin) and give it back its title (t3_thread_update, action rename to the earlier title, or regenerate_title). If it still waits, begin your closing message with the question.`;
+  "Owner-question check: your closing message says the job is done, but this turn did not settle the thread. If the job is merged and verified and nothing waits on the owner: write the handoff and save what is durable to memory, then call t3_thread_organize with action settle as the last call. If the job is not done: do its next step now, or leave something running that wakes this chat (a background command, a watched pull request, a delegate, a scheduled wake), and say in one line what that is.";
+const CHOICE = `Owner-question check: this thread is marked as waiting on the owner (its title starts with "${MARKER.trim()}"), but your closing message puts a choice or a yes to them in prose. The marker only stands for an action the owner must do first; a choice goes in the dialog. Ask each choice with AskUserQuestion now, one question per item, each with a "Not now" option, and act on the answers. If the only thing left with the owner is that action, end with one line naming it.`;
+const UNMARK = `Owner-question check: this thread is still marked as waiting on the owner (its title starts with "${MARKER.trim()}"), but your closing message leaves nothing with them. If the question is answered: unpin the thread (t3_thread_organize, action unpin) and give it back its title (t3_thread_update, action rename to the earlier title, or regenerate_title). If it still waits on an action by the owner, begin your closing message with that action.`;
 
 export function decide({ mode, turn, verdict }) {
   const problems = [];
   if (verdict.owner && !turn.asked && !turn.marked) problems.push("owner");
   if (mode === "full" && verdict.done && !turn.settled && !(verdict.owner && turn.marked)) problems.push("settle");
   if (mode === "full" && turn.marked && !verdict.owner) problems.push("unmark");
-  const text = { owner: mode === "full" ? OWNER_FULL : OWNER_DIALOG, settle: SETTLE, unmark: UNMARK };
+  if (mode === "full" && verdict.owner && verdict.choice && turn.marked && !turn.asked) problems.push("choice");
+  const text = { owner: mode === "full" ? OWNER_FULL : OWNER_DIALOG, settle: SETTLE, unmark: UNMARK, choice: CHOICE };
   return { problems, reason: problems.map((p) => text[p]).join("\n\n") };
 }
 
@@ -132,10 +143,11 @@ export function verdictFrom(answer, text) {
       source: "jev",
       owner: answer.answers.owner_item >= OWNER_THRESHOLD,
       done: answer.answers.declares_done >= DONE_THRESHOLD || phrases.done,
+      choice: phrases.choice,
       scores: { owner_item: answer.answers.owner_item, declares_done: answer.answers.declares_done },
     };
   }
-  return { source: "phrases", owner: phrases.owner, done: phrases.done, error: errorCode(answer?.error) };
+  return { source: "phrases", owner: phrases.owner, done: phrases.done, choice: phrases.choice, error: errorCode(answer?.error) };
 }
 
 // The whole hook. Returns the JSON to print, or null to let the stop go ahead. Never throws.

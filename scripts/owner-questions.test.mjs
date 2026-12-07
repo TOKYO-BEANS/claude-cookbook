@@ -37,7 +37,8 @@ const MARK = (threadId) => [call("mcp__t3-code__t3_thread_organize", { action: "
 
 test("the phrase fallback reads today's real closing messages right", () => {
   for (const [name, c] of cases) {
-    assert.deepEqual(phraseCheck(c.text), { owner: c.owner, done: c.done }, name);
+    const { owner, done } = phraseCheck(c.text);
+    assert.deepEqual({ owner, done }, { owner: c.owner, done: c.done }, name);
   }
 });
 
@@ -131,6 +132,48 @@ test("a marked chat whose closing leaves nothing open is told to unmark", () => 
   const r = decide({ mode: "full", turn: turn({ marked: true }), verdict: verdict(false, false) });
   assert.deepEqual(r.problems, ["unmark"]);
   assert.match(r.reason, /unpin/);
+});
+
+test("the choice phrases find a choice put in prose and leave a plain wait alone", () => {
+  for (const t of [
+    'If you agree, say "skip". I will log it as outstanding.',
+    "Want me to start with the first pull request and bring you the diff?",
+    "If you'd rather leave it, say not now.",
+    'It takes one word:\n- **"skip"**: I log it as outstanding.\n- **"do it"**: I start the sign-in.',
+    "Which option do you want for the upgrade?",
+  ]) {
+    assert.equal(phraseCheck(t).choice, true, t);
+  }
+  for (const t of [
+    "This thread stays pinned until the token is in your vault.",
+    "Nothing is waiting on you now, apart from the access item the other chat handles.",
+    "Waiting on your sign-in at the provider; I check again when you say it is done.",
+  ]) {
+    assert.equal(phraseCheck(t).choice, false, t);
+  }
+});
+
+test("a marked chat that puts a choice to the owner in prose is stopped; a plain wait passes", () => {
+  const choice = { ...verdict(true, false), choice: true };
+  const r = decide({ mode: "full", turn: turn({ marked: true }), verdict: choice });
+  assert.deepEqual(r.problems, ["choice"]);
+  assert.match(r.reason, /AskUserQuestion/);
+  assert.match(r.reason, /Not now/);
+  assert.match(r.reason, /action the owner must do first/);
+  assert.deepEqual(decide({ mode: "full", turn: turn({ marked: true, asked: true }), verdict: choice }).problems, [], "asked in the dialog");
+  assert.deepEqual(decide({ mode: "full", turn: turn({ marked: true }), verdict: verdict(true, false) }).problems, [], "waits on an owner action");
+  assert.ok(!decide({ mode: "dialog", turn: turn({ marked: true }), verdict: choice }).problems.includes("choice"), "outside T3 the dialog rule alone");
+  assert.deepEqual(decide({ mode: "full", turn: turn(), verdict: choice }).problems, ["owner"], "unmarked: the owner stop already says it");
+});
+
+test("a stop tells a chat with nothing for the owner to keep the job moving or settle, never to stop idle", () => {
+  const owner = decide({ mode: "full", turn: turn(), verdict: verdict(true, false) }).reason;
+  assert.match(owner, /never for a choice/, "the marker is for an owner action only");
+  assert.match(owner, /next step still needs doing/);
+  assert.match(owner, /settle this thread/);
+  assert.match(owner, /waiting on them/);
+  const settle = decide({ mode: "full", turn: turn(), verdict: verdict(false, true) }).reason;
+  assert.match(settle, /do its next step now, or leave something running that wakes this chat/);
 });
 
 test("an ordinary mid-job reply passes untouched", () => {
