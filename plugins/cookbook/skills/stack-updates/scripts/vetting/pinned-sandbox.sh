@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 # The sandbox step of the vetting: pinned-vet.sh calls it after the three scanners.
 # Usage: pinned-sandbox.sh <install folder name> <npm package> <new version>
+#    or: pinned-sandbox.sh --cmd <name> <new version> "<start command>"
 # It sends only the vetted package.json and package-lock.json (public packages) and
 # sandbox-probe.sh to a new Depot sandbox through the Cookbook's sandbox-run.mjs (--vet),
-# where the package is installed WITH its install scripts and started once. The sandbox gets
+# where the package is installed WITH its install scripts and started once. The second form
+# (binary-vet.sh's step) sends the unpacked release in <name>-<version>/copy instead and runs
+# the start command in it. The sandbox gets
 # none of the org's secrets and is stopped when the command ends. The scanners read the
 # code; this shows what it does when it runs. This PC installs with --ignore-scripts,
 # so the run is a signal about the package, not a rehearsal of the install here.
@@ -11,20 +14,32 @@
 # VETTING_SHARE names another share folder than ~/.local/share, and VETTING_RUNNER another
 # runner than sandbox-run.mjs (the tests use both).
 set -uo pipefail
-FOLDER="$1"; PKG="$2"; VER="$3"
+MODE=pkg; [ "${1:-}" = "--cmd" ] && { MODE=cmd; shift; }
+if [ "$MODE" = cmd ]; then FOLDER="$1"; VER="$2"; START="$3"; else FOLDER="$1"; PKG="$2"; VER="$3"; fi
 SHARE="${VETTING_SHARE:-$HOME/.local/share}"
 V="$SHARE/vetting/$FOLDER-$VER"
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
 if [ -n "${VETTING_RUNNER:-}" ]; then RUN=("$VETTING_RUNNER"); RUNNER="$VETTING_RUNNER"
 else RUNNER="$TOOLS/../../../cookbook/scripts/sandbox-run.mjs"; RUN=(node "$RUNNER"); fi
-[ -f "$V/lock/package-lock.json" ] || { echo "SANDBOX: no result (no lockfile in $V/lock)"; exit 2; }
+if [ "$MODE" = cmd ]; then
+  [ -n "${START:-}" ] || { echo "SANDBOX: no result (no start command)"; exit 2; }
+  [ -d "$V/copy" ] && [ -n "$(ls -A "$V/copy")" ] || { echo "SANDBOX: no result (nothing unpacked in $V/copy)"; exit 2; }
+else
+  [ -f "$V/lock/package-lock.json" ] || { echo "SANDBOX: no result (no lockfile in $V/lock)"; exit 2; }
+fi
 [ -f "$RUNNER" ] || { echo "SANDBOX: no result (no sandbox runner at $RUNNER)"; exit 2; }
 SB="$V/sandbox"
 rm -rf "$SB"; mkdir -p "$SB" "$V/out"
-cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/"
+if [ "$MODE" = cmd ]; then
+  cp -r "$V/copy/." "$SB/" && cp "$TOOLS/sandbox-probe.sh" "$SB/" || { echo "SANDBOX: no result (the copy could not be staged)"; exit 2; }
+  PROBE=(--cmd true "$START")
+else
+  cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/"
+  PROBE=("$PKG")
+fi
 cd "$V" || exit 1
 "${RUN[@]}" --type small --timeout 900 --vet sandbox \
-  -- bash sandbox-probe.sh "$PKG" > "$V/out/sandbox.log" 2>&1
+  -- bash sandbox-probe.sh "${PROBE[@]}" > "$V/out/sandbox.log" 2>&1
 code=$?
 # The probe bounds its own report (about 45 lines at most); past 80 the rest is named, so
 # the last lines never drop out of sight unnoticed.
@@ -44,4 +59,11 @@ fi
 if [ "$code" -ne 0 ] || ! grep -q '^SANDBOX start output' "$V/out/sandbox.log"; then
   echo "SANDBOX: no result (exit $code); see $V/out/sandbox.log"
   exit 1
+fi
+# A release binary runs only at its start: a start that failed (wrong path, no exec bit,
+# wrong build) showed nothing of what it does. The probe's own header is the first line
+# with the exit codes; what the binary printed comes later, cut to one line.
+if [ "$MODE" = cmd ]; then
+  started=$(grep -m1 -E '^SANDBOX .*\| install exit [0-9]+ \| start exit ' "$V/out/sandbox.log" | sed -E 's/.*\| start exit ([0-9]+).*/\1/')
+  [ "$started" = 0 ] || { echo "SANDBOX: no result (the start command exited ${started:-unknown}); see $V/out/sandbox.log"; exit 1; }
 fi

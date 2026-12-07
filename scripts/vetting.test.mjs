@@ -724,3 +724,196 @@ test("a copy that fails halfway puts the old files back, and says so when it can
   assert.ok(!b.out.includes("were put back and"));
   assert.ok(!existsSync(path.join(stuck, "calls.txt")), "npm ran after a failed copy");
 });
+
+// binary-vet.sh: release files in <name>-<version>/dl, stand-ins for the three scanners and
+// the sandbox runner. OSV's stand-in says it found packages in each file whose name matches
+// STUB_OSV_PKG (default "tool"), and 0 in every other file, as the real one logs it.
+const ELF = "\x7fELF fake binary\n";
+function binShare(files = {}) {
+  const root = shareWith({ "run.log": finished, ...files });
+  const v = path.join(root, "share", "vetting", "tool-2.0.0");
+  mkdirSync(path.join(v, "dl"), { recursive: true });
+  const said = (scanner) => `echo "${scanner}" >> "$STUB_ROOT/calls.txt"`;
+  const fileAfter = (flag) =>
+    `while [ $# -gt 0 ]; do if [ "$1" = "${flag}" ]; then out="$2"; fi; shift; done`;
+  stub(root, "osv-scanner", [
+    said("osv-scanner"),
+    'for a in "$@"; do [ -d "$a" ] || continue; find "$a" -type f | while read -r f; do n=0; [[ "$(basename "$f")" == ${STUB_OSV_PKG:-tool} ]] && n=5; echo "Scanned $f file and found $n packages" >&2; done; done',
+    `echo '{"results":[]}'`,
+  ]);
+  stub(root, "gitleaks", [said("gitleaks"), fileAfter("--report-path"), 'echo "[]" > "$out"']);
+  stub(root, "trivy", [said("trivy"), 'echo "trivy $1" >> "$STUB_ROOT/calls.txt"', fileAfter("--output"), `echo '{"Results":[]}' > "$out"`]);
+  stub(root, "sandbox-run", [
+    said("sandbox-run"),
+    '(cd sandbox && find . -type f | sort | tr "\\n" " ") > "$STUB_ROOT/pushed.txt"',
+    'printf "%s\\n" "$@" > "$STUB_ROOT/args.txt"',
+    'cat "$STUB_ROOT/run.log"',
+  ]);
+  const read = (name) => (existsSync(path.join(root, name)) ? readFileSync(path.join(root, name), "utf8") : "");
+  return { root, v, read };
+}
+function tarInto(v, name, files) {
+  const src = mkdtempSync(path.join(tmpdir(), "rel-"));
+  for (const [f, text] of Object.entries(files)) {
+    mkdirSync(path.dirname(path.join(src, f)), { recursive: true });
+    writeFileSync(path.join(src, f), text);
+  }
+  const r = spawnSync("tar", ["-czf", path.join(v, "dl", name), "-C", src, "."], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return src;
+}
+
+test("a release binary is unpacked, read by all three scanners, and started in the sandbox from the copy", { skip }, () => {
+  const { root, v, read } = binShare({ "share/vetting/tool-2.0.0/copy/stale": ELF });
+  tarInto(v, "tool-x86_64.tar.gz", { "tool-2.0.0/tool": ELF, "tool-2.0.0/README.md": "hi\n" });
+  writeFileSync(path.join(v, "dl", "tool-x86_64.tar.gz.sha256"), "abc  tool-x86_64.tar.gz\n");
+  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool --version"]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /^BINARY tool-2\.0\.0\/tool: OSV 5, Trivy 0 packages$/m);
+  assert.ok(!existsSync(path.join(v, "copy", "stale")), "an earlier copy was scanned");
+  assert.ok(!existsSync(path.join(v, "copy", "tool-x86_64.tar.gz.sha256")), "a checksum file was scanned as code");
+  // Trivy reads binaries only in rootfs mode; the sandbox gets the copy and the probe.
+  assert.match(read("calls.txt"), /^osv-scanner\ngitleaks\ntrivy\ntrivy rootfs\nsandbox-run\n$/);
+  assert.deepEqual(read("pushed.txt").trim().split(" ").sort(), ["./sandbox-probe.sh", "./tool-2.0.0/README.md", "./tool-2.0.0/tool"]);
+  assert.deepEqual(read("args.txt").trimEnd().split("\n"), [
+    "--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "--cmd", "true", "./tool-2.0.0/tool --version",
+  ]);
+  assert.match(r.out, /^sandbox exit 0$/m);
+});
+
+test("a binary with no package list is no result, unless OSV read the tag's lockfile in lock/", { skip }, () => {
+  const bare = binShare();
+  writeFileSync(path.join(bare.v, "dl", "jj"), ELF);
+  const a = runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"], { STUB_OSV_PKG: "nothing" });
+  assert.equal(a.status, 3, a.out);
+  assert.match(a.out, /^OSV: no report /m);
+  assert.match(a.out, /^BINARY jj: no result \(no packages in the file and no lockfile in lock\//m);
+
+  const locked = binShare({ "share/vetting/tool-2.0.0/lock/Cargo.lock": "version = 3\n" });
+  writeFileSync(path.join(locked.v, "dl", "jj"), ELF);
+  const b = runIn(locked.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"], { STUB_OSV_PKG: "Cargo.lock" });
+  assert.equal(b.status, 0, b.out);
+  assert.match(b.out, /^BINARY jj: no packages in the file; covered by lock\/Cargo\.lock \(only if it is the lockfile of this tag\)$/m);
+});
+
+test("a release that holds a symbolic link stops before any scanner, and so does an empty dl/", { skip }, () => {
+  const { root, v, read } = binShare();
+  const src = mkdtempSync(path.join(tmpdir(), "rel-"));
+  writeFileSync(path.join(src, "tool"), ELF);
+  spawnSync("ln", ["-s", "/etc/passwd", path.join(src, "notes")]);
+  assert.equal(spawnSync("tar", ["-czf", path.join(v, "dl", "tool.tar.gz"), "-C", src, "."]).status, 0);
+  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /VETTING: stopped, the download holds a link or special file \(notes\)/);
+  assert.equal(read("calls.txt"), "", "a scanner ran on a copy with a link");
+
+  const empty = binShare();
+  const e = runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]);
+  assert.equal(e.status, 2, e.out);
+  assert.match(e.out, /VETTING: stopped, no downloads in /);
+  assert.equal(runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0"]).status, 2, "a run without a start command");
+});
+
+test("a link from one download stops the run before the next download can write through it", { skip }, () => {
+  const { root, v, read } = binShare();
+  const outside = path.join(root, "outside");
+  mkdirSync(outside);
+  const src = mkdtempSync(path.join(tmpdir(), "rel-"));
+  spawnSync("ln", ["-s", path.join(outside, "rc"), path.join(src, "zz")]);
+  assert.equal(spawnSync("tar", ["-czf", path.join(v, "dl", "aa.tar.gz"), "-C", src, "."]).status, 0);
+  writeFileSync(path.join(v, "dl", "zz"), ELF);
+  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./zz"]);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /VETTING: stopped, the download holds a link or special file \(zz\)/);
+  assert.ok(!existsSync(path.join(outside, "rc")), "the second download wrote through the link");
+  assert.equal(read("calls.txt"), "");
+});
+
+test("a download that is neither an archive it opens nor a binary stops the run; a bad name too", { skip }, () => {
+  const { root, v, read } = binShare();
+  writeFileSync(path.join(v, "dl", "tool.deb"), "!<arch>\n");
+  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]);
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /tool\.deb is not an archive this script opens nor a binary/);
+  assert.equal(read("calls.txt"), "");
+  for (const [name, ver] of [["../tool", "2.0.0"], ["tool", "2.0.0/../../x"], ["tool", "a b"]]) {
+    const b = runIn(root, "binary-vet.sh", [name, ver, "./tool"]);
+    assert.equal(b.status, 2, `${name} ${ver}: ${b.out}`);
+    assert.match(b.out, /name and version are plain names/);
+  }
+});
+
+test("a start command that failed in the sandbox is no result", { skip }, () => {
+  const { root, v } = binShare();
+  writeFileSync(path.join(root, "run.log"), finished.replace("start exit 0", "start exit 127"));
+  writeFileSync(path.join(v, "dl", "tool"), ELF);
+  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./wrong/tool --version"]);
+  assert.match(r.out, /SANDBOX: no result \(the start command exited 127\)/);
+  assert.equal(r.status, 1, r.out);
+  // The npm form keeps reading only the runner's exit and the start output line.
+  const npm = step({ log: finished.replace("start exit 0", "start exit 1") });
+  assert.equal(npm.status, 0, npm.out);
+});
+
+test("a binary run reads a silent scanner as no report, Trivy alone as coverage, and passes a sandbox failure on", { skip }, () => {
+  const silent = binShare();
+  writeFileSync(path.join(silent.v, "dl", "tool"), ELF);
+  stub(silent.root, "gitleaks", ["exit 127"]);
+  const a = runIn(silent.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]);
+  assert.match(a.out, /^GITLEAKS: no report$/m);
+  assert.equal(a.status, 3, a.out);
+
+  const trivyOnly = binShare();
+  writeFileSync(path.join(trivyOnly.v, "dl", "gobin"), ELF);
+  stub(trivyOnly.root, "trivy", [
+    'while [ $# -gt 0 ]; do if [ "$1" = "--output" ]; then out="$2"; fi; shift; done',
+    `echo '{"Results":[{"Target":"gobin","Packages":[{},{}]}]}' > "$out"`,
+  ]);
+  const b = runIn(trivyOnly.root, "binary-vet.sh", ["tool", "2.0.0", "./gobin"], { STUB_OSV_PKG: "nothing" });
+  assert.match(b.out, /^BINARY gobin: OSV 0, Trivy 2 packages$/m);
+  // OSV read nothing at all, so its own line is still no report.
+  assert.match(b.out, /^OSV: no report /m);
+  assert.equal(b.status, 3, b.out);
+
+  const failed = binShare();
+  writeFileSync(path.join(failed.v, "dl", "tool"), ELF);
+  stub(failed.root, "sandbox-run", ['cat "$STUB_ROOT/run.log"', "exit 1"]);
+  const c = runIn(failed.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]);
+  assert.match(c.out, /SANDBOX: no result \(exit 1\)/);
+  assert.equal(c.status, 1, c.out);
+});
+
+test("two downloads that hold the same file stop the run; a bare binary is staged runnable", { skip }, () => {
+  const twice = binShare();
+  tarInto(twice.v, "tool-x86_64.tar.gz", { "tool-2.0.0/tool": ELF });
+  tarInto(twice.v, "tool-aarch64.tar.gz", { "tool-2.0.0/tool": ELF });
+  const a = runIn(twice.root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool"]);
+  assert.equal(a.status, 1, a.out);
+  assert.match(a.out, /VETTING: stopped, tool-2\.0\.0\/tool is in two downloads: vet them apart/);
+  assert.equal(twice.read("calls.txt"), "");
+
+  const bare = binShare();
+  writeFileSync(path.join(bare.v, "dl", "jj"), ELF, { mode: 0o644 });
+  stub(bare.root, "sandbox-run", ['test -x sandbox/jj && echo runnable > "$STUB_ROOT/mode.txt"', 'cat "$STUB_ROOT/run.log"']);
+  const b = runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"]);
+  assert.equal(bare.read("mode.txt"), "runnable\n", b.out);
+});
+
+test("a second run of the same release stops while the first holds the lock", { skip }, () => {
+  const { root, v, read } = binShare();
+  writeFileSync(path.join(v, "dl", "tool"), ELF);
+  const r = spawnSync(
+    bash,
+    [
+      "-c",
+      'N="$(dirname "$(command -v node)")"; export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run" PATH="$PWD/stub:$N:/usr/bin:/bin"; exec 9> "$2/.run.lock"; flock 9; bash "$1" tool 2.0.0 ./tool; exit $?',
+      "run",
+      `${vetting}/binary-vet.sh`,
+      v,
+    ],
+    { cwd: root, encoding: "utf8" },
+  );
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stdout, /VETTING: stopped, another run is vetting tool 2\.0\.0/);
+  assert.equal(read("calls.txt"), "");
+});
