@@ -2,8 +2,9 @@
 
 Owner's waiting list is T3 Code's sidebar, NEVER a page or queue. Checked live 16 Nov 2026: 1 list across all projects, pinned chats on top w/ pin icon, chat w/ open question dialog shown as "Waiting", ~28 title chars visible.
 
-- **Chat waiting w/o open dialog:** pin & rename to `❓ ` + question (<=25 chars, e.g. `❓ Packaging firm: go?`). Last msg starts w/ question. Find all: `t3_thread_list` w/ `allProjects` & `titleContains` `❓`. Once answered: unpin & restore title (or `regenerate_title`).
-- **Ask via dialog first:** `AskUserQuestion`, 1 question/item, each w/ "Not now" option ("not now" -> record in handoff as outstanding).
+- **Ask via dialog first:** every question, yes, or choice -> `AskUserQuestion`, 1 question/item, each w/ "Not now" option ("not now" -> record in handoff as outstanding). NEVER in prose (`say "skip"`, "want me to…?").
+- **Chat waiting on owner action** (sign in, vault item, approve on a site; NEVER a choice): pin & rename to `❓ ` + action (<=25 chars, e.g. `❓ Org token in vault`). Last msg starts w/ action. Find all: `t3_thread_list` w/ `allProjects` & `titleContains` `❓`. Once done: unpin & restore title (or `regenerate_title`).
+- **Nothing for owner, job not done:** do next step now, or leave a wait running that wakes this chat (background cmd, watched PR, delegate, scheduled wake). Another chat owns rest -> send it there & settle. Unsettled chat w/ nothing running = "needs the owner" in sidebar (weekly lessons 7 Dec 2026: 2 chats stopped idle after "nothing waits on you").
 - **Finished chat:** settle (`t3_thread_organize`, `settle`, as last call).
 
 ## The Stop hook that enforces it
@@ -11,7 +12,10 @@ Owner's waiting list is T3 Code's sidebar, NEVER a page or queue. Checked live 1
 `hooks/owner-questions.mjs` (this plugin) runs at end of every main-session turn (proved in live T3 thread 16 Nov 2026). Stops turn ONCE w/ exact instructions when:
 - closing msg leaves an item w/ owner & turn neither called `AskUserQuestion` nor marked thread;
 - in T3, closing msg says job is done & turn didn't settle thread;
-- in T3, thread is still marked but closing msg leaves nothing open.
+- in T3, thread is still marked but closing msg leaves nothing open;
+- in T3, thread is marked, closing msg leaves an owner item open (Jev, as case 1) AND puts a choice in prose, & turn didn't call `AskUserQuestion`. Choice = `CHOICE_PHRASES` in `owner-questions-lib.mjs`, ALWAYS the phrase list even when Jev answers (e.g. `say "…"`, "do you want", "want me to", "should I", "if you'd rather", "your call", a bullet starting `**"word"**`). Weekly lessons 7 Dec 2026: 1 job asked 4 choices in prose on a marked chat; backtest of week's 7 marked turns w/ open item & no dialog: 5 choices found, 2 owner-action waits passed.
+
+Stop msgs name exact next step: case 1 says pin only for an owner action, & if nothing waits on owner: do next step, leave a wait running, or settle; case 2 (not done) says do next step or leave a wait running; case 3 says unpin & restore title, or start closing msg w/ the owner action still awaited.
 
 Second stop always passes (`stop_hook_active`) -> never loops. Skips: subagents (fire `SubagentStop`), T3 delegate children (`thread:delegated-task:` ids), scripted runs (`budget_usd` attachment, `sdk-*` entrypoint, or `t3-code` entrypoint w/o T3 tools = `claude -p` started inside a thread), & unknown hosts. Terminal/desktop sessions get dialog rule ONLY.
 
