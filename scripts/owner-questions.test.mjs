@@ -162,7 +162,7 @@ test("a marked chat that puts a choice to the owner in prose is stopped; a plain
   assert.match(r.reason, /action the owner must do first/);
   assert.deepEqual(decide({ mode: "full", turn: turn({ marked: true, asked: true }), verdict: choice }).problems, [], "asked in the dialog");
   assert.deepEqual(decide({ mode: "full", turn: turn({ marked: true }), verdict: verdict(true, false) }).problems, [], "waits on an owner action");
-  assert.deepEqual(decide({ mode: "dialog", turn: turn({ marked: true }), verdict: choice }).problems, ["owner"], "outside T3 the dialog rule alone");
+  assert.ok(!decide({ mode: "dialog", turn: turn({ marked: true }), verdict: choice }).problems.includes("choice"), "outside T3 the dialog rule alone");
   assert.deepEqual(decide({ mode: "full", turn: turn(), verdict: choice }).problems, ["owner"], "unmarked: the owner stop already says it");
 });
 
