@@ -18,6 +18,7 @@ Files:
 **Verification.**
 - `npm test` in a Depot sandbox (see the pull request for the output). An earlier run failed on two catalog problems: the feed note was over 200 characters, and the page title had been renamed so the catalog no longer matched it. Both are fixed.
 - Independent semantic audit (`recipes/context-compression.md` step 3, reader profile, not the author). The first round found 3 medium items: the dropped "owner reviews a no-result" and "never a machine" in the feed note; a scope that read wider than gate and queue; and an acceptance line that contradicted the new image use. All three are fixed. The acceptance point was put to the owner (decision 3) rather than reworded. The second round found 1 medium item, the dropped "reads only the repository's Lean files", which is fixed.
+- AI review of head `3dc65f5` (2 low findings), both acted on: the page now says no rule moves before `lean-core` gates the spine deploy, and says what check parts 4 and 5 compare against once a rule's TypeScript copy is deleted. A third audit round of those two additions found 2 medium items: the moved-rule line had dropped part 4's fixed seed, case count and answer list, and part 5's "1 rule changed"; and a moved rule's tests needed a NEVER-loosen limit. Both are fixed with the auditor's own wording.
 - The spine pull request that builds the stage is https://github.com/TOKYO-BEANS/spine/pull/100.
 
 **Dead ends.** Renaming the page title to name the image use broke the catalog's link to the page, so the title was kept.
