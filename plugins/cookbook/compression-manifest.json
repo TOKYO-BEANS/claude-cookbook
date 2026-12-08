@@ -490,11 +490,11 @@
       "updated_at": "2026-12-04"
     },
     "skills/cookbook/recipes/learning-loop.md": {
-      "compressed_sha": "d30fc63302b3238d",
-      "bytes": 3795,
-      "est_tokens": 949,
+      "compressed_sha": "8a17e9d4e7309a3c",
+      "bytes": 4012,
+      "est_tokens": 1003,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/model-budget-resets.md": {
       "compressed_sha": "f5d5f06af4db873d",
@@ -525,11 +525,11 @@
       "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/owner-replies.md": {
-      "compressed_sha": "03f31bc888a5c24f",
-      "bytes": 3347,
-      "est_tokens": 837,
+      "compressed_sha": "51c6897bf5fd8002",
+      "bytes": 3369,
+      "est_tokens": 843,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
       "compressed_sha": "d53ece3e4f770044",

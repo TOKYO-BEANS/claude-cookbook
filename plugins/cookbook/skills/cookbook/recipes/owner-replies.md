@@ -29,4 +29,4 @@ Pick whichever layout scans fastest for the context:
 
 ## Weekly drift check
 
-`scripts/agent-log/digest.mjs` summarizes weekly owner-facing reply lengths (Claude Code archive: `median`, `p90`, `max`) and spotlights the longest outlier replies (`>= 1,500` chars; a review signal, NOT a hard limit). Weekly lessons ([learning-loop.md](learning-loop.md)) checks whether recurring walls of text trace to a verbose template, scheduled-task prompt, or dumping details that belong behind a link.
+`scripts/agent-log/digest.mjs` summarizes weekly owner-facing reply lengths (Claude Code & Antigravity/Gemini archives: `median`, `p90`, `max`) and spotlights the longest outlier replies (`>= 1,500` chars; a review signal, NOT a hard limit). Weekly lessons ([learning-loop.md](learning-loop.md)) checks whether recurring walls of text trace to a verbose template, scheduled-task prompt, or dumping details that belong behind a link.

@@ -1,10 +1,11 @@
-// The weekly review's input (recipes/learning-loop.md): from the archived Claude Code sessions
-// of the last N days, the signals a lesson is made of, in Markdown files small enough for one
-// read each: tool errors that came back in more than one session, assistant reply-length
-// outliers (recipes/owner-replies.md), and what the owner typed.
+// The weekly review's input (recipes/learning-loop.md): from the archived Claude Code and
+// Antigravity/Gemini sessions of the last N days, the signals a lesson is made of, in
+// Markdown files small enough for one read each: tool errors that came back in more than
+// one session, assistant reply-length outliers (recipes/owner-replies.md), and what the
+// owner typed.
 // A week too long for one file goes on in `<date>-2.md` and on, split between sessions; the
 // script prints every file's path. Nothing is cut away (a cut first lost three days).
-// It reads the archive (already masked), never ~/.claude. No model takes part.
+// It reads the archive (already masked), never ~/.claude or ~/.t3. No model takes part.
 // Usage: node digest.mjs [--days 7] [--archive <folder>] [--out <file>]
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -31,16 +32,89 @@ export function signature(tool, text) {
   return `${tool}: ${clip(t, 140)}`;
 }
 
+const HARNESS_PREFIX = /^(<|\[Request interrupted|Caveat:|This session is being continued|The following is a <SYSTEM_MESSAGE>)/;
+
+function stripTag(s, tag) {
+  const open = `<${tag}>`, close = `</${tag}>`;
+  let out = s;
+  for (let i = out.indexOf(open); i >= 0; i = out.indexOf(open, i)) {
+    const j = out.indexOf(close, i + open.length);
+    if (j < 0) break;
+    out = out.slice(0, i) + out.slice(j + close.length);
+  }
+  return out;
+}
+
+function extractAntigravityUserText(content) {
+  const raw = textOf(content);
+  if (!raw) return "";
+  const cleaned = stripTag(stripTag(raw, "t3_code_instructions"), "runtime_info");
+  const lowerStart = cleaned.indexOf("<user_request>");
+  const lowerEnd = cleaned.lastIndexOf("</user_request>");
+  if (lowerStart >= 0 && lowerEnd > lowerStart) {
+    return cleaned.slice(lowerStart + "<user_request>".length, lowerEnd);
+  }
+  const upperStart = cleaned.indexOf("<USER_REQUEST>");
+  const upperEnd = cleaned.lastIndexOf("</USER_REQUEST>");
+  if (upperStart >= 0 && upperEnd > upperStart) {
+    return cleaned.slice(upperStart + "<USER_REQUEST>".length, upperEnd);
+  }
+  return cleaned;
+}
+
+const stripAntigravityHeader = (s) => (typeof s === "string" ? s.replace(/^(?:(?:Created|Completed) At:[^\n]*\n)+/, "").trim() : "");
+
+function extractCommandExitError(content) {
+  const body = stripAntigravityHeader(content);
+  if (/^Command exited with code [1-9]\d*\./.test(body)) return body;
+  if (/^The tool's output was truncated/.test(body)) {
+    const m = /^Command exited with code (\d+)\./m.exec(body);
+    if (m && m[1] !== "0") return body.slice(m.index);
+  }
+  return "";
+}
+
 /** Signals of one session's records: { project, session, start, errors: [{tool, text, sig}], owner: [text], replies: [{chars, lines, preview}] }. */
 export function sessionSignals(records, { project = "", session = "" } = {}) {
   const tools = new Map();
+  let pendingTools = [];
   const assistantTurns = new Map();
   const assistantOrder = [];
   const out = { project, session, start: null, errors: [], owner: [], replies: [] };
   for (let i = 0; i < records.length; i += 1) {
     const r = records[i];
     if (!r || typeof r !== "object") continue;
-    if (!out.start && r.timestamp) out.start = r.timestamp;
+    if (!out.start && (r.timestamp || r.created_at)) out.start = r.timestamp || r.created_at;
+    if (r.type === "PLANNER_RESPONSE") {
+      const calls = Array.isArray(r.tool_calls) ? r.tool_calls : [];
+      pendingTools = calls.map((tc) => (typeof tc?.name === "string" && tc.name.trim() ? tc.name.trim() : "unknown"));
+      if (r.status !== "ERROR" && r.status !== "CANCELED" && calls.length === 0 && typeof r.content === "string" && r.content.trim()) {
+        const text = r.content.trim();
+        out.replies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
+      }
+      continue;
+    }
+    if (r.type === "GENERIC") {
+      const tool = pendingTools.length ? pendingTools.shift() : "unknown";
+      if (r.status === "ERROR" || (typeof r.error === "string" && r.error.trim())) {
+        const text = typeof r.error === "string" && r.error.trim() ? r.error : stripAntigravityHeader(r.content);
+        out.errors.push({ tool, text: clip(oneLine(text), 300), sig: signature(tool, text) });
+      } else if (typeof r.content === "string") {
+        const errText = extractCommandExitError(r.content);
+        if (errText) {
+          const cmdTool = tool === "unknown" ? "run_command" : tool;
+          out.errors.push({ tool: cmdTool, text: clip(oneLine(errText), 300), sig: signature(cmdTool, errText) });
+        }
+      }
+      continue;
+    }
+    if (r.type === "USER_INPUT") {
+      if (r.source === "SYSTEM") continue;
+      const typed = oneLine(extractAntigravityUserText(r.content));
+      if (!typed || HARNESS_PREFIX.test(typed)) continue;
+      out.owner.push(clip(typed, 400));
+      continue;
+    }
     const content = r.message?.content;
     if (r.type === "assistant") {
       if (Array.isArray(content)) {
@@ -74,7 +148,7 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
     }
     const typed = oneLine(textOf(content));
     // Harness text, slash-command wrappers and system notes are not the owner's words.
-    if (!typed || /^(<|\[Request interrupted|Caveat:|This session is being continued)/.test(typed)) continue;
+    if (!typed || HARNESS_PREFIX.test(typed)) continue;
     out.owner.push(clip(typed, 400));
   }
   for (const key of assistantOrder) {
@@ -86,15 +160,40 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
   return out;
 }
 
-function* archivedSessions(archive, since) {
+function parseArchiveKey(key) {
+  if (key.includes("/subagents/")) return null;
+  const parts = key.split("/");
+  if (parts.some((p) => !p || p === "." || p === "..")) return null;
+  if (key.startsWith("claude/")) {
+    if (parts.length < 3 || !parts.at(-1).endsWith(".jsonl")) return null;
+    return { project: parts[1], session: parts.at(-1).replace(/\.jsonl$/, "") };
+  }
+  if (key.startsWith("antigravity/")) {
+    if (parts.length === 3) {
+      const [, scope, file] = parts;
+      if (!file.endsWith(".jsonl")) return null;
+      if (file === "transcript.jsonl") return { project: "antigravity", session: scope };
+      const label = scope === "default" ? "antigravity" : `antigravity/${scope.length > 16 ? scope.slice(0, 8) : scope}`;
+      return { project: label, session: file.replace(/\.jsonl$/, "") };
+    }
+    if (parts.length > 3 && parts.at(-1) === "transcript.jsonl") {
+      const sg = parts.indexOf(".system_generated");
+      return { project: "antigravity", session: sg > 1 ? parts[sg - 1] : parts[1] };
+    }
+  }
+  return null;
+}
+
+export function* archivedSessions(archive, since) {
   const index = JSON.parse(readFileSync(join(archive, "index.json"), "utf8"));
   for (const [key, meta] of Object.entries(index)) {
-    if (!key.startsWith("claude/") || meta.mtimeMs < since || key.includes("/subagents/")) continue;
-    const [, project, file] = key.split("/");
+    if (meta.mtimeMs < since) continue;
+    const parsed = parseArchiveKey(key);
+    if (!parsed) continue;
     const text = zstdDecompressSync(readFileSync(join(archive, `${key}.zst`))).toString("utf8");
     const records = [];
     for (const line of text.split("\n")) { try { if (line) records.push(JSON.parse(line)); } catch { /* a cut line */ } }
-    yield sessionSignals(records, { project, session: file.replace(/\.jsonl$/, "") });
+    yield sessionSignals(records, parsed);
   }
 }
 

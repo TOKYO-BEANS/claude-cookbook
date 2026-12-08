@@ -1,13 +1,14 @@
 // Run by `npm test` (node --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
-import { archiveAll, cleanTranscript } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs";
+import { archiveAll, cleanTranscript, defaultSources, discoverAntigravitySources, parseArgs, scopeForRoot } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs";
 import { resolveArchive, run } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/agent-log-nightly.mjs";
-import { LONG_REPLY_CHARS, buildDigest, digestParts, replyLengthStats, sessionSignals, signature } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
+import { LONG_REPLY_CHARS, archivedSessions, buildDigest, digestParts, replyLengthStats, sessionSignals, signature } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
+import { shapesIn } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
 
 // Built at run time so no credential shape sits in this file.
 const fakeToken = "ghp_" + "a1B2".repeat(9);
@@ -206,4 +207,351 @@ test("resolveArchive finds the user's plugin and refuses one outside ~/.claude/p
     assert.equal(note.ok, false);
     assert.match(note.error, /outside/);
   } finally { for (const h of [inside, outside, missing]) rmSync(h, { recursive: true, force: true }); }
+});
+
+// Synthetic Antigravity transcript helpers (all secrets built at run time).
+const agRecord = (fields) => JSON.stringify({ created_at: "2026-12-08T10:00:00Z", status: "DONE", ...fields });
+const writeAgTranscript = (brainDir, convId, lines) => {
+  const logsDir = join(brainDir, convId, ".system_generated", "logs");
+  mkdirSync(logsDir, { recursive: true });
+  const file = join(logsDir, "transcript.jsonl");
+  writeFileSync(file, lines.join("\n"));
+  return file;
+};
+
+test("discoverAntigravitySources and archiveAll archive only transcript.jsonl, never auth/OAuth/sibling files or symlinks", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-log-ag-"));
+  try {
+    const profile = "profile0123456789abcdef";
+    const acpDir = join(home, ".t3", "userdata", "providers", "antigravity", profile, "antigravity-acp");
+    const brainDir = join(acpDir, "brain");
+    const convId = "11111111-2222-3333-4444-555555555555";
+    const canaryA = "CANARY_OAUTH_FILE_DO_NOT_READ";
+    const canaryB = "CANARY_SIBLING_JSONL_DO_NOT_READ";
+    const canaryC = "CANARY_FULL_TRANSCRIPT_DO_NOT_READ";
+    const canaryD = "CANARY_SYMLINK_DO_NOT_READ";
+
+    const file = writeAgTranscript(brainDir, convId, [
+      agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: `<USER_REQUEST><user_request>check token ${fakeToken}</user_request></USER_REQUEST>` }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", content: "Done.", thought_signature: "sig" + "z".repeat(40), image: "data:image/png;base64," + "A".repeat(1500) }),
+    ]);
+
+    // Sibling auth/OAuth/credential/non-transcript files that MUST NEVER be read or archived.
+    writeFileSync(join(acpDir, "antigravity-oauth-token"), canaryA);
+    writeFileSync(join(acpDir, "auth.json"), JSON.stringify({ token: canaryA }));
+    writeFileSync(join(acpDir, "credentials.json"), JSON.stringify({ token: canaryA }));
+    writeFileSync(join(brainDir, "rogue.jsonl"), JSON.stringify({ text: canaryB }));
+    writeFileSync(join(brainDir, convId, ".system_generated", "logs", "transcript_full.jsonl"), JSON.stringify({ text: canaryC }));
+    mkdirSync(join(brainDir, convId, "scratch"), { recursive: true });
+    writeFileSync(join(brainDir, convId, "scratch", "notes.jsonl"), JSON.stringify({ text: canaryB }));
+
+    // Symlinked transcript and symlinked conversation dir MUST NEVER be followed.
+    const outsideTarget = join(home, "outside.jsonl");
+    writeFileSync(outsideTarget, JSON.stringify({ text: canaryD }));
+    const linkConvLogs = join(brainDir, "22222222-2222-3333-4444-555555555555", ".system_generated", "logs");
+    mkdirSync(linkConvLogs, { recursive: true });
+    symlinkSync(outsideTarget, join(linkConvLogs, "transcript.jsonl"));
+    symlinkSync(join(brainDir, convId), join(brainDir, "33333333-2222-3333-4444-555555555555"));
+
+    const discovered = discoverAntigravitySources(home);
+    assert.equal(discovered.length, 1);
+    assert.equal(discovered[0].scope, profile);
+
+    const dest = join(home, "archive");
+    const first = archiveAll({ sources: defaultSources(home), dest });
+    assert.equal(first.copied, 1);
+    assert.equal(first.skipped, 0);
+    assert.equal(statSync(dest).mode & 0o777, 0o700);
+
+    const stored = join(dest, "antigravity", profile, `${convId}.jsonl.zst`);
+    assert.equal(statSync(join(dest, "antigravity", profile)).mode & 0o777, 0o700);
+    assert.equal(statSync(stored).mode & 0o777, 0o600);
+
+    const unpacked = zstdDecompressSync(readFileSync(stored)).toString("utf8");
+    assert.ok(!unpacked.includes(fakeToken));
+    assert.ok(!unpacked.includes("A".repeat(1000)));
+    assert.ok(unpacked.includes("<dropped>"));
+    assert.ok(unpacked.includes("<image-dropped>"));
+    for (const canary of [canaryA, canaryB, canaryC, canaryD]) assert.ok(!unpacked.includes(canary));
+
+    const indexText = readFileSync(join(dest, "index.json"), "utf8");
+    assert.deepEqual(Object.keys(JSON.parse(indexText)), [`antigravity/${profile}/${convId}.jsonl`]);
+
+    // Idempotent re-run skips unchanged archive; growth re-copies.
+    const second = archiveAll({ sources: defaultSources(home), dest });
+    assert.deepEqual([second.copied, second.skipped], [0, 1]);
+
+    writeFileSync(file, `${readFileSync(file, "utf8")}\n${agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", content: "Updated." })}`);
+    utimesSync(file, new Date(), new Date(Date.now() + 5000));
+    const third = archiveAll({ sources: defaultSources(home), dest });
+    assert.deepEqual([third.copied, third.skipped], [1, 0]);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("configurable antigravity root supports app-data and brain dirs, keeps stable keys across root order/count, and refuses symlinked roots", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-log-ag-cfg-"));
+  try {
+    const appData = join(home, "custom-app-data");
+    const brain = join(appData, "brain");
+    const appData2 = join(home, "second-app-data");
+    const brain2 = join(appData2, "brain");
+    writeAgTranscript(brain, "aaaa1111", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hello" })]);
+    writeAgTranscript(brain2, "bbbb2222", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "world" })]);
+
+    const expectedScope1 = scopeForRoot(appData);
+    assert.equal(expectedScope1, scopeForRoot(brain), "app-data and brain paths resolve to the same stable scope");
+
+    const dest1 = join(home, "archive-app");
+    const r1 = archiveAll({ sources: defaultSources(home, { antigravityRoots: [appData] }), dest: dest1 });
+    assert.equal(r1.copied, 1);
+    assert.equal(statSync(join(dest1, "antigravity", expectedScope1, "aaaa1111.jsonl.zst")).mode & 0o777, 0o600);
+
+    // Adding a second root or swapping root order never duplicates or re-copies the first root.
+    const r1b = archiveAll({ sources: defaultSources(home, { antigravityRoots: [appData2, appData] }), dest: dest1 });
+    assert.deepEqual([r1b.copied, r1b.skipped], [1, 1]);
+    const idxKeys = Object.keys(JSON.parse(readFileSync(join(dest1, "index.json"), "utf8")));
+    assert.equal(idxKeys.length, 2);
+
+    const dest2 = join(home, "archive-brain");
+    const r2 = archiveAll({ sources: [{ name: "antigravity", root: brain }], dest: dest2 });
+    assert.equal(r2.copied, 1);
+    assert.equal(statSync(join(dest2, "antigravity", expectedScope1, "aaaa1111.jsonl.zst")).mode & 0o777, 0o600);
+
+    // Symlinked brain folder (with or without trailing slash) and symlinked app-data root are refused safely.
+    const linkedApp = join(home, "linked-app");
+    mkdirSync(linkedApp, { recursive: true });
+    symlinkSync(brain, join(linkedApp, "brain"));
+    const dest3 = join(home, "archive-linked");
+    const r3 = archiveAll({ sources: defaultSources(home, { antigravityRoots: [linkedApp] }), dest: dest3 });
+    assert.equal(r3.copied, 0);
+
+    const linkedBrain = join(home, "linked-brain");
+    symlinkSync(brain, linkedBrain);
+    const dest4 = join(home, "archive-linked-slash");
+    const r4 = archiveAll({ sources: [{ name: "antigravity", root: `${linkedBrain}/` }], dest: dest4 });
+    assert.equal(r4.copied, 0);
+
+    const linkedParent = join(home, "linked-parent");
+    symlinkSync(appData, linkedParent);
+    const dest5 = join(home, "archive-linked-parent");
+    const r5 = archiveAll({ sources: defaultSources(home, { antigravityRoots: [linkedParent] }), dest: dest5 });
+    assert.equal(r5.copied, 0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("distinct long or symbol-differing Antigravity profile and conversation names never collide", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-log-ag-uniq-"));
+  try {
+    const prefix = "a".repeat(65);
+    const p1 = `${prefix}-one`;
+    const p2 = `${prefix}-two`;
+    const p3 = "team alpha";
+    const p4 = "team:alpha";
+    for (const [profile, marker] of [[p1, "m1"], [p2, "m2"], [p3, "m3"], [p4, "m4"]]) {
+      const brain = join(home, ".t3", "userdata", "providers", "antigravity", profile, "antigravity-acp", "brain");
+      writeAgTranscript(brain, "conv-shared", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: marker })]);
+    }
+    const convBrain = join(home, ".t3", "userdata", "providers", "antigravity", "shortprof", "antigravity-acp", "brain");
+    writeAgTranscript(convBrain, `${prefix}-c1`, [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c1" })]);
+    writeAgTranscript(convBrain, `${prefix}-c2`, [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c2" })]);
+    writeAgTranscript(convBrain, "conv space", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c3" })]);
+    writeAgTranscript(convBrain, "conv:space", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c4" })]);
+
+    const dest = join(home, "archive");
+    const r = archiveAll({ sources: defaultSources(home), dest });
+    assert.equal(r.copied, 8, "every distinct profile and conversation writes its own archive");
+    const keys = Object.keys(JSON.parse(readFileSync(join(dest, "index.json"), "utf8")));
+    assert.equal(keys.length, 8);
+    assert.equal(new Set(keys).size, 8);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("parseArgs parses --dest and repeated --antigravity-root without swallowing adjacent flags", () => {
+  assert.deepEqual(
+    parseArgs(["--dest", "/tmp/out", "--antigravity-root", "/a", "--antigravity-root", "/b"]),
+    { dest: "/tmp/out", antigravityRoots: ["/a", "/b"] },
+  );
+  assert.deepEqual(
+    parseArgs(["--dest", "--antigravity-root", "/a", "--antigravity-root"]),
+    { dest: undefined, antigravityRoots: ["/a"] },
+  );
+  assert.deepEqual(parseArgs(["--dest"]), { dest: undefined, antigravityRoots: [] });
+});
+
+test("digest parses archived Antigravity sessions alongside Claude while staying compatible with Codex archives", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-log-digest-"));
+  try {
+    // 1. Claude session
+    const claudeProj = join(home, ".claude", "projects", "demo-proj");
+    mkdirSync(claudeProj, { recursive: true });
+    writeFileSync(join(claudeProj, "claudes1.jsonl"), [
+      assistant([{ type: "tool_use", id: "t1", name: "edit_file", input: {} }], { id: "cm1" }),
+      user([{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "Target not found in /tmp/demo/a.mjs at line 10" }]),
+      user("please fix the build"),
+      assistant([{ type: "text", text: "Fixed and verified." }], { id: "cm2" }),
+    ].join("\n"));
+
+    // 2. Codex session (archived, ignored gracefully by digest)
+    const codexDir = join(home, ".codex", "sessions", "2026");
+    mkdirSync(codexDir, { recursive: true });
+    writeFileSync(join(codexDir, "codex1.jsonl"), JSON.stringify({ type: "event", message: "hello" }));
+
+    // 3. Two Antigravity sessions sharing a recurring edit_file error and run_command exit error
+    const brain = join(home, ".t3", "userdata", "providers", "antigravity", "abc1234567890def0123456789abcdef", "antigravity-acp", "brain");
+    const longReply = "Detailed summary line. ".repeat(80).trim();
+    writeAgTranscript(brain, "agconv01-uuid", [
+      agRecord({ type: "SYSTEM_MESSAGE", source: "SYSTEM", content: "System boot" }),
+      agRecord({
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-12-08T09:00:00Z",
+        content: "<USER_REQUEST><t3_code_instructions>Boilerplate mentions <user_request> tags</t3_code_instructions>\n<user_request>Update parser tests</user_request><runtime_info>meta</runtime_info></USER_REQUEST>",
+      }),
+      agRecord({
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-12-08T09:00:00Z",
+        content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.",
+      }),
+      agRecord({
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        content: "Checking files now.",
+        tool_calls: [{ name: "edit_file", args: {} }, { name: "run_command", args: {} }, { name: "run_command", args: {} }],
+      }),
+      agRecord({ type: "GENERIC", source: "MODEL", status: "ERROR", error: "Target not found in /tmp/demo/b.mjs at line 42", content: "Created At: 2026-12-08T09:00:01Z\nEncountered error" }),
+      agRecord({ type: "GENERIC", source: "MODEL", status: "DONE", content: "Created At: 2026-12-08T09:00:02Z\nCompleted At: 2026-12-08T09:00:03Z\nCommand exited with code 2.\n\nCommand output:\nmissing script" }),
+      // Truncated exit-0 output whose stdout mentions exit code 1 MUST NOT be treated as an error.
+      agRecord({ type: "GENERIC", source: "MODEL", status: "DONE", content: "Created At: 2026-12-08T09:00:04Z\nThe tool's output was truncated.\nCommand exited with code 0.\nCommand output:\nCommand exited with code 1." }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", status: "ERROR", content: "API overloaded" }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", status: "CANCELED", content: "Canceled turn" }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", thinking: "internal thought only" }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", content: longReply }),
+    ]);
+    writeAgTranscript(brain, "agconv02-uuid", [
+      agRecord({
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-12-08T11:00:00Z",
+        content: "<USER_REQUEST>Run verification suite</USER_REQUEST>",
+      }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", tool_calls: [{ name: "run_command", args: {} }] }),
+      agRecord({ type: "GENERIC", source: "MODEL", status: "DONE", content: "Created At: 2026-12-08T11:00:01Z\nThe tool's output was truncated.\nCommand exited with code 1.\n\nCommand output:\nmissing script" }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", content: "All checks green." }),
+    ]);
+
+    const dest = join(home, "archive");
+    const archived = archiveAll({ sources: defaultSources(home), dest });
+    assert.equal(archived.copied, 4);
+
+    const sessions = [...archivedSessions(dest, 0)];
+    assert.equal(sessions.length, 3, "Claude + 2 Antigravity sessions parsed; Codex skipped cleanly");
+
+    const ag1 = sessions.find((s) => s.session === "agconv01-uuid");
+    assert.ok(ag1);
+    assert.equal(ag1.project, "antigravity/abc12345");
+    assert.deepEqual(ag1.owner, ["Update parser tests"]);
+    assert.deepEqual(ag1.errors.map((e) => e.tool), ["edit_file", "run_command"]);
+    assert.equal(ag1.replies.length, 1);
+    assert.equal(ag1.replies[0].chars, longReply.length);
+
+    const ag2 = sessions.find((s) => s.session === "agconv02-uuid");
+    assert.ok(ag2);
+    assert.deepEqual(ag2.owner, ["Run verification suite"]);
+    assert.deepEqual(ag2.errors.map((e) => e.tool), ["run_command"]);
+    assert.equal(ag2.replies.length, 1);
+
+    const md = buildDigest(sessions, { days: 7, now: Date.parse("2026-12-08T12:00:00Z") });
+    // edit_file error clusters across Claude + Antigravity; run_command clusters across both Antigravity sessions.
+    assert.match(md, /2 sessions, 2 times.*edit_file: target not found/);
+    assert.match(md, /2 sessions, 2 times.*run_command: command exited with code #/);
+    assert.match(md, /3 owner-facing replies:/);
+    assert.match(md, /antigravity\/abc12345 agconv01/);
+    assert.match(md, /- Update parser tests/);
+    assert.match(md, /- Run verification suite/);
+    assert.doesNotMatch(md, /Boilerplate instructions/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("Proof Gate 1 redaction check: decompressed .jsonl.zst archives have zero secret matches while seeded canary is caught", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-log-pg1-"));
+  try {
+    // Build synthetic multi-shape credentials at runtime (no literal secrets in source).
+    const ghSecret = "ghp_" + "Zx9Q".repeat(9);
+    const googleSecret = "AIza" + "Ab12Cd34Ef56Gh78Ij90Kl12Mn34Op56Qr7";
+    const anthropicSecret = "sk-ant-" + "k9M2".repeat(7);
+    const awsSecret = "AKIA" + "9X8Y7Z6W5V4U3T2S";
+    const bearerSecret = "Bearer " + "Ab34Cd56Ef78Gh90Ij12Kl34";
+    const jwtSecret = ["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiIxMjM0NTY3In0", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"].join(".");
+    const assignedSecret = "api_" + "key=" + "Ab12Cd34".repeat(3);
+    const canarySecret = "ghp_" + "CaNaRy78".repeat(5);
+
+    const brain = join(home, "app", "brain");
+    writeAgTranscript(brain, "pg1-conv-01", [
+      agRecord({
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        conversation_id: "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        content: `<USER_REQUEST><user_request>Use ${ghSecret} and ${googleSecret} and ${anthropicSecret}</user_request></USER_REQUEST>`,
+      }),
+      agRecord({
+        type: "GENERIC",
+        source: "MODEL",
+        status: "ERROR",
+        error: `Auth failed with ${awsSecret}, ${bearerSecret}, token=${jwtSecret}`,
+        content: assignedSecret,
+      }),
+    ]);
+
+    const dest = join(home, "archive");
+    const r = archiveAll({ sources: [{ name: "antigravity", root: brain }], dest });
+    assert.equal(r.copied, 1);
+
+    // Same scanner applied to every decompressed archive and to the seeded canary.
+    const ID_FIELDS = new Set(["id", "uuid", "parentUuid", "leafUuid", "sessionId", "session_id", "conversationId", "conversation_id", "tool_use_id", "toolUseID", "requestId", "promptId", "call_id", "turn_id"]);
+    const scanTranscriptSecrets = (text) => {
+      const hits = [];
+      const walkVal = (val, key = "") => {
+        if (typeof val === "string") {
+          const found = shapesIn(val).filter((s) => !(ID_FIELDS.has(key) && s === "long-random"));
+          if (found.length) hits.push({ key, shapes: found });
+        } else if (Array.isArray(val)) {
+          for (const item of val) walkVal(item, key);
+        } else if (val && typeof val === "object") {
+          for (const [k, v] of Object.entries(val)) walkVal(v, k);
+        }
+      };
+      for (const line of text.split("\n")) {
+        if (!line.trim()) continue;
+        try { walkVal(JSON.parse(line)); } catch {
+          const found = shapesIn(line);
+          if (found.length) hits.push({ key: "<raw>", shapes: found });
+        }
+      }
+      return hits;
+    };
+
+    const zstFiles = [];
+    const collectZst = (dir) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const p = join(dir, e.name);
+        if (e.isDirectory()) collectZst(p);
+        else if (e.isFile() && e.name.endsWith(".jsonl.zst")) zstFiles.push(p);
+      }
+    };
+    collectZst(dest);
+    assert.equal(zstFiles.length, 1);
+
+    const decompressed = zstdDecompressSync(readFileSync(zstFiles[0])).toString("utf8");
+    assert.deepEqual(scanTranscriptSecrets(decompressed), [], "decompressed archive must have zero secret matches");
+    for (const s of [ghSecret, googleSecret, anthropicSecret, awsSecret, jwtSecret]) {
+      assert.ok(!decompressed.includes(s));
+    }
+
+    // Seed canary secret into a copy and verify the exact same scanner catches it.
+    const seeded = `${decompressed}\n${agRecord({ type: "USER_INPUT", content: `leaked ${canarySecret}` })}`;
+    const canaryHits = scanTranscriptSecrets(seeded);
+    assert.ok(canaryHits.length > 0, "seeded canary secret must be caught by the same scanner");
+    assert.ok(canaryHits.some((h) => h.shapes.includes("github-token")));
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });
