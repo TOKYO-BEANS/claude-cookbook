@@ -19,11 +19,16 @@ Lean 4 (`leanprover/lean4`, Apache-2.0) = proof assistant & programming language
 - **State limits in model file:** what is not modelled & what is not proved (why: else green check is read as more than it is).
 - **Vetted 8 December 2026:** Lean 4.36.0 (published 16 November 2026), archive SHA-256 `2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb`.
   - `binary-vet.sh` stops on archive's 13 library links (all point inside archive) -> 3 scanners run by hand w/ its flags on unpacked release & source tag.
-  - OSV-Scanner: exit 128, no package sources found, in both = NO result, NOT clean.
+  - OSV-Scanner: exit 128, no package sources found, in both = NO result, NOT clean -> bundled libraries read by hand (below) & no-result put to owner.
   - Gitleaks: 25 `generic-api-key` matches in release, 28 in source tag, every one in Lean source text.
   - Trivy: release 0 vulnerabilities, 0 secrets (0 language files parsed); source tag 3 misconfigurations in `.gitpod.Dockerfile` (file not in release).
-  - Read by hand: release ships OpenSSL 3.6.0 as static libraries (known CVEs: 3 high, 10 moderate, 48 low, all fixed by 3.6.5) & zlib 1.2.11 (CVE-2018-25032, CVE-2022-37434), used by bundled linker. Lean's own programs & the model program we build hold no OpenSSL code.
+  - Read by hand (`strings`, `nm`, `readelf`; CVE lookup in public advisory lists by name & version = NOT a scanner result):
+    - OpenSSL 3.6.0, static libraries: known CVEs 3 high, 10 moderate, 48 low, all fixed by 3.6.5. Lean's own programs & the model program we build hold no OpenSSL code.
+    - zlib 1.2.11 (CVE-2018-25032, CVE-2022-37434), used by bundled linker.
+    - libuv 1.48.0, linked into the model program: its 1 published GitHub advisory (CVE-2024-24806) is fixed in 1.48.0 = not affected by it.
+    - GMP 6.3.0: CVE-2021-43618 affects through 6.2.1; no CVE found naming 6.3.0.
+    - LLVM/clang/lld 23.1 (bundled compiler & linker): CVE-2026-13573 & CVE-2026-13574 (low, local, crafted input file) listed for LLVM up to 22.1.6, disputed by LLVM as outside its security scope; records say nothing about 23.1 (neither affected nor fixed). 8 older CVEs (2023, medium, disputed) are crashes of MLIR passes; Lean ships no MLIR tools.
   - Depot sandbox run: install asked only `github.com` & `release-assets.githubusercontent.com`; run made no connection, wrote no file outside project, left no process.
-  - Owner accepted these findings 8 December 2026 for Lean 4.36.0, for CI check in Depot ONLY. Records: `~/.local/share/vetting/lean-4.36.0/` on Spine server.
-- **Update:** new version = new vetting (3 scanners + Depot sandbox run) on release >24 h old. Any finding -> owner accepts THAT version's findings before use, even if they match those accepted for 4.36.0. Then version & SHA-256 change in using repo's check script via PR there. NEVER a release candidate.
+  - Owner accepted 8 December 2026, for Lean 4.36.0 & CI check in Depot ONLY, in 2 dialogs: (1) Gitleaks, Trivy, OpenSSL & zlib findings; (2) OSV-Scanner no-result w/ hand reading of libuv, GMP & LLVM in its place. Records: `~/.local/share/vetting/lean-4.36.0/` on Spine server.
+- **Update:** new version = new vetting (3 scanners + Depot sandbox run) on release >24 h old, PLUS hand reading of every bundled library's version & its CVEs (why: scanners parse no package list in a compiler release, so their pass covers none of the bundled C libraries). Scanner no-result -> owner reviews it before use. Any finding -> owner accepts THAT version's findings before use, even if they match those accepted for 4.36.0. Then version & SHA-256 change in using repo's check script via PR there. NEVER a release candidate.
 - **Measured (2 vCPU):** download 2-5 s, unpack 3.3 s, build of model & proofs 3.3 s, whole Spine check 19 s.
