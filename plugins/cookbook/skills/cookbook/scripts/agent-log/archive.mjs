@@ -1,29 +1,85 @@
-// The agent log's archive (recipes/learning-loop.md): every Claude Code and Codex session
-// transcript, copied into ~/.local/share/agent-log/ outside ~/.claude, with every credential
-// shape masked on the way (agentshield/sanitize.mjs maskText) and image data dropped, then
-// compressed with zstd. A session that grew since the last run is copied again in full.
+// The agent log's archive (recipes/learning-loop.md): every Claude Code, Codex, and
+// Antigravity/Gemini session transcript, copied into ~/.local/share/agent-log/ outside
+// ~/.claude and ~/.t3, with every credential shape masked on the way
+// (agentshield/sanitize.mjs maskText) and image data dropped, then compressed with zstd.
+// A session that grew since the last run is copied again in full.
 // No model takes part and nothing leaves this machine.
-// Usage: node archive.mjs [--dest <folder>]   (the nightly timer runs it through its launcher)
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+// Usage: node archive.mjs [--dest <folder>] [--antigravity-root <folder>]
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { maskText, shapesIn } from "../agentshield/sanitize.mjs";
 
+const safeScope = (name) => String(name ?? "").replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+$/, "_").slice(0, 64) || "default";
+
+function resolveBrainDir(root) {
+  if (typeof root !== "string" || !root) return null;
+  const resolved = resolve(root);
+  try {
+    const rootSt = lstatSync(resolved);
+    if (rootSt.isSymbolicLink() || !rootSt.isDirectory()) return null;
+  } catch { return null; }
+  if (basename(resolved) === "brain") return resolved;
+  const sub = join(resolved, "brain");
+  try {
+    const st = lstatSync(sub);
+    if (st.isSymbolicLink()) return null;
+    if (st.isDirectory()) return sub;
+  } catch { /* fall through to resolved */ }
+  return resolved;
+}
+
+/** Discovers Antigravity brain dirs under ~/.t3/userdata/providers/antigravity without reading any auth/OAuth/credential files. */
+export function discoverAntigravitySources(home = homedir()) {
+  const base = join(home, ".t3", "userdata", "providers", "antigravity");
+  let entries;
+  try {
+    if (lstatSync(base).isSymbolicLink()) return [];
+    entries = readdirSync(base, { withFileTypes: true });
+  } catch { return []; }
+  const out = [];
+  for (const e of entries) {
+    if (e.isSymbolicLink() || !e.isDirectory()) continue;
+    const acpDir = join(base, e.name, "antigravity-acp");
+    const brainDir = join(acpDir, "brain");
+    try {
+      if (lstatSync(acpDir).isSymbolicLink()) continue;
+      const st = lstatSync(brainDir);
+      if (st.isSymbolicLink() || !st.isDirectory()) continue;
+    } catch { continue; }
+    out.push({ name: "antigravity", kind: "antigravity", scope: safeScope(e.name), root: brainDir });
+  }
+  return out.sort((a, b) => a.scope.localeCompare(b.scope));
+}
+
 export const defaultDest = (home = homedir()) => join(home, ".local", "share", "agent-log");
-export const defaultSources = (home = homedir()) => [
-  { name: "claude", root: join(home, ".claude", "projects") },
-  { name: "codex", root: join(home, ".codex", "sessions") },
-];
+export const defaultSources = (home = homedir(), { antigravityRoots } = {}) => {
+  const agSources = antigravityRoots === undefined
+    ? discoverAntigravitySources(home)
+    : (Array.isArray(antigravityRoots) ? antigravityRoots : [antigravityRoots])
+      .filter((r) => typeof r === "string" && r.trim())
+      .map((r, i, all) => ({
+        name: "antigravity",
+        kind: "antigravity",
+        scope: all.length === 1 ? "default" : `root-${i + 1}`,
+        root: resolveBrainDir(r),
+      }));
+  return [
+    { name: "claude", root: join(home, ".claude", "projects") },
+    { name: "codex", root: join(home, ".codex", "sessions") },
+    ...agSources,
+  ];
+};
 // Fields that only link records (a tool call to its result, a message to its parent): kept
 // as they are when they look like an id, so the digest can follow them. Every other string
 // is masked by shape.
-const ID_KEYS = new Set(["id", "uuid", "parentUuid", "leafUuid", "sessionId", "session_id", "tool_use_id", "toolUseID", "requestId", "promptId", "call_id", "turn_id"]);
+const ID_KEYS = new Set(["id", "uuid", "parentUuid", "leafUuid", "sessionId", "session_id", "conversationId", "conversation_id", "tool_use_id", "toolUseID", "requestId", "promptId", "call_id", "turn_id"]);
 const ID_VALUE = /^[A-Za-z0-9_.:-]{1,100}$/;
 // Bulk with no lesson in it: pictures pasted as base64, and the encrypted signature of a thinking block.
-const DROPPED_KEYS = new Set(["signature", "encrypted_content"]);
-const IMAGE = /^[A-Za-z0-9+/=]{1000,}$/;
+const DROPPED_KEYS = new Set(["signature", "encrypted_content", "thought_signature", "thoughtSignature"]);
+const IMAGE = /^(?:data:image\/[a-z0-9.+-]+;base64,)?[A-Za-z0-9+/=]{1000,}$/i;
 // A string this long is a tool result dump: its head is kept, the rest goes.
 const MAX_STRING = 100_000;
 
@@ -34,6 +90,34 @@ function* walk(dir) {
     const p = join(dir, e.name);
     if (e.isDirectory()) yield* walk(p);
     else if (e.isFile() && e.name.endsWith(".jsonl")) yield p;
+  }
+}
+
+// Strictly scans <brain>/<conversation>/.system_generated/logs/transcript.jsonl only:
+// never follows symlinks and never touches auth, OAuth, credential, or sibling files.
+function* walkAntigravity(root) {
+  const brainDir = resolveBrainDir(root);
+  if (!brainDir) return;
+  let entries;
+  try {
+    if (lstatSync(brainDir).isSymbolicLink()) return;
+    entries = readdirSync(brainDir, { withFileTypes: true });
+  } catch { return; }
+  for (const e of entries) {
+    if (e.isSymbolicLink() || !e.isDirectory()) continue;
+    const convDir = join(brainDir, e.name);
+    const sysDir = join(convDir, ".system_generated");
+    const logsDir = join(sysDir, "logs");
+    const transcript = join(logsDir, "transcript.jsonl");
+    try {
+      const sysSt = lstatSync(sysDir);
+      if (sysSt.isSymbolicLink() || !sysSt.isDirectory()) continue;
+      const logsSt = lstatSync(logsDir);
+      if (logsSt.isSymbolicLink() || !logsSt.isDirectory()) continue;
+      const st = lstatSync(transcript);
+      if (st.isSymbolicLink() || !st.isFile()) continue;
+    } catch { continue; }
+    yield { convId: safeScope(e.name), file: transcript };
   }
 }
 
@@ -65,6 +149,19 @@ export function cleanTranscript(text, counts = {}) {
   }).join("\n");
 }
 
+function* sourceFiles(source) {
+  if (source.kind === "antigravity" || source.name === "antigravity") {
+    const scope = safeScope(source.scope ?? "default");
+    for (const { convId, file } of walkAntigravity(source.root)) {
+      yield { key: `${source.name}/${scope}/${convId}.jsonl`, file };
+    }
+    return;
+  }
+  for (const file of walk(source.root)) {
+    yield { key: `${source.name}/${relative(source.root, file).replace(/\\/g, "/")}`, file };
+  }
+}
+
 /** Copies each new or grown transcript. Returns { copied, skipped, bytesIn, bytesOut, counts }. */
 export function archiveAll({ sources = defaultSources(), dest = defaultDest() } = {}) {
   mkdirSync(dest, { recursive: true, mode: 0o700 });
@@ -72,14 +169,14 @@ export function archiveAll({ sources = defaultSources(), dest = defaultDest() } 
   const indexPath = join(dest, "index.json");
   const index = existsSync(indexPath) ? JSON.parse(readFileSync(indexPath, "utf8")) : {};
   const result = { copied: 0, skipped: 0, bytesIn: 0, bytesOut: 0, counts: {} };
-  for (const { name, root } of sources) {
-    for (const file of walk(root)) {
-      const key = `${name}/${relative(root, file)}`;
+  for (const source of sources) {
+    for (const { key, file } of sourceFiles(source)) {
       const { size, mtimeMs } = statSync(file);
       if (index[key]?.size === size && index[key]?.mtimeMs === mtimeMs) { result.skipped += 1; continue; }
       const packed = zstdCompressSync(Buffer.from(cleanTranscript(readFileSync(file, "utf8"), result.counts)));
       const out = join(dest, `${key}.zst`);
       mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
+      chmodSync(dirname(out), 0o700);
       writeFileSync(`${out}.tmp`, packed, { mode: 0o600 });
       renameSync(`${out}.tmp`, out);
       index[key] = { size, mtimeMs, archivedAt: new Date().toISOString() };
@@ -91,9 +188,19 @@ export function archiveAll({ sources = defaultSources(), dest = defaultDest() } 
   return result;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const at = process.argv.indexOf("--dest");
-  const r = archiveAll(at > 0 ? { dest: process.argv[at + 1] } : {});
+  const agRoots = [];
+  for (let i = 2; i < process.argv.length - 1; i += 1) {
+    if (process.argv[i] === "--antigravity-root" && !process.argv[i + 1].startsWith("--")) {
+      agRoots.push(process.argv[i + 1]);
+      i += 1;
+    }
+  }
+  const opts = {};
+  if (at > 0 && process.argv[at + 1] && !process.argv[at + 1].startsWith("--")) opts.dest = process.argv[at + 1];
+  if (agRoots.length) opts.sources = defaultSources(undefined, { antigravityRoots: agRoots });
+  const r = archiveAll(opts);
   const masked = Object.entries(r.counts).map(([k, v]) => `${k} ${v}`).join(", ") || "none";
   console.log(`agent-log: ${r.copied} copied, ${r.skipped} unchanged; ${(r.bytesIn / 1e6).toFixed(1)} MB in, ${(r.bytesOut / 1e6).toFixed(1)} MB stored; masked: ${masked}`);
 }
