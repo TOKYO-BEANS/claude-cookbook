@@ -1,38 +1,36 @@
-# The `AI fix` Depot CI workflow: one fix commit for a pull request whose Depot
-# CI failed or whose AI review found a high or medium problem. Read README.md
-# in this folder first. The Stack Atlas standard writes this file to
-# .depot/workflows/ai-fix.yml and fix.mjs to .depot/ai-review/. Change them in
-# Stack Atlas, never by hand. Owner's yes, 20 November 2026.
+# The `AI fix` Depot CI workflow (standard v42: opt-in only): one fix commit
+# for a pull request explicitly labelled `run-ai-fix` whose Depot CI failed or
+# whose AI review found a high or medium problem. Read README.md in this folder
+# first. The Stack Atlas standard writes this file to .depot/workflows/ai-fix.yml
+# and fix.mjs to .depot/ai-review/. Change them in Stack Atlas, never by hand.
 #
-# - It runs after every run of the repository's CI and AI review workflows
-#   (and by hand, workflow_dispatch). The fixer is checked out at the default
-#   branch's head commit as GitHub's API names it, never at a ref from the
-#   event, so a pull request cannot change the fixer that holds the tokens. It reads
-#   the open pull requests itself, so it does not depend on the trigger's
-#   event fields (Depot documents only name, path and basepath).
+# - Standard v42 (owner's yes, 2 December 2026): retired the default
+#   `workflow_run` sweep (which caused ~50% of all Depot CI runs org-wide as
+#   no-op sweeps). Runs ONLY on manual `workflow_dispatch` from the default
+#   branch (no `pull_request` trigger, so a pull request can never rewrite the
+#   workflow that holds `contents: write` and the tokens), fixing only open
+#   same-repository pull requests explicitly labelled `run-ai-fix`.
+# - The fixer is checked out at the default branch's head commit as GitHub's
+#   API names it, never at a ref from the event, so a pull request cannot change
+#   the fixer that holds the tokens.
 # - Only pull requests from a branch of this repository, not drafts, not
-#   opened by a bot, without the label `no-ai-fix`. One attempt per head
-#   commit and at most three per pull request, recorded in one comment.
+#   opened by a bot, WITH the label `run-ai-fix` and WITHOUT the label
+#   `no-ai-fix`. One attempt per head commit and at most three per pull request,
+#   recorded in one comment. `decide()` pre-checks `protectedPath()` and
+#   `.ai-fix-protected` before installing or invoking the model.
 # - It never runs the pull request's code: one `claude -p` on the Claude plan
 #   reads and edits the head's files with five file tools, each limited to
 #   the checkout, whose git folder lives outside it; no shell. fix.mjs refuses
 #   a change to .depot/, .github/, .git, the standard's and agents' files,
 #   lint, scanner and test-runner settings, lockfiles, credential-shaped paths
 #   or text, removed test lines, suppressions and skipped tests.
-# - One commit, pushed without force with the job token (contents: write; the
-#   push starts CI like any push, probe of 20 November 2026). The commit needs
-#   a new AI review; nothing here merges.
-# - One run at a time (concurrency below): each run reads every open pull
-#   request, so a run that waits replaces the older waiting one.
-# - Secrets: CLAUDE_CODE_OAUTH_TOKEN_REVIEW (the AI review's plan token) and,
-#   optional, DEPOT_CI_LOGS_TOKEN (a Depot token that reads CI logs; a job's
-#   own Depot token cannot). Without the second, a CI failure is recorded as
-#   not fixable here and only review findings are fixed.
+# - One commit, pushed without force with the job token (contents: write). The
+#   commit needs a new AI review; nothing here merges.
+# - One run at a time (concurrency below).
+# - Secrets: CLAUDE_CODE_OAUTH_TOKEN_REVIEW (optional; required only when
+#   `run-ai-fix` is used) and, optional, DEPOT_CI_LOGS_TOKEN (reads CI logs).
 name: AI fix
 on:
-  workflow_run:
-    workflows: [.depot/workflows/ci.yml, .depot/workflows/ai-review.yml]
-    types: [completed]
   workflow_dispatch:
 permissions:
   contents: read
@@ -54,8 +52,7 @@ jobs:
         with:
           node-version: "24"
       # The fixer must be the default branch's. The commit comes from GitHub's
-      # API, not from the event (Depot documents no ref or commit for
-      # workflow_run); anything unexpected stops the run here.
+      # API, never from the event; anything unexpected stops the run here.
       - name: Name the default branch's head commit
         id: base
         env:
@@ -83,8 +80,9 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$(git rev-parse HEAD)" = "$SHA" ]
-      # node only (no dependencies): reads the pull requests, records a head
-      # it cannot fix and says whether Claude Code is needed.
+      # node only (no dependencies): reads opt-in pull requests, pre-checks
+      # protected paths, records a head it cannot fix and says whether Claude
+      # Code is needed.
       - name: Find the pull requests to fix
         id: find
         env:
@@ -111,8 +109,8 @@ jobs:
           set -euo pipefail
           cd .depot/ai-review
           npm ci --ignore-scripts
-      # Runs from the checkout's root, where fix.mjs reads CLAUDE.md and
-      # AGENTS.md of the default branch.
+      # Runs from the checkout's root, where fix.mjs reads CLAUDE.md,
+      # AGENTS.md and .ai-fix-protected of the default branch.
       - name: AI fix
         if: steps.find.outputs.work == 'true'
         env:
