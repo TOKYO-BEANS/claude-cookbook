@@ -14,6 +14,7 @@
 
 **Verification.**
 - Independent semantic audit (`research` subagent, `recipes/context-compression.md` stage 3): 0 HIGH / 0 MEDIUM / 0 LOW on both recipes; 3 MEDIUM and 4 LOW findings on the initial script/test diff (trailing-slash/parent symlink checks in `resolveBrainDir`, system-message filter and tag-strip order in `digest.mjs`, synthetic UUID and runtime-built assigned secret in `agent-log.test.mjs`, path-segment guard and CLI flag guard) — all fixed and re-tested.
+- PR #344 review round 1 (`c425afe`): Graphify flagged 2 P2 archive-key collision risks in `safeScope` (distinct long/symbol-differing profile or conversation names mapping to the same key), and AI review noted 2 low findings (order-dependent configured-root scopes and untested CLI flag parsing). Fixed all 4 with collision-resistant hashed fallback in `safeScope`, path-derived `scopeForRoot`, exported `parseArgs`, and unit tests.
 - `npm test`, `node scripts/check.mjs --room`, `node scripts/agents.mjs`, and `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict` all passed (see PR Evidence for exact output).
 
 **Outstanding.** None.

@@ -5,6 +5,7 @@
 // A session that grew since the last run is copied again in full.
 // No model takes part and nothing leaves this machine.
 // Usage: node archive.mjs [--dest <folder>] [--antigravity-root <folder>]
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -12,7 +13,22 @@ import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { maskText, shapesIn } from "../agentshield/sanitize.mjs";
 
-const safeScope = (name) => String(name ?? "").replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+$/, "_").slice(0, 64) || "default";
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]{1,64}$/;
+const shortHash = (s) => createHash("sha256").update(String(s)).digest("hex").slice(0, 12);
+
+function safeScope(name) {
+  const raw = String(name ?? "");
+  if (SAFE_SEGMENT.test(raw) && !/^\.+$/.test(raw) && !raw.endsWith(".zst")) return raw;
+  const cleaned = raw.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+$/, "_").slice(0, 48) || "item";
+  return `${cleaned}-${shortHash(raw)}`;
+}
+
+export function scopeForRoot(root) {
+  const resolved = resolveBrainDir(root) ?? resolve(String(root ?? ""));
+  const base = basename(resolved) === "brain" ? basename(dirname(resolved)) : basename(resolved);
+  const prefix = base.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+$/, "_").slice(0, 32) || "root";
+  return `${prefix}-${shortHash(resolved)}`;
+}
 
 function resolveBrainDir(root) {
   if (typeof root !== "string" || !root) return null;
@@ -60,12 +76,15 @@ export const defaultSources = (home = homedir(), { antigravityRoots } = {}) => {
     ? discoverAntigravitySources(home)
     : (Array.isArray(antigravityRoots) ? antigravityRoots : [antigravityRoots])
       .filter((r) => typeof r === "string" && r.trim())
-      .map((r, i, all) => ({
-        name: "antigravity",
-        kind: "antigravity",
-        scope: all.length === 1 ? "default" : `root-${i + 1}`,
-        root: resolveBrainDir(r),
-      }));
+      .map((r) => {
+        const brainDir = resolveBrainDir(r);
+        return {
+          name: "antigravity",
+          kind: "antigravity",
+          scope: brainDir ? scopeForRoot(brainDir) : scopeForRoot(r),
+          root: brainDir,
+        };
+      });
   return [
     { name: "claude", root: join(home, ".claude", "projects") },
     { name: "codex", root: join(home, ".codex", "sessions") },
@@ -151,7 +170,7 @@ export function cleanTranscript(text, counts = {}) {
 
 function* sourceFiles(source) {
   if (source.kind === "antigravity" || source.name === "antigravity") {
-    const scope = safeScope(source.scope ?? "default");
+    const scope = source.scope !== undefined ? safeScope(source.scope) : scopeForRoot(source.root);
     for (const { convId, file } of walkAntigravity(source.root)) {
       yield { key: `${source.name}/${scope}/${convId}.jsonl`, file };
     }
@@ -188,18 +207,28 @@ export function archiveAll({ sources = defaultSources(), dest = defaultDest() } 
   return result;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
-  const at = process.argv.indexOf("--dest");
-  const agRoots = [];
-  for (let i = 2; i < process.argv.length - 1; i += 1) {
-    if (process.argv[i] === "--antigravity-root" && !process.argv[i + 1].startsWith("--")) {
-      agRoots.push(process.argv[i + 1]);
+export function parseArgs(argv = process.argv.slice(2)) {
+  let dest;
+  const antigravityRoots = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    const next = argv[i + 1];
+    if (flag === "--dest" && next && !next.startsWith("--")) {
+      dest = next;
+      i += 1;
+    } else if (flag === "--antigravity-root" && next && !next.startsWith("--")) {
+      antigravityRoots.push(next);
       i += 1;
     }
   }
+  return { dest, antigravityRoots };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const { dest, antigravityRoots } = parseArgs(process.argv.slice(2));
   const opts = {};
-  if (at > 0 && process.argv[at + 1] && !process.argv[at + 1].startsWith("--")) opts.dest = process.argv[at + 1];
-  if (agRoots.length) opts.sources = defaultSources(undefined, { antigravityRoots: agRoots });
+  if (dest) opts.dest = dest;
+  if (antigravityRoots.length) opts.sources = defaultSources(undefined, { antigravityRoots });
   const r = archiveAll(opts);
   const masked = Object.entries(r.counts).map(([k, v]) => `${k} ${v}`).join(", ") || "none";
   console.log(`agent-log: ${r.copied} copied, ${r.skipped} unchanged; ${(r.bytesIn / 1e6).toFixed(1)} MB in, ${(r.bytesOut / 1e6).toFixed(1)} MB stored; masked: ${masked}`);

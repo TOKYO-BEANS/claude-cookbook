@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, sy
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
-import { archiveAll, cleanTranscript, defaultSources, discoverAntigravitySources } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs";
+import { archiveAll, cleanTranscript, defaultSources, discoverAntigravitySources, parseArgs, scopeForRoot } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs";
 import { resolveArchive, run } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/agent-log-nightly.mjs";
 import { LONG_REPLY_CHARS, archivedSessions, buildDigest, digestParts, replyLengthStats, sessionSignals, signature } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { shapesIn } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
@@ -288,21 +288,34 @@ test("discoverAntigravitySources and archiveAll archive only transcript.jsonl, n
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test("configurable antigravity root supports app-data and brain dirs and refuses symlinked brain", () => {
+test("configurable antigravity root supports app-data and brain dirs, keeps stable keys across root order/count, and refuses symlinked roots", () => {
   const home = mkdtempSync(join(tmpdir(), "agent-log-ag-cfg-"));
   try {
     const appData = join(home, "custom-app-data");
     const brain = join(appData, "brain");
+    const appData2 = join(home, "second-app-data");
+    const brain2 = join(appData2, "brain");
     writeAgTranscript(brain, "aaaa1111", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hello" })]);
+    writeAgTranscript(brain2, "bbbb2222", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "world" })]);
+
+    const expectedScope1 = scopeForRoot(appData);
+    assert.equal(expectedScope1, scopeForRoot(brain), "app-data and brain paths resolve to the same stable scope");
+
     const dest1 = join(home, "archive-app");
     const r1 = archiveAll({ sources: defaultSources(home, { antigravityRoots: [appData] }), dest: dest1 });
     assert.equal(r1.copied, 1);
-    assert.equal(statSync(join(dest1, "antigravity", "default", "aaaa1111.jsonl.zst")).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dest1, "antigravity", expectedScope1, "aaaa1111.jsonl.zst")).mode & 0o777, 0o600);
+
+    // Adding a second root or swapping root order never duplicates or re-copies the first root.
+    const r1b = archiveAll({ sources: defaultSources(home, { antigravityRoots: [appData2, appData] }), dest: dest1 });
+    assert.deepEqual([r1b.copied, r1b.skipped], [1, 1]);
+    const idxKeys = Object.keys(JSON.parse(readFileSync(join(dest1, "index.json"), "utf8")));
+    assert.equal(idxKeys.length, 2);
 
     const dest2 = join(home, "archive-brain");
     const r2 = archiveAll({ sources: [{ name: "antigravity", root: brain }], dest: dest2 });
     assert.equal(r2.copied, 1);
-    assert.equal(statSync(join(dest2, "antigravity", "default", "aaaa1111.jsonl.zst")).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dest2, "antigravity", expectedScope1, "aaaa1111.jsonl.zst")).mode & 0o777, 0o600);
 
     // Symlinked brain folder (with or without trailing slash) and symlinked app-data root are refused safely.
     const linkedApp = join(home, "linked-app");
@@ -324,6 +337,45 @@ test("configurable antigravity root supports app-data and brain dirs and refuses
     const r5 = archiveAll({ sources: defaultSources(home, { antigravityRoots: [linkedParent] }), dest: dest5 });
     assert.equal(r5.copied, 0);
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("distinct long or symbol-differing Antigravity profile and conversation names never collide", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-log-ag-uniq-"));
+  try {
+    const prefix = "a".repeat(65);
+    const p1 = `${prefix}-one`;
+    const p2 = `${prefix}-two`;
+    const p3 = "team alpha";
+    const p4 = "team:alpha";
+    for (const [profile, marker] of [[p1, "m1"], [p2, "m2"], [p3, "m3"], [p4, "m4"]]) {
+      const brain = join(home, ".t3", "userdata", "providers", "antigravity", profile, "antigravity-acp", "brain");
+      writeAgTranscript(brain, "conv-shared", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: marker })]);
+    }
+    const convBrain = join(home, ".t3", "userdata", "providers", "antigravity", "shortprof", "antigravity-acp", "brain");
+    writeAgTranscript(convBrain, `${prefix}-c1`, [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c1" })]);
+    writeAgTranscript(convBrain, `${prefix}-c2`, [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c2" })]);
+    writeAgTranscript(convBrain, "conv space", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c3" })]);
+    writeAgTranscript(convBrain, "conv:space", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "c4" })]);
+
+    const dest = join(home, "archive");
+    const r = archiveAll({ sources: defaultSources(home), dest });
+    assert.equal(r.copied, 8, "every distinct profile and conversation writes its own archive");
+    const keys = Object.keys(JSON.parse(readFileSync(join(dest, "index.json"), "utf8")));
+    assert.equal(keys.length, 8);
+    assert.equal(new Set(keys).size, 8);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("parseArgs parses --dest and repeated --antigravity-root without swallowing adjacent flags", () => {
+  assert.deepEqual(
+    parseArgs(["--dest", "/tmp/out", "--antigravity-root", "/a", "--antigravity-root", "/b"]),
+    { dest: "/tmp/out", antigravityRoots: ["/a", "/b"] },
+  );
+  assert.deepEqual(
+    parseArgs(["--dest", "--antigravity-root", "/a", "--antigravity-root"]),
+    { dest: undefined, antigravityRoots: ["/a"] },
+  );
+  assert.deepEqual(parseArgs(["--dest"]), { dest: undefined, antigravityRoots: [] });
 });
 
 test("digest parses archived Antigravity sessions alongside Claude while staying compatible with Codex archives", () => {
