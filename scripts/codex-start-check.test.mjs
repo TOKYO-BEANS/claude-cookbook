@@ -837,7 +837,7 @@ test("hooks.json runs the gate before the three T3 tools that start an agent, an
   assert.equal(groups.length, 3);
   assert.equal(groups.filter((g) => JSON.stringify(g).includes("codex-start-gate")).length, 1);
   assert.deepEqual(groups[1], {
-    matcher: "AskUserQuestion|Edit|Write|NotebookEdit|mcp__.+__(create_threads|t3_thread_launch)",
+    matcher: "AskUserQuestion|Edit|Write|NotebookEdit|mcp__.+__(create_threads|t3_thread_launch|t3_thread_organize)",
     hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/owner-answers.mjs"', timeout: 10 }],
   });
   assert.deepEqual(groups[2], {

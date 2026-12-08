@@ -12,7 +12,11 @@
 //    owner (and after four hours), it is stopped once to look at the board;
 //  - before a chat's first change to a file of a repository, it is told once to look at the
 //    chats that exist, at the files the open pull requests change and at the board (every
-//    chat's claim, scripts/board.mjs), and to post its own claim there.
+//    chat's claim, scripts/board.mjs), and to post its own claim there;
+//  - before a chat settles itself after the owner answered one of its dialogs in a repository,
+//    it is stopped once to write each answer into that repository's handoff in full words
+//    (why, 8 December 2026: a chat with no pull request kept the owner's decision in a Claude
+//    artifact and Claude's memory, which Gemini and Codex chats cannot rely on).
 // The list is a pointer, never a source: any chat on this PC could write the file, so what
 // the owner answered is read only from the host's own record of the chat that asked. Every
 // value this module puts in front of a model is a number, a date, a chat id in one of the
@@ -29,6 +33,7 @@ export const MAX_SHOWN = 15; // chats named in one denial
 const ASK = "AskUserQuestion";
 const LAUNCH = /^mcp__.+__(create_threads|t3_thread_launch)$/;
 const EDIT = /^(Edit|Write|NotebookEdit)$/;
+const ORGANIZE = /^mcp__.+__t3_thread_organize$/;
 
 const str = (v) => (typeof v === "string" ? v : "");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -278,6 +283,39 @@ export function decideLaunch({ input, env = {}, now, state = {}, load = null }) 
   return { output: deny(reason), state: next };
 }
 
+// Before a chat settles itself: the owner's answers to this chat's dialogs must stand in the
+// owning repository, in words, before the chat closes. One fixed text with a count and a date;
+// told once per answer, so the second settle passes (the chat may have handed the text to
+// another chat's pull request, which this hook cannot see).
+const settleReason = (count, last) => [
+  `Decision-record check (the Cookbook, recipes/decision-records.md): the owner answered ${count} of this chat's question dialogs in a repository (last ${stamp(last)}). Before this chat settles, each answer stands in that repository's handoff in full words: the question as asked, the owner's own answer, the date, and this chat's id and title. An artifact, a chat or Claude's memory is never the only record: Gemini and Codex chats never open artifacts and cannot rely on Claude's memory.`,
+  "- This chat has a pull request: the entry is in it (a `handoff/YYYY-MM-DD-*.md` file, or the repository's `HANDOFF.md`).",
+  "- No pull request of its own (a sandbox-only trial, research, an investigation): send the full entry text to the chat of an open pull request on the same subject (`t3_thread_send`) and see it land in that branch, or put it in the brief of the follow-up job for its first pull request; neither exists: open a pull request that holds the entry.",
+  "Then call t3_thread_organize again: it passes.",
+].join("\n");
+
+const ownSettle = (input, env) => {
+  const ti = isObject(input?.tool_input) ? input.tool_input : {};
+  if (ti.action !== "settle") return false;
+  const target = str(ti.threadId);
+  return !target || target === str(env.T3CODE_THREAD_ID);
+};
+
+// Before t3_thread_organize: { output, state }. Only a chat settling itself is looked at; a
+// subagent and a delegate child are left alone (their chat records).
+export function decideSettle({ input, env = {}, now, ledgerText, state = {} }) {
+  if (input?.agent_id || isDelegate(env) || !ownSettle(input, env)) return { output: null, state };
+  const mine = sessionKey(str(input.session_id));
+  const thread = chatId(env.T3CODE_THREAD_ID);
+  const told = Array.isArray(state.settleTold) ? state.settleTold : [];
+  const fresh = parseLedger(ledgerText)
+    .filter((e) => e.state === "answered" && (e.session === mine || (thread && e.thread === thread)))
+    .filter((e) => e.at <= now + CLOCK_SLACK_MS && now - e.at <= WINDOW_MS && !told.includes(shownMark(e)));
+  if (!fresh.length) return { output: null, state };
+  const last = Math.max(...fresh.map((e) => e.at));
+  return { output: deny(settleReason(fresh.length, last)), state: { ...state, settleTold: [...told, ...fresh.map(shownMark)].slice(-500) } };
+}
+
 // One hook call. It never stops a tool for a failure of its own: an error is logged as a
 // fixed code and the call goes ahead. It prints a denial or nothing, never an allowance.
 export function run({ input, env = {}, now = Date.now(), io }) {
@@ -309,6 +347,11 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     if (LAUNCH.test(tool) && event === "PreToolUse") {
       const load = launchesHere(input) && typeof io.laptopLoad === "function" ? io.laptopLoad() : null;
       const r = decideLaunch({ input, env, now, state: io.readState(session), load });
+      if (r.output) io.writeState(session, r.state);
+      return r.output;
+    }
+    if (ORGANIZE.test(tool) && event === "PreToolUse") {
+      const r = decideSettle({ input, env, now, ledgerText: io.readLedger(), state: io.readState(session) });
       if (r.output) io.writeState(session, r.state);
       return r.output;
     }

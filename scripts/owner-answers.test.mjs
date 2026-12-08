@@ -23,6 +23,7 @@ import {
   decideEdit,
   decideLaunch,
   decidePrompt,
+  decideSettle,
   launchesHere,
   entryId,
   parseLedger,
@@ -697,4 +698,50 @@ test("the hook file stops a chat's first change in a checkout, end to end", () =
   for (const text of [off, on]) assert.ok(!text.includes(SECRET_WORDS));
   assert.deepEqual(readdirSync(join(home, "store")), ["sessions"]);
   assert.equal(readdirSync(join(home, "store", "sessions")).length, 3);
+});
+
+test("a chat the owner answered is stopped once before it settles itself, to record each answer in the repository", () => {
+  const me = { T3CODE_THREAD_ID: CHAT.me };
+  const settle = (session, tool_input = { action: "settle" }) => ({ hook_event_name: "PreToolUse", tool_name: "mcp__t3-code__t3_thread_organize", session_id: session, tool_input });
+  const s = store();
+  // No answer yet: settling passes.
+  assert.equal(run({ input: settle("me"), env: me, now: NOW, io: s.io }), null);
+  run({ input: ask("me"), env: me, now: NOW, io: s.io });
+  run({ input: answered("me", { [Q]: `Merge once ${SECRET_WORDS}` }), env: me, now: NOW + 1000, io: s.io });
+  const out = run({ input: settle("me"), env: me, now: NOW + 2000, io: s.io });
+  assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+  const text = reason(out);
+  assert.match(text, /^Decision-record check \(the Cookbook, recipes\/decision-records\.md\): the owner answered 1 of this chat's question dialogs in a repository \(last 16 Nov 19:30 UTC\)\./);
+  assert.match(text, /the question as asked, the owner's own answer, the date, and this chat's id and title/);
+  assert.match(text, /No pull request of its own/);
+  assert.match(text, /open pull request on the same subject/);
+  assert.match(text, /follow-up job/);
+  for (const word of ["Merge", "credit", SECRET_WORDS, REPO]) assert.ok(!text.includes(word), word);
+  // Told once: the second settle passes; a later answer stops it once more.
+  assert.equal(run({ input: settle("me"), env: me, now: NOW + 3000, io: s.io }), null);
+  run({ input: answered("me", { "Which size?": "Small" }, [question("Which size?", ["Small", "Large"])]), env: me, now: NOW + 4000, io: s.io });
+  assert.match(reason(run({ input: settle("me"), env: me, now: NOW + 5000, io: s.io })), /answered 1 of/);
+  assert.equal(run({ input: settle("me"), env: me, now: NOW + 6000, io: s.io }), null);
+});
+
+test("the settle check looks only at a chat settling itself, and only at its own answers", () => {
+  const me = { T3CODE_THREAD_ID: CHAT.me };
+  const settle = (tool_input) => ({ hook_event_name: "PreToolUse", tool_name: "mcp__t3-code__t3_thread_organize", session_id: "me", tool_input });
+  const mine = line(note({ session: sessionKey("me"), thread: CHAT.me }));
+  const decide = (input, env = me, ledgerText = mine, now = NOW) => decideSettle({ input, env, now, ledgerText, state: {} }).output;
+  assert.ok(decide(settle({ action: "settle" })), "its own settle");
+  assert.ok(decide(settle({ action: "settle", threadId: CHAT.me })), "its own id named");
+  assert.equal(decide(settle({ action: "settle", threadId: CHAT.other })), null, "settling another chat");
+  for (const action of ["pin", "snooze", "unsettle", "archive"]) assert.equal(decide(settle({ action })), null, action);
+  assert.equal(decide(settle({ action: "settle" }), me, line(note())), null, "another chat's answer");
+  assert.equal(decide(settle({ action: "settle" }), me, line(note({ session: sessionKey("me"), thread: CHAT.me, state: "asked" }))), null, "asked, not answered");
+  assert.ok(decide(settle({ action: "settle" }), me, line(note({ session: sessionKey("earlier"), thread: CHAT.me }))), "the same chat in an earlier session");
+  assert.equal(decide(settle({ action: "settle" }), me, mine, NOW + WINDOW_MS + HOUR), null, "past the list's three days");
+  assert.equal(decide({ ...settle({ action: "settle" }), agent_id: "a1" }), null, "a subagent");
+  assert.equal(decide(settle({ action: "settle" }), { T3CODE_THREAD_ID: "thread:delegated-task:1" }), null, "a delegate child");
+  // A store that cannot be read lets the settle go ahead.
+  const s = store([mine]);
+  s.io.readLedger = () => { throw Object.assign(new Error("x"), { code: "EBUSY" }); };
+  assert.equal(run({ input: settle({ action: "settle" }), env: me, now: NOW, io: s.io }), null);
+  assert.deepEqual(s.logs.map((l) => l.error), ["EBUSY"]);
 });
