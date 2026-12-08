@@ -52,3 +52,7 @@ Owner correction (4 December 2026):
 - Here `HANDOFF.md` is closed and `npm test` fails when changed; PRs w/ entries there must move them to a file.
 - Read handoff: newest files in `handoff/`, then search `HANDOFF.md` for older entries.
 - Plugin has no version number, so no PR sets one: [the plugin's version is its commit](plugin-version.md).
+
+## Owner decisions & job results
+
+Every owner decision & job result -> owning repo's handoff in full words, incl. jobs w/o own PR; artifact or memory NEVER sole record: [decision-records](decision-records.md).
