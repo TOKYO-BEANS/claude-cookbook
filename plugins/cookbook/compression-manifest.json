@@ -49,11 +49,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "44c315b2bfc4340e",
-      "bytes": 13305,
-      "est_tokens": 3327,
+      "compressed_sha": "94027f860bf79b0f",
+      "bytes": 13461,
+      "est_tokens": 3366,
       "audited": true,
-      "updated_at": "2026-12-07"
+      "updated_at": "2026-12-08"
     },
     "skills/cookbook/connector-register.md": {
       "compressed_sha": "fa6abc39c4017a44",
@@ -460,6 +460,13 @@
       "est_tokens": 542,
       "audited": true,
       "updated_at": "2026-12-05"
+    },
+    "skills/cookbook/recipes/lean.md": {
+      "compressed_sha": "c227b00ca4a8fe4b",
+      "bytes": 5751,
+      "est_tokens": 1438,
+      "audited": true,
+      "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/judgement.md": {
       "compressed_sha": "3283706d8f383bfb",
