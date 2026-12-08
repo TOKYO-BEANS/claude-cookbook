@@ -49,9 +49,9 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "94027f860bf79b0f",
-      "bytes": 13461,
-      "est_tokens": 3366,
+      "compressed_sha": "8ff36f94f4fa39b9",
+      "bytes": 13481,
+      "est_tokens": 3371,
       "audited": true,
       "updated_at": "2026-12-08"
     },
@@ -469,9 +469,9 @@
       "updated_at": "2026-12-05"
     },
     "skills/cookbook/recipes/lean.md": {
-      "compressed_sha": "c227b00ca4a8fe4b",
-      "bytes": 5751,
-      "est_tokens": 1438,
+      "compressed_sha": "935d780b636ded20",
+      "bytes": 8023,
+      "est_tokens": 2006,
       "audited": true,
       "updated_at": "2026-12-08"
     },
