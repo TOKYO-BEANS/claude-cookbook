@@ -94,7 +94,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Scheduled agent run | **T3 Code** scheduled task | — | [scheduled-runs](recipes/scheduled-runs.md) |
 | Scripted Claude Code (`claude -p`) | scripted-runs rules | — | [scripted-runs](recipes/scripted-runs.md) |
 | Updates, broken connections, close dates | Cookbook `stack-updates` skill | — | [update-check](recipes/update-check.md) |
-| Where session runs | **T3 Code** | Claude Code in terminal | [boat](recipes/sandboxes-boat-chat.md) |
+| Where session runs | **T3 Code** | Claude Code in terminal | [boat](recipes/sandboxes-boat-chat.md), [spine round-trip](recipes/spine-roundtrip.md) |
 
 ## Ground rules (every recipe)
 

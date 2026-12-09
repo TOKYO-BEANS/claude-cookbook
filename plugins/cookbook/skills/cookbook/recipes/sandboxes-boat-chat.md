@@ -18,6 +18,7 @@ Standing route since 27 Nov 2026 (trial kept same day; owner dialog "option 2"):
 - **Near limits (ANY):** mem avail < 25% RAM (room for 1 local chat); swap >= 90% used w/ mem avail < 35%; mem pressure (`some`, 1 min) >= 5%; CPU pressure >= 30%; load >= 1/CPU.
 - **Launch hook:** before local `t3_thread_launch` or `create_threads` (no `environmentId`), `owner-answers` hook checks load; when near, blocks once (10 min cooldown) w/ reasons -> fitting chat goes to boat, rest repeat call. Launches w/ `environmentId` skip check.
 - **Owner-started & running chats:** notified at owner msg, 1x/hr (`laptop-load-note.mjs`); fitting chat moves w/ brief. Idle chats: [setup](sandboxes-setup.md).
+- **Returning laptop chats to `spine`:** once laptop-only steps finish & remaining work can run on `spine`, return automatically via `t3_thread_handoff` + `worktree-roundtrip.mjs` ([spine-roundtrip](spine-roundtrip.md); reminded 1x/hr by `owner-answers.mjs` on laptop).
 
 ## Bring a chat up, and down
 

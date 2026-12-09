@@ -15,12 +15,14 @@ import {
   LAUNCH_PASS_MS,
   MAX_SHOWN,
   OPEN_MS,
+  SPINE_RETURN_MS,
   WINDOW_MS,
   candidates,
   chatId,
   chatLines,
   decideAsk,
   decideEdit,
+  decideHandoff,
   decideLaunch,
   decidePrompt,
   decideSettle,
@@ -32,8 +34,9 @@ import {
   run,
   sessionKey,
   BOARD,
+  WORKTREE_ROUNDTRIP,
 } from "../plugins/cookbook/hooks/owner-answers-lib.mjs";
-import { onDefaultBranch, openStore, originUrl } from "../plugins/cookbook/hooks/owner-answers-store.mjs";
+import { isLaptopHost, onDefaultBranch, openStore, originUrl } from "../plugins/cookbook/hooks/owner-answers-store.mjs";
 
 const NOW = Date.parse("2026-11-16T19:30:00Z");
 const HOUR = 3_600_000;
@@ -449,7 +452,7 @@ test("the folder and its files are the owner's alone, whatever the system's defa
 
 test("the hook file, end to end on a folder of its own", () => {
   const home = mkdtempSync(join(tmpdir(), "owner-answers-"));
-  const env = { ...process.env, OWNER_ANSWERS_DIR: join(home, "store") };
+  const env = { ...process.env, COOKBOOK_HOME: home, OWNER_ANSWERS_DIR: join(home, "store") };
   const hook = fileURLToPath(new URL("../plugins/cookbook/hooks/owner-answers.mjs", import.meta.url));
   const checkout = (name) => {
     const dir = join(home, name);
@@ -744,4 +747,85 @@ test("the settle check looks only at a chat settling itself, and only at its own
   s.io.readLedger = () => { throw Object.assign(new Error("x"), { code: "EBUSY" }); };
   assert.equal(run({ input: settle({ action: "settle" }), env: me, now: NOW, io: s.io }), null);
   assert.deepEqual(s.logs.map((l) => l.error), ["EBUSY"]);
+});
+
+test("isLaptopHost distinguishes laptop from spine and clean sandboxes", () => {
+  const mk = (files) => ({
+    exists: (p) => Object.hasOwn(files, p.replace(/\\/g, "/")),
+    readFile: (p) => files[p.replace(/\\/g, "/")],
+  });
+  const base = "/home/u";
+  const mf = `${base}/.local/share/stack-updates/machine.json`;
+  const suDir = `${base}/.local/share/stack-updates`;
+  const boatState = `${base}/.local/share/boat-chat/state.json`;
+
+  assert.equal(isLaptopHost({ home: base, host: "spine", ...mk({ [mf]: '{"machine":"spine"}' }) }), false);
+  assert.equal(isLaptopHost({ home: base, host: "laptop-host", ...mk({ [mf]: '{"machine":"laptop"}' }) }), true);
+  assert.equal(isLaptopHost({ home: base, host: "laptop-host", ...mk({ [mf]: "not json" }) }), false);
+  assert.equal(isLaptopHost({ home: base, host: "spine", ...mk({ [suDir]: "" }) }), false);
+  assert.equal(isLaptopHost({ home: base, host: "laptop-host", ...mk({ [suDir]: "" }) }), true);
+  assert.equal(isLaptopHost({ home: base, host: "laptop-host", ...mk({ [boatState]: "{}" }) }), true);
+  assert.equal(isLaptopHost({ home: base, host: "bx-container", ...mk({}) }), false);
+});
+
+test("on the laptop, a T3 chat hears the spine-return reminder on first prompt and at most once per hour", () => {
+  const me = { T3CODE_THREAD_ID: CHAT.me };
+  const prompt = (session = "s-lap") => ({ hook_event_name: "UserPromptSubmit", session_id: session, prompt: "continue" });
+  const s = store();
+  s.io.onLaptop = () => true;
+
+  // First prompt combines board start note and spine-return reminder.
+  const first = run({ input: prompt(), env: me, now: NOW, io: s.io });
+  assert.equal(first.hookSpecificOutput.hookEventName, "UserPromptSubmit");
+  assert.match(first.hookSpecificOutput.additionalContext, /Board \(the Cookbook, recipes\/board\.md\)/);
+  assert.match(first.hookSpecificOutput.additionalContext, /Spine return \(the Cookbook, recipes\/spine-roundtrip\.md\)/);
+  assert.ok(first.hookSpecificOutput.additionalContext.includes(WORKTREE_ROUNDTRIP));
+
+  // Within an hour: silent.
+  assert.equal(run({ input: prompt(), env: me, now: NOW + SPINE_RETURN_MS - 1000, io: s.io }), null);
+
+  // After an hour: spine-return reminder repeats without repeating the board start note.
+  const later = run({ input: prompt(), env: me, now: NOW + SPINE_RETURN_MS + 1000, io: s.io });
+  assert.ok(!later.hookSpecificOutput.additionalContext.includes("Board (the Cookbook, recipes/board.md)"));
+  assert.match(later.hookSpecificOutput.additionalContext, /Spine return \(the Cookbook, recipes\/spine-roundtrip\.md\)/);
+
+  // Not on laptop: only board note on first prompt, never spine-return.
+  const spineStore = store();
+  spineStore.io.onLaptop = () => false;
+  const onSpine = run({ input: prompt("s-spine"), env: me, now: NOW, io: spineStore.io });
+  assert.match(onSpine.hookSpecificOutput.additionalContext, /Board/);
+  assert.ok(!onSpine.hookSpecificOutput.additionalContext.includes("Spine return"));
+  assert.equal(run({ input: prompt("s-spine"), env: me, now: NOW + SPINE_RETURN_MS + 1000, io: spineStore.io }), null);
+
+  // Outside T3 (no T3CODE_THREAD_ID): no spine-return reminder even on laptop.
+  const cli = decidePrompt({ input: prompt("s-cli"), env: {}, now: NOW, state: {}, onLaptop: true });
+  assert.ok(!cli.output.hookSpecificOutput.additionalContext.includes("Spine return"));
+
+  // Subagent and delegate child: silent.
+  assert.equal(decidePrompt({ input: { ...prompt(), agent_id: "sub1" }, env: me, now: NOW, state: {}, onLaptop: true }).output, null);
+  assert.equal(decidePrompt({ input: prompt(), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, state: {}, onLaptop: true }).output, null);
+});
+
+test("t3_thread_handoff is stopped once per ten minutes with the safe round-trip worktree checklist", () => {
+  const me = { T3CODE_THREAD_ID: CHAT.me };
+  const handoff = (session = "s-ho") => ({
+    hook_event_name: "PreToolUse",
+    tool_name: "mcp__t3-code__t3_thread_handoff",
+    session_id: session,
+    tool_input: { environmentId: "env-spine" },
+  });
+  const s = store();
+  const first = run({ input: handoff(), env: me, now: NOW, io: s.io });
+  assert.equal(first.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(reason(first), /Round-trip handoff check \(the Cookbook, recipes\/spine-roundtrip\.md\)/);
+  assert.match(reason(first), /prepare-return/);
+  assert.ok(reason(first).includes(WORKTREE_ROUNDTRIP));
+
+  // Passes for 10 minutes, then checks again.
+  assert.equal(run({ input: handoff(), env: me, now: NOW + LAUNCH_PASS_MS - 1000, io: s.io }), null);
+  assert.equal(run({ input: handoff(), env: me, now: NOW + LAUNCH_PASS_MS + 1000, io: s.io }).hookSpecificOutput.permissionDecision, "deny");
+
+  // Subagent and delegate child are skipped.
+  assert.equal(decideHandoff({ input: { ...handoff(), agent_id: "sub1" }, env: me, now: NOW, state: {} }).output, null);
+  assert.equal(decideHandoff({ input: handoff(), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, state: {} }).output, null);
 });

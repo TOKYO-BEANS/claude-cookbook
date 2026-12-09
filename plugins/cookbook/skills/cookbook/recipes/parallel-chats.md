@@ -45,6 +45,7 @@ Owner correction (4 December 2026):
      - If the handback target is non-Claude, include the same first-action `codex-start-check.mjs <repo> <folder>` (stop on exit `1`) instruction in the handback prompt.
      - When a Claude session launches the handback via `t3_thread_launch`, check Claude budget per [model-budget](model-budget.md) first, then omit `modelSelection` (uses default) or target `claudeAgent` (why: `codex-start-gate` blocks explicit non-Claude `modelSelection` on `t3_thread_launch`); if Claude budget is paused/spent and a non-Claude target cannot be selected, record the follow-up in the PR/handoff & stop for the owner instead of launching.
   2. Settle itself (`t3_thread_organize`, action `settle`) afterwards — NEVER ping the old settled thread (why: settled threads stay closed; follow-ups belong in a fresh top-level thread).
+- **Whole-thread `spine <-> laptop` round-trips (`t3_thread_handoff`):** once laptop-only steps finish & remaining work can run on `spine`, return to `spine` automatically using `scripts/worktree-roundtrip.mjs` (`prepare-return` before return, `reclaim` on arrival) to avoid `branch already used by worktree` collisions & clean up stale handoff worktrees safely ([spine-roundtrip](spine-roundtrip.md)).
 
 ## The handoff is a file per entry
 
