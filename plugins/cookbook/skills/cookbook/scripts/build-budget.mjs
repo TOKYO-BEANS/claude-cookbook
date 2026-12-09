@@ -1365,6 +1365,10 @@ export function decodeHtmlEntities(input, { inAttribute = true } = {}) {
 
 const NON_SCRIPT_MIME_TYPES = new Set(["application/ld+json", "application/json", "text/template", "text/html"]);
 const HTML_RAW_SKIP_TAGS = new Set(["title", "textarea", "xmp", "noembed", "noframes", "iframe"]);
+const HTML_VOID_TAGS = new Set([
+  "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "menuitem", "meta", "param", "source", "track", "wbr",
+]);
+const HTML_BACKGROUND_ATTR_TAGS = new Set(["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"]);
 const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
 const SVG_HTML_INTEGRATION_TAGS = new Set(["foreignobject", "desc", "title"]);
 const MATH_TEXT_INTEGRATION_TAGS = new Set(["mi", "mo", "mn", "ms", "mtext"]);
@@ -1635,7 +1639,25 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
           flushForeignFramesAbove(modeStack.length);
         } else {
           for (let s = modeStack.length - 1; s >= 0; s -= 1) {
-            if (modeStack[s].tag === closeName) {
+            const frame = modeStack[s];
+            if (frame.mode === "html" && frame.htmlOpenTags.length > 0) {
+              const openIdx = frame.htmlOpenTags.lastIndexOf(closeName);
+              if (openIdx !== -1) {
+                frame.htmlOpenTags.length = openIdx;
+                modeStack.length = s + 1;
+                flushForeignFramesAbove(modeStack.length);
+                break;
+              }
+              if (frame.tag === closeName) {
+                modeStack.length = s;
+                flushForeignFramesAbove(modeStack.length);
+                break;
+              }
+              // WHATWG HTML §13.2.6.4.7: an open HTML child inside an integration point
+              // blocks unmatched end tags (like </svg> or </math>) from popping ancestor foreign modes.
+              break;
+            }
+            if (frame.tag === closeName) {
               modeStack.length = s;
               flushForeignFramesAbove(modeStack.length);
               break;
@@ -1781,7 +1803,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
         for (const f of nested.fontLinkRefs) fontLinkRefs.push(f);
         for (const s of nested.stylesheetLinkRefs) stylesheetLinkRefs.push(s);
       }
-    } else if (tagName === "audio" || tagName === "embed" || tagName === "track") {
+    } else if (tagName === "audio" || tagName === "embed" || tagName === "track" || tagName === "frame") {
       if (attrs.src) resourceUrls.push({ url: attrs.src, source: `${tagName}[src]` });
     } else if (tagName === "video") {
       if (attrs.src) resourceUrls.push({ url: attrs.src, source: "video[src]" });
@@ -1810,6 +1832,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     } else if (tagName === "meta" && String(attrs["http-equiv"] ?? "").toLowerCase() === "refresh" && attrs.content) {
       const refreshUrl = parseMetaRefreshUrl(attrs.content);
       if (refreshUrl) resourceUrls.push({ url: refreshUrl, source: "meta[http-equiv=refresh]" });
+    } else if (HTML_BACKGROUND_ATTR_TAGS.has(tagName) && attrs.background) {
+      resourceUrls.push({ url: attrs.background, source: `${tagName}[background]` });
     }
 
     // WHATWG HTML5 §13.2.6.5 foreign content mode transitions:
@@ -1838,7 +1862,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
             (tagName === "annotation-xml" &&
               ANNOTATION_XML_HTML_ENCODINGS.has(String(attrs.encoding ?? "").trim().toLowerCase()))));
       if (entersHtml) {
-        modeStack.push({ mode: "html", tag: tagName });
+        modeStack.push({ mode: "html", tag: tagName, htmlOpenTags: [] });
       }
     }
 
@@ -1846,12 +1870,35 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     // while nested elements (including child <script>, <foreignObject>, <iframe>, breakout tags)
     // continue through scanHtmlDocument normally.
     const isStyleOrScript = (tagName === "style" || tagName === "script") && !(inForeign && selfClosing);
+    const isNoscript = !inForeign && tagName === "noscript";
     const isRawSkip = !inForeign && HTML_RAW_SKIP_TAGS.has(tagName);
     if (isStyleOrScript && inForeign) {
       const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
       const shouldScanScript = !attrs.src && !NON_SCRIPT_MIME_TYPES.has(scriptType);
       foreignTextFrames.push({ kind: tagName, modeDepth: modeStack.length, shouldScanScript, chunks: [] });
       i = pos;
+      continue;
+    }
+    if (isNoscript) {
+      // WHATWG HTML §13.2.6.4.4/7: <noscript> is RAWTEXT when scripting is enabled, so find </noscript>
+      // directly in the outer parser while recursively scanning rawBody for scripting-disabled beacons.
+      const closeIdx = findHtmlEndTag(html, lowerHtml, "noscript", pos);
+      const rawBody = closeIdx === -1 ? html.slice(pos) : html.slice(pos, closeIdx);
+      if (rawBody && srcdocDepth < MAX_SRCDOC_DEPTH) {
+        const nested = scanHtmlDocument(rawBody, srcdocDepth + 1);
+        for (const u of nested.resourceUrls) resourceUrls.push({ url: u.url, source: `noscript:${u.source}` });
+        for (const u of nested.anchorUrls) anchorUrls.push({ url: u.url, source: `noscript:${u.source}` });
+        for (const s of nested.inlineStyles) inlineStyles.push(s);
+        for (const s of nested.inlineScripts) inlineScripts.push(s);
+        for (const f of nested.fontLinkRefs) fontLinkRefs.push(f);
+        for (const s of nested.stylesheetLinkRefs) stylesheetLinkRefs.push(s);
+      }
+      if (closeIdx === -1) {
+        i = len;
+        continue;
+      }
+      const gt = findTagClose(html, closeIdx + 10);
+      i = gt === -1 ? len : gt + 1;
       continue;
     }
     if (isStyleOrScript || isRawSkip) {
@@ -1874,6 +1921,10 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       const gt = findTagClose(html, closeIdx + closeTagLen);
       i = gt === -1 ? len : gt + 1;
       continue;
+    }
+
+    if (!inForeign && curMode?.mode === "html" && !FOREIGN_ROOT_TAGS.has(tagName) && !HTML_VOID_TAGS.has(tagName)) {
+      curMode.htmlOpenTags.push(tagName);
     }
 
     i = pos;

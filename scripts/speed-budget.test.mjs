@@ -753,6 +753,24 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     ]) {
       assert.ok(html5AttrHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
     }
+
+    // HTML5 <noscript> RAWTEXT + scripting-disabled beacon scan, integration-point end-tag barrier, and background attribute
+    const noscriptAndBarrierHtml = scanHtmlDocument(
+      '<noscript><a title="</noscript><script src="https://after-noscript.evil.test/a.js"></script>">' +
+        '<noscript><img src="https://noscript-beacon.evil.test/p.gif"></noscript>' +
+        '<svg><foreignObject><div></svg></div></foreignObject><title/><script src="https://after-fo-barrier.evil.test/b.js"></script></svg>' +
+        '<body background="https://body-bg.evil.test/bg.png"><table background="https://table-bg.evil.test/t.png"><td background="https://td-bg.evil.test/c.png"></td></table></body>',
+    );
+    for (const u of [
+      "https://after-noscript.evil.test/a.js",
+      "https://noscript-beacon.evil.test/p.gif",
+      "https://after-fo-barrier.evil.test/b.js",
+      "https://body-bg.evil.test/bg.png",
+      "https://table-bg.evil.test/t.png",
+      "https://td-bg.evil.test/c.png",
+    ]) {
+      assert.ok(noscriptAndBarrierHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
+    }
     const unicodeTextUrls = extractExplicitUrlsFromText('const city = "İstanbul"; fetch("https://unicode-js.evil.test/b.js");');
     assert.deepEqual(unicodeTextUrls, [{ url: "https://unicode-js.evil.test/b.js", isNamespaceContext: false }]);
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');
