@@ -17,8 +17,8 @@ Job run on 9 December 2026 in chat "Cloudflare account audit & recipe improvemen
     2. **`nofix.dev` zone hardening:** Enabled `always_use_https: "on"`, `min_tls_version: "1.2"`, `early_hints: "on"`, and HSTS (`max_age: 31536000`, `include_subdomains: true`, `preload: false`, `nosniff: true`).
     3. **Pre-cutover site zone prep (`<client-zone>`):** Set `min_tls_version: "1.2"` and `email_obfuscation: "off"` (preserving unproxied origin traffic and deferring `always_use_https`/HSTS until cutover day).
     4. **`nofix.dev` Web Analytics:** Set `auto_install: false`.
-- **Decision 3 — Clean public PR history & dashboard follow-up:**
-  - *Context:* Closed earlier PR #347 and deleted its branch `chore/cloudflare-audit` so no unredacted account details remain on the branch; reopened as a single clean commit on `docs/cloudflare-recipe-audit` while the owner handles Cloudflare Dashboard account-hygiene updates directly.
+- **Decision 3 — Clean `main` history & remediation follow-up:**
+  - *Context:* Closed earlier PR #347 and deleted its branch `chore/cloudflare-audit` so earlier unredacted audit notes do not enter `main`, and reopened cleanly on `docs/cloudflare-recipe-audit`. Note that GitHub retains closed PR refs (`refs/pull/347/head`) until purged by GitHub Support, so remediation of the owner's Cloudflare Dashboard items (token narrowing/expiry and account security settings) and optional GitHub Support purge of `#347` stay tracked under **Outstanding**.
 
 ## Read-only audit highlights (9 December 2026)
 
@@ -37,12 +37,12 @@ Job run on 9 December 2026 in chat "Cloudflare account audit & recipe improvemen
 - **Independent non-author semantic audit (Gemini 4 Neon High, Spec v2):**
   - Round 1: flagged 2 medium (update Observability quota to the 1 December 2026 50 GB ingestion + 10 GB-mo storage unified model; add causal rationales for `preload: false` and pre-cutover `always_use_https`/HSTS deferral) and 4 low items (Safari `206` rationale + generalize `/video/*`, expand `Web Analytics (RUM)`, token least-privilege/access-stop rationale, apex-sender fail-closed rationale) — all fixed.
   - Round 2: **PASS** on `plugins/cookbook/skills/cookbook/recipes/cloudflare.md` (`hard_errors=0`, `filler=0`, `bloat_warnings=0`, byte-for-byte preservation of original lines 1–17 and 32–36).
-- **Local & sandbox checks:** `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict` and `node scripts/check.mjs --room` passed locally (`hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`); full test suite in Depot sandbox (`sandbox-run.mjs`, sandbox `46c7wwmr9p0srhw`, 15.9 s) passed (`Cookbook check passed`, `Dispatch profile check passed`, `tests 923, pass 920, fail 0, skipped 3`). GitHub Actions CI (`test`, `codeql`, `semgrep`) and PR AI review to run on the pushed head.
+- **Local, sandbox & PR checks:** `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict` and `node scripts/check.mjs --room` passed locally (`hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`); full test suite in Depot sandbox (`sandbox-run.mjs`, sandbox `46c7wwmr9p0srhw`, 15.9 s) passed (`Cookbook check passed`, `Dispatch profile check passed`, `tests 923, pass 920, fail 0, skipped 3`). Depot `ai-review` on first head (`a03cf27`) flagged 1 medium (accurately note GitHub retains `refs/pull/347/head` until purged by GitHub Support rather than implying redaction is complete) and 1 low (extend HSTS rule in `recipes/cloudflare.md` to cover short initial `max_age` and verifying subdomains before `include_subdomains`) — both fixed in this follow-up commit; CI and AI review to re-run on the new head.
 - Post-merge verification will run `release-maintenance` inline and write the release log to `~/.local/share/claude-cookbook/evidence/release-2026-12-09-cloudflare-audit.log`.
 
 ## Outstanding
 
-- Owner: complete private Cloudflare Dashboard account-hygiene updates recommended in chat (token narrowing/expiry and account security settings).
+- Owner: complete private Cloudflare Dashboard account-hygiene updates recommended in chat (token narrowing/expiry and account security settings), and optionally ask GitHub Support to purge closed PR ref `refs/pull/347/head` (no secret or credential was exposed).
 - Follow-up threads already launched: bidirectional Claude/Gemini failover (`mcp:launch:86e828422ca190f46ece912df2fad50d8ae3b6aaa6abaeb47a5f80cf91a46519`) and `<hosting-repo>` `wrangler.jsonc` 10% sampling (`mcp:launch:6ecc8aab37e717990cc7388f5e815b37c25c9ad6281d499d64ad439a00663671`).
 - Run post-merge `release-maintenance` after this PR merges and write `~/.local/share/claude-cookbook/evidence/release-2026-12-09-cloudflare-audit.log`.
 
