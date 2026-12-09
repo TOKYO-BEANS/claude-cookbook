@@ -808,7 +808,7 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
         rmSync(lockPath, { force: true });
       }
 
-      // Displaced holder must NOT unlink a newer holder's replacement lock (dev/ino check)
+      // Displaced holder must NOT unlink a newer holder's replacement lock (token + dev/ino check)
       let replacementContents = "";
       withQueueLock(queuePath, () => {
         rmSync(lockPath, { force: true });
@@ -817,6 +817,19 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
       replacementContents = readFileSync(lockPath, "utf8");
       assert.equal(replacementContents, "replacement-holder\n");
       rmSync(lockPath, { force: true });
+
+      // mark and non-init add must NOT create missing parent directories
+      const missingDir = join(dir, "never-created-dir");
+      const missingQueue = join(missingDir, "work-queue.json");
+      assert.equal(runCli(["mark", "x", "done", "--file", missingQueue], { cwd: dir }).code, 1);
+      assert.equal(
+        runCli(
+          ["add", "--file", missingQueue, "--id", "x-id", "--title", "X", "--repo", "TOKYO-BEANS/claude-cookbook", "--areas", "a", "--brief", "b"],
+          { cwd: dir },
+        ).code,
+        1,
+      );
+      assert.equal(readdirSync(dir).includes("never-created-dir"), false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

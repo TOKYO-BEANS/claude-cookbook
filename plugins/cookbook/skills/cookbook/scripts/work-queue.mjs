@@ -190,7 +190,33 @@ export function loadJsonFile(filePath, label = "JSON file") {
   }
 }
 
-export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, staleMs = LOCK_STALE_MS } = {}) {
+function readLockTokenNoFollow(filePath, expectedDev, expectedIno) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.dev !== expectedDev || st.ino !== expectedIno || st.size > 256) return null;
+    const buf = Buffer.alloc(st.size);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    return buf.subarray(0, n).toString("utf8").split("\n")[0] ?? null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+export function withQueueLock(
+  filePath,
+  fn,
+  { timeoutMs = LOCK_TIMEOUT_MS, staleMs = LOCK_STALE_MS, createDir = false } = {},
+) {
   if (typeof filePath !== "string" || filePath.length === 0 || filePath.includes("\0")) {
     throw new Error("target path must be a non-empty string without NUL bytes");
   }
@@ -200,7 +226,16 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
     throw new Error(`refusing to lock non-regular file: ${resolved}`);
   }
   const dir = dirname(resolved);
-  mkdirSync(dir, { recursive: true });
+  if (createDir) {
+    mkdirSync(dir, { recursive: true });
+  } else {
+    const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+    if (!dirStat || !dirStat.isDirectory()) {
+      const err = new Error(`queue file not found: ${resolved}`);
+      err.code = "ENOENT";
+      throw err;
+    }
+  }
   const lockPath = `${resolved}.lock`;
   const recoverPath = `${resolved}.lock.recover`;
   const lockFlags =
@@ -211,11 +246,48 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   const deadline = Date.now() + timeoutMs;
 
+  const unlinkIfOwned = (pathToRemove, expectedDev, expectedIno, expectedToken) => {
+    try {
+      const seen = readLockTokenNoFollow(pathToRemove, expectedDev, expectedIno);
+      if (seen === expectedToken) {
+        unlinkSync(pathToRemove);
+      }
+    } catch {
+      // ignore cleanup failure or ENOENT
+    }
+  };
+
   const tryRecoverStaleLock = () => {
+    const recToken = randomBytes(16).toString("hex");
     let recFd = null;
+    let recDev = null;
+    let recIno = null;
+    let recCreated = false;
     try {
       recFd = openSync(recoverPath, lockFlags, 0o600);
+      recCreated = true;
+      const rst = fstatSync(recFd);
+      recDev = rst.dev;
+      recIno = rst.ino;
+      const meta = Buffer.from(`${recToken}\n${process.pid}\n${Date.now()}\n`, "utf8");
+      writeSync(recFd, meta, 0, meta.length);
+      closeSync(recFd);
+      recFd = null;
     } catch (recErr) {
+      if (recFd !== null) {
+        try {
+          closeSync(recFd);
+        } catch {
+          // ignore
+        }
+      }
+      if (recCreated) {
+        try {
+          unlinkSync(recoverPath);
+        } catch {
+          // ignore
+        }
+      }
       if (recErr?.code === "EEXIST") {
         try {
           const rst = lstatSync(recoverPath);
@@ -229,13 +301,10 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
         } catch {
           // ignore
         }
-        return false;
       }
       return false;
     }
     try {
-      closeSync(recFd);
-      recFd = null;
       const st = lstatSync(lockPath);
       if (st.isSymbolicLink()) {
         throw new Error(`refusing symlink lock file: ${lockPath}`);
@@ -250,38 +319,44 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
       if (err instanceof Error && err.message.startsWith("refusing symlink lock file:")) throw err;
       return false;
     } finally {
-      if (recFd !== null) {
-        try {
-          closeSync(recFd);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        unlinkSync(recoverPath);
-      } catch {
-        // ignore
-      }
+      unlinkIfOwned(recoverPath, recDev, recIno, recToken);
     }
   };
 
   let acquired = false;
   let lockDev = null;
   let lockIno = null;
+  const lockToken = randomBytes(16).toString("hex");
   while (!acquired) {
+    let fd = null;
+    let created = false;
     try {
-      const fd = openSync(lockPath, lockFlags, 0o600);
-      try {
-        const st = fstatSync(fd);
-        lockDev = st.dev;
-        lockIno = st.ino;
-        const meta = Buffer.from(`${process.pid}\n${Date.now()}\n`, "utf8");
-        writeSync(fd, meta, 0, meta.length);
-      } finally {
-        closeSync(fd);
-      }
+      fd = openSync(lockPath, lockFlags, 0o600);
+      created = true;
+      const st = fstatSync(fd);
+      lockDev = st.dev;
+      lockIno = st.ino;
+      const meta = Buffer.from(`${lockToken}\n${process.pid}\n${Date.now()}\n`, "utf8");
+      writeSync(fd, meta, 0, meta.length);
+      closeSync(fd);
+      fd = null;
       acquired = true;
     } catch (err) {
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+      if (created) {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          // ignore
+        }
+        throw err;
+      }
       if (err?.code !== "EEXIST") throw err;
       // Recover genuinely stale lock files safely under a serialized recover lock;
       // reject symlink lock paths immediately.
@@ -309,16 +384,10 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
   try {
     return fn();
   } finally {
-    // Only unlink if the lock file still has our exact (dev, ino) so a slow holder
-    // that was displaced after staleMs never deletes a newer holder's active lock.
-    try {
-      const cur = lstatSync(lockPath);
-      if (cur.isFile() && cur.dev === lockDev && cur.ino === lockIno) {
-        unlinkSync(lockPath);
-      }
-    } catch {
-      // ignore cleanup failure or ENOENT
-    }
+    // Only unlink if the lock file still has our exact (dev, ino) AND lockToken so a slow
+    // holder that was displaced after staleMs never deletes a newer holder's active lock
+    // (even when the filesystem immediately reuses the freed inode number).
+    unlinkIfOwned(lockPath, lockDev, lockIno, lockToken);
   }
 }
 
@@ -1728,35 +1797,39 @@ export function runCli(
       const priority =
         flags.priority !== undefined ? parseIntFlag(flags.priority, "priority", { min: 1, max: 1000 }) : undefined;
 
-      const result = withQueueLock(filePath, () => {
-        let queue;
-        const existing = lstatSync(filePath, { throwIfNoEntry: false });
-        if (!existing && flags.init === true) {
-          queue = { schemaVersion: 1, defaultMaxLanes: 4, items: [] };
-        } else {
-          queue = loadJsonFile(filePath, "work queue");
-          const check = validateQueue(queue);
-          if (!check.ok) {
-            return { invalid: check.errors };
+      const result = withQueueLock(
+        filePath,
+        () => {
+          let queue;
+          const existing = lstatSync(filePath, { throwIfNoEntry: false });
+          if (!existing && flags.init === true) {
+            queue = { schemaVersion: 1, defaultMaxLanes: 4, items: [] };
+          } else {
+            queue = loadJsonFile(filePath, "work queue");
+            const check = validateQueue(queue);
+            if (!check.ok) {
+              return { invalid: check.errors };
+            }
           }
-        }
-        const { queue: updated, item } = addItem(queue, {
-          id: flags.id,
-          title: flags.title,
-          repo: flags.repo,
-          targetMachine: flags["target-machine"] ?? "spine",
-          areas,
-          ownedFiles,
-          dependsOn,
-          status: flags.status ?? "ready",
-          preferredTeammate: flags["preferred-teammate"] ?? "auto",
-          brief: flags.brief,
-          priority,
-          note: flags.note,
-        });
-        writeJsonAtomic(filePath, updated);
-        return { invalid: null, item, total: updated.items.length };
-      });
+          const { queue: updated, item } = addItem(queue, {
+            id: flags.id,
+            title: flags.title,
+            repo: flags.repo,
+            targetMachine: flags["target-machine"] ?? "spine",
+            areas,
+            ownedFiles,
+            dependsOn,
+            status: flags.status ?? "ready",
+            preferredTeammate: flags["preferred-teammate"] ?? "auto",
+            brief: flags.brief,
+            priority,
+            note: flags.note,
+          });
+          writeJsonAtomic(filePath, updated);
+          return { invalid: null, item, total: updated.items.length };
+        },
+        { createDir: flags.init === true },
+      );
       if (result.invalid) {
         return emit(
           1,
