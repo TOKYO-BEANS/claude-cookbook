@@ -425,6 +425,17 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
       JSON.stringify({ timestamp: "2026-12-08T11:00:04Z", type: "response_item", payload: { type: "local_shell_call_output", call_id: "ls2", output: "Exit code: 0\nOutput:\nCommand exited with code 1." } }),
       JSON.stringify({ timestamp: "2026-12-08T11:00:05Z", type: "response_item", payload: { type: "function_call", name: "shell", call_id: "ls3" } }),
       JSON.stringify({ timestamp: "2026-12-08T11:00:06Z", type: "response_item", payload: { type: "function_call_output", call_id: "ls3", output: JSON.stringify({ output: "Command exited with code 1." }) } }),
+      // Exitless body mentioning "Exit code: 1" after Output: or past header lines MUST NOT false-positive.
+      JSON.stringify({ timestamp: "2026-12-08T11:00:07Z", type: "response_item", payload: { type: "function_call", name: "shell", call_id: "ls4" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:08Z", type: "response_item", payload: { type: "function_call_output", call_id: "ls4", output: "Running chunk\nOutput:\nExit code: 1\nProcess exited with code 2" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:09Z", type: "response_item", payload: { type: "function_call", name: "shell", call_id: "ls5" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:10Z", type: "response_item", payload: { type: "function_call_output", call_id: "ls5", output: "line1\nline2\nline3\nline4\nExit code: 1" } }),
+    ].join("\n"));
+    // Non-interactive Codex exec rollout (agent-written prompt): owner/directives excluded from digest.
+    writeFileSync(join(codexDir, "rollout-2026-12-08T11-15-00-codexexec-uuid.jsonl"), [
+      JSON.stringify({ timestamp: "2026-12-08T11:15:00Z", type: "session_meta", payload: { id: "codexexec-uuid", source: "exec", cwd: "/home/agent/Desktop/demo-codex/" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:15:01Z", type: "event_msg", payload: { type: "user_message", message: "Always review this diff for security bugs" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:15:02Z", type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "No findings." }] } }),
     ].join("\n"));
     writeFileSync(join(codexDir, "rollout-2026-12-08T11-30-00-codexsub-uuid.jsonl"), [
       JSON.stringify({ timestamp: "2026-12-08T11:30:00Z", type: "session_meta", payload: { id: "codexsub-uuid", source: { subagent: { parent_id: "codex01-uuid" } } } }),
@@ -483,10 +494,10 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
 
     const dest = join(home, "archive");
     const archived = archiveAll({ sources: defaultSources(home), dest });
-    assert.equal(archived.copied, 6);
+    assert.equal(archived.copied, 7);
 
     const sessions = [...archivedSessions(dest, 0)];
-    assert.equal(sessions.length, 5, "Claude + 2 Antigravity + 2 Codex sessions parsed; Codex subagent skipped");
+    assert.equal(sessions.length, 6, "Claude + 2 Antigravity + 3 Codex sessions parsed; Codex subagent skipped");
 
     const cl = sessions.find((s) => s.session === "claudes1");
     assert.ok(cl);
@@ -511,6 +522,13 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
     assert.deepEqual(cx2.owner, ["Always verify rollout ids"]);
     assert.deepEqual(cx2.errors.map((e) => e.tool), ["shell"], "exit-0 plain text and exitless JSON do not false-positive");
 
+    const cxExec = sessions.find((s) => s.session === "codexexec-uuid");
+    assert.ok(cxExec);
+    assert.equal(cxExec.isAutomated, true);
+    assert.deepEqual(cxExec.owner, [], "non-interactive Codex exec prompt is not attributed to owner");
+    assert.deepEqual(cxExec.replies, [], "non-interactive Codex exec reply is not counted as owner-facing");
+    assert.deepEqual(cxExec.directives, []);
+
     const ag1 = sessions.find((s) => s.session === "agconv01-uuid");
     assert.ok(ag1);
     assert.equal(ag1.provider, "antigravity");
@@ -530,7 +548,7 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
     assert.equal(ag2.directives.length, 0);
 
     const md = buildDigest(sessions, { days: 7, now: Date.parse("2026-12-08T12:00:00Z") });
-    assert.match(md, /5 sessions \(claude: 1, antigravity: 2, codex: 2\)/);
+    assert.match(md, /6 sessions \(claude: 1, antigravity: 2, codex: 3\)/);
     // edit_file error clusters across Claude + Antigravity; run_command clusters across Antigravity + Codex.
     assert.match(md, /2 sessions, 2 times.*edit_file: target not found/);
     assert.match(md, /3 sessions, 3 times.*run_command: command exited with code #/);
@@ -550,6 +568,7 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
     assert.doesNotMatch(md, /automated brief/);
     assert.doesNotMatch(md, /Always do X/);
     assert.doesNotMatch(md, /Never show subagent prompt/);
+    assert.doesNotMatch(md, /Always review this diff for security bugs/);
     assert.doesNotMatch(md, /Always restart/);
     assert.doesNotMatch(md, /never repeat a mutating step/);
     assert.doesNotMatch(md, /Always delegate/);

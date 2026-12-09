@@ -116,7 +116,8 @@ function extractCodexToolError(output) {
       }
     } catch { /* fall through to plain-text exit check */ }
   }
-  const m = /^(?:Exit code:\s*(\d+)|(?:Process|Command) exited with code (\d+)\.?)/m.exec(trimmed);
+  const header = trimmed.split(/\r?\n(?:Command )?[Oo]utput:\r?\n/, 1)[0].split(/\r?\n/).slice(0, 4).join("\n");
+  const m = /^(?:Exit code:\s*(\d+)|(?:Process|Command) exited with code (\d+)\.?)/m.exec(header);
   if (!m) return "";
   const code = m[1] ?? m[2];
   return code === "0" ? "" : trimmed.slice(m.index);
@@ -167,7 +168,9 @@ export function sessionSignals(records, { provider = "", project = "", session =
       if (!inferredProvider) inferredProvider = "codex";
       if (!out.start && r.payload?.timestamp) out.start = r.payload.timestamp;
       if (typeof r.payload?.id === "string" && r.payload.id.trim()) out.session = r.payload.id.trim();
-      if (r.payload?.source && typeof r.payload.source === "object" && r.payload.source.subagent) out.isSubagent = true;
+      const src = r.payload?.source;
+      if (src && typeof src === "object" && src.subagent) out.isSubagent = true;
+      if (src === "exec" || src === "mcp") out.isAutomated = true;
       if ((!out.project || out.project === "codex") && typeof r.payload?.cwd === "string" && r.payload.cwd.trim()) {
         const dirName = basename(r.payload.cwd.replace(/[\\/]+$/, ""));
         if (dirName && dirName !== "." && dirName !== "..") out.project = dirName;
@@ -273,8 +276,13 @@ export function sessionSignals(records, { provider = "", project = "", session =
     const text = turn.texts.join("\n");
     out.replies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
   }
-  out.owner.push(...(codexEventUsers.length ? codexEventUsers : codexResponseUsers));
-  out.replies.push(...(codexResponseReplies.length ? codexResponseReplies : codexEventReplies));
+  if (out.isAutomated) {
+    out.owner = [];
+    out.replies = [];
+  } else {
+    out.owner.push(...(codexEventUsers.length ? codexEventUsers : codexResponseUsers));
+    out.replies.push(...(codexResponseReplies.length ? codexResponseReplies : codexEventReplies));
+  }
   out.provider = inferredProvider;
   out.directives = out.owner
     .map((text) => ({ triggers: matchStandingDirectives(text), text }))
