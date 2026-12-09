@@ -138,8 +138,9 @@ export function geminiStatus(g, now, models = DEFAULT_MODELS) {
   const weekSpent = g.week !== null && g.week.used >= RULES.stopAt && (g.week.resetsAt === null || g.week.resetsAt > now);
   const sessionSpent = g.session !== null && g.session.used >= RULES.stopAt && (g.session.resetsAt === null || g.session.resetsAt > now);
   if (weekSpent || sessionSpent) {
+    const unknownReset = (weekSpent && g.week.resetsAt === null) || (sessionSpent && g.session.resetsAt === null);
     const resets = [weekSpent ? g.week.resetsAt : null, sessionSpent ? g.session.resetsAt : null].filter((v) => v !== null);
-    const until = resets.length ? Math.max(...resets) : null;
+    const until = unknownReset || !resets.length ? null : Math.max(...resets);
     const why = weekSpent ? "Gemini weekly limit is spent" : "Gemini 5-hour limit is spent";
     return { available: false, drained: true, why, wait: until !== null ? { until } : null, target: null };
   }

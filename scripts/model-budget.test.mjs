@@ -1340,6 +1340,14 @@ test("bidirectional failover: Claude drained -> Gemini, Gemini drained -> Claude
   const partialDrained = parseAntigravity(ag({ session: 100, week: null }), NOW).usage;
   assert.equal(geminiStatus(partialDrained, NOW).drained, true);
   assert.equal(decide(usage({ week: 70, fable: 20 }), NOW, { gemini: partialDrained }).failover.to, "claudeAgent");
+
+  // 7. Both Gemini windows spent with one unknown reset -> wait is null so decide() does not advertise an earlier false recovery
+  const bothSpentOneNull = parseAntigravity(ag({ session: 100, sessionReset: NOW + 2 * HOUR, week: 100, weekReset: null }), NOW).usage;
+  assert.equal(geminiStatus(bothSpentOneNull, NOW).wait, null);
+  const bothWait = decide(usage({ week: 99, fable: 100 }), NOW, { gemini: bothSpentOneNull });
+  assert.equal(bothWait.model, "wait");
+  assert.equal(bothWait.wait.until, RESET);
+  assert.equal(bothWait.wait.geminiUntil, null);
 });
 
 test("readUsage + hook + CLI read antigravity.json safely, reject stale/untrusted files, and emit failover immediately", async (t) => {

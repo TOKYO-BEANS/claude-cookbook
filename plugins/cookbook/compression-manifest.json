@@ -427,16 +427,16 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/gemini-teaming.md": {
-      "compressed_sha": "d62ed0fb87cf87ef",
-      "bytes": 8069,
-      "est_tokens": 2018,
+      "compressed_sha": "5da644f5748e737f",
+      "bytes": 8032,
+      "est_tokens": 2008,
       "audited": true,
       "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "58b93decb6d09e0b",
-      "bytes": 8085,
-      "est_tokens": 2022,
+      "compressed_sha": "b604937d7d6dffda",
+      "bytes": 8080,
+      "est_tokens": 2020,
       "audited": true,
       "updated_at": "2026-12-09"
     },
@@ -511,9 +511,9 @@
       "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/model-budget.md": {
-      "compressed_sha": "38627be1e5e86dec",
-      "bytes": 6531,
-      "est_tokens": 1633,
+      "compressed_sha": "13fb26969aa67ca8",
+      "bytes": 6574,
+      "est_tokens": 1644,
       "audited": true,
       "updated_at": "2026-12-09"
     },
