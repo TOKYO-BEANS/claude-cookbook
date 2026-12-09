@@ -252,9 +252,9 @@
       "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/building.md": {
-      "compressed_sha": "c590bd8e46fc66ae",
-      "bytes": 1172,
-      "est_tokens": 293,
+      "compressed_sha": "04efb804888ee916",
+      "bytes": 1330,
+      "est_tokens": 333,
       "audited": true,
       "updated_at": "2026-12-09"
     },
@@ -622,6 +622,13 @@
       "audited": true,
       "updated_at": "2026-12-09"
     },
+    "skills/cookbook/recipes/repo-blueprints.md": {
+      "compressed_sha": "9d183f36b242e009",
+      "bytes": 6717,
+      "est_tokens": 1680,
+      "audited": true,
+      "updated_at": "2026-12-09"
+    },
     "skills/cookbook/recipes/research.md": {
       "compressed_sha": "1f97fad72f377a90",
       "bytes": 734,
@@ -906,6 +913,20 @@
       "compressed_sha": "c3d2cce74b97cb58",
       "bytes": 1979,
       "est_tokens": 495,
+      "audited": true,
+      "updated_at": "2026-12-09"
+    },
+    "skills/cookbook/templates/traps.md": {
+      "compressed_sha": "d7b7955575f9d818",
+      "bytes": 5486,
+      "est_tokens": 1372,
+      "audited": true,
+      "updated_at": "2026-12-09"
+    },
+    "skills/cookbook/templates/vision-board.md": {
+      "compressed_sha": "f6e1e35e63165bf0",
+      "bytes": 4516,
+      "est_tokens": 1129,
       "audited": true,
       "updated_at": "2026-12-09"
     },

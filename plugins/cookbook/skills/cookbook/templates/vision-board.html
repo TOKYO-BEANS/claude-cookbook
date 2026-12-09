@@ -1,0 +1,454 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Project · Modular Vision Board</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+    color: var(--foreground, #111827);
+    background: var(--background, #ffffff);
+    line-height: 1.42;
+  }
+  @media (prefers-color-scheme: dark) {
+    html, body {
+      color: var(--foreground, #f3f4f6);
+      background: var(--background, #0f1115);
+    }
+  }
+  code {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.92em;
+  }
+  .board {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 16px;
+  }
+
+  /* North Star Strip */
+  .north-star {
+    background: var(--card, rgba(128, 128, 128, 0.06));
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.24));
+    border-radius: var(--radius, 10px);
+    padding: 14px 16px;
+  }
+  .ns-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+  }
+  .ns-title {
+    font-size: 16px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .ns-sub {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #6b7280);
+    margin: 0;
+  }
+  .pillars {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 8px;
+  }
+  .pillar {
+    background: var(--secondary, rgba(128, 128, 128, 0.1));
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.18));
+    border-radius: 7px;
+    padding: 8px 10px;
+  }
+  .pillar strong {
+    display: block;
+    font-size: 11.5px;
+    margin-bottom: 2px;
+  }
+  .pillar span {
+    font-size: 11px;
+    color: var(--muted-foreground, #6b7280);
+  }
+
+  /* Legend */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--muted-foreground, #6b7280);
+    padding: 0 2px;
+  }
+  .leg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    display: inline-block;
+  }
+  .d-done { background: var(--success, #16a34a); }
+  .d-built { background: var(--warning, #d97706); }
+  .d-pick { background: var(--chart-2, #0891b2); }
+  .d-gate { background: var(--chart-1, #2563eb); }
+  .d-keep { background: var(--chart-4, #7c3aed); }
+  .d-later { background: var(--muted-foreground, #6b7280); }
+
+  /* Stage Container */
+  .stage {
+    background: var(--card, rgba(128, 128, 128, 0.05));
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+    border-radius: var(--radius, 10px);
+    padding: 13px 15px;
+  }
+  .stage-head {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .step-num {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-family: var(--font-mono, ui-monospace, monospace);
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .s1 { background: var(--success, #16a34a); }
+  .s2 { background: var(--chart-2, #0891b2); }
+  .s3 { background: var(--chart-1, #2563eb); }
+  .s4 { background: var(--chart-4, #7c3aed); }
+  .s5 { background: var(--warning, #d97706); }
+  .stage-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .stage-title {
+    font-size: 13.5px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .stage-goal {
+    font-size: 11.5px;
+    color: var(--muted-foreground, #6b7280);
+  }
+
+  /* Slots Grid */
+  .slots {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 9px;
+  }
+  .slots-2 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .slot {
+    border: 1px solid var(--border, rgba(128, 128, 128, 0.22));
+    border-radius: 8px;
+    padding: 10px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    background: color-mix(in srgb, var(--background, #ffffff) 40%, transparent);
+  }
+  .slot-done {
+    border-color: color-mix(in srgb, var(--success, #16a34a) 45%, var(--border, rgba(128, 128, 128, 0.22)));
+  }
+  .slot-built {
+    border-color: color-mix(in srgb, var(--warning, #d97706) 45%, var(--border, rgba(128, 128, 128, 0.22)));
+  }
+  .slot-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .slot-name {
+    font-size: 12px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .badge {
+    font-size: 9.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 1px 6px;
+    border-radius: 4px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .b-done { background: color-mix(in srgb, var(--success, #16a34a) 18%, transparent); color: var(--success, #16a34a); }
+  .b-built { background: color-mix(in srgb, var(--warning, #d97706) 18%, transparent); color: var(--warning, #d97706); }
+  .b-pick { background: color-mix(in srgb, var(--chart-2, #0891b2) 18%, transparent); color: var(--chart-2, #0891b2); }
+  .b-gate { background: color-mix(in srgb, var(--chart-1, #2563eb) 18%, transparent); color: var(--chart-1, #2563eb); }
+  .b-keep { background: color-mix(in srgb, var(--chart-4, #7c3aed) 18%, transparent); color: var(--chart-4, #7c3aed); }
+  .b-later { background: color-mix(in srgb, var(--muted-foreground, #6b7280) 18%, transparent); color: var(--muted-foreground, #6b7280); }
+
+  .pick-line {
+    font-size: 11.5px;
+    margin: 0;
+  }
+  .meta-line {
+    font-size: 10.5px;
+    color: var(--muted-foreground, #6b7280);
+    margin: 0;
+    padding-top: 4px;
+    border-top: 1px dashed var(--border, rgba(128, 128, 128, 0.2));
+  }
+  .meta-line strong {
+    color: var(--foreground, #111827);
+    font-weight: 600;
+  }
+  @media (prefers-color-scheme: dark) {
+    .meta-line strong {
+      color: var(--foreground, #f3f4f6);
+    }
+  }
+  .arrow-down {
+    text-align: center;
+    font-size: 12px;
+    line-height: 1;
+    color: var(--muted-foreground, #6b7280);
+    margin: -6px 0;
+    user-select: none;
+  }
+
+  @media (max-width: 720px) {
+    .pillars { grid-template-columns: repeat(2, 1fr); }
+    .slots, .slots-2 { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<main class="board">
+
+  <!-- NORTH STAR -->
+  <section class="north-star" aria-label="North Star Pillars">
+    <div class="ns-top">
+      <h1 class="ns-title">&lt;Project Name&gt; · Modular Vision Board</h1>
+      <p class="ns-sub">Repo: <code>&lt;org&gt;/&lt;repo&gt;</code> · Order: Top → Bottom · No dates or timelines · Every slot is swappable</p>
+    </div>
+    <div class="pillars">
+      <div class="pillar">
+        <strong>Core Architecture</strong>
+        <span>One-sentence outcome that guides every trade-off</span>
+      </div>
+      <div class="pillar">
+        <strong>Operator Simplicity</strong>
+        <span>One clear surface for decisions, diffs, and rollback</span>
+      </div>
+      <div class="pillar">
+        <strong>Ownership &amp; Portability</strong>
+        <span>Zero lock-in, explicit security boundaries</span>
+      </div>
+      <div class="pillar">
+        <strong>Predictable Cost</strong>
+        <span>Start lean; prove value before expanding spend</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- STATUS LEGEND -->
+  <div class="legend" aria-label="Status Legend">
+    <span class="leg-item"><span class="dot d-done" aria-hidden="true"></span>Done / Live</span>
+    <span class="leg-item"><span class="dot d-built" aria-hidden="true"></span>Built (Pending Cutover)</span>
+    <span class="leg-item"><span class="dot d-pick" aria-hidden="true"></span>Current Pick</span>
+    <span class="leg-item"><span class="dot d-gate" aria-hidden="true"></span>Proof Gate</span>
+    <span class="leg-item"><span class="dot d-keep" aria-hidden="true"></span>Keep External</span>
+    <span class="leg-item"><span class="dot d-later" aria-hidden="true"></span>Deferred</span>
+  </div>
+
+  <!-- STEP 1 -->
+  <section class="stage" aria-label="Step 1">
+    <div class="stage-head">
+      <span class="step-num s1" aria-hidden="true">1</span>
+      <div class="stage-head-text">
+        <h2 class="stage-title">Start Here · Local Proof &amp; Zero-Cost Validation</h2>
+        <span class="stage-goal">Prove quality on real workloads before committing spend or retiring existing tools.</span>
+      </div>
+    </div>
+    <div class="slots slots-2">
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">1A · First Proof Slot</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Concrete benchmark, prototype, or replacement tool being proven.</p>
+        <p class="meta-line"><strong>Replaces:</strong> Prior tool · <strong>Swap:</strong> Fallback option</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">1B · Second Proof Slot</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Second independent trial with measurable exit criteria.</p>
+        <p class="meta-line"><strong>Replaces:</strong> Prior workflow · <strong>Swap:</strong> Drop-in alternative</p>
+      </article>
+    </div>
+  </section>
+
+  <div class="arrow-down" aria-hidden="true">↓</div>
+
+  <!-- STEP 2 -->
+  <section class="stage" aria-label="Step 2">
+    <div class="stage-head">
+      <span class="step-num s2" aria-hidden="true">2</span>
+      <div class="stage-head-text">
+        <h2 class="stage-title">Foundation · Runtime, Access &amp; Storage</h2>
+        <span class="stage-goal">Repeatable runtime, least-privilege access, and restore-tested backups.</span>
+      </div>
+    </div>
+    <div class="slots">
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">2A · Host &amp; Runtime</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Primary execution host and admin control boundary.</p>
+        <p class="meta-line"><strong>Later swap:</strong> Scale-up host or dedicated hardware</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">2B · Access &amp; Backups</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Private network edge, encrypted secrets, and verified restore drills.</p>
+        <p class="meta-line"><strong>Swap:</strong> Alternative backup bucket or tunnel</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">2C · Optional Capability</h3>
+          <span class="badge b-later">Deferred</span>
+        </div>
+        <p class="pick-line">Handled by existing tools until scale or cost justifies self-hosting.</p>
+        <p class="meta-line"><strong>Trigger:</strong> Clear threshold to revisit</p>
+      </article>
+    </div>
+  </section>
+
+  <div class="arrow-down" aria-hidden="true">↓</div>
+
+  <!-- STEP 3 -->
+  <section class="stage" aria-label="Step 3">
+    <div class="stage-head">
+      <span class="step-num s3" aria-hidden="true">3</span>
+      <div class="stage-head-text">
+        <h2 class="stage-title">Core System · Primary Workflow</h2>
+        <span class="stage-goal">Minimal cohesive core delivering the primary outcome cleanly.</span>
+      </div>
+    </div>
+    <div class="slots slots-2">
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">3A · Core State Layer</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Primary data store, schema invariants, and rollback semantics.</p>
+        <p class="meta-line"><strong>Replaces:</strong> Fragmented state · <strong>Swap:</strong> Alternate engine</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">3B · Integration Bridge</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Clean adapter so existing workflows and tools plug in seamlessly.</p>
+        <p class="meta-line"><strong>Later swap:</strong> Direct native integration</p>
+      </article>
+    </div>
+  </section>
+
+  <div class="arrow-down" aria-hidden="true">↓</div>
+
+  <!-- STEP 4 -->
+  <section class="stage" aria-label="Step 4">
+    <div class="stage-head">
+      <span class="step-num s4" aria-hidden="true">4</span>
+      <div class="stage-head-text">
+        <h2 class="stage-title">Verification · Checks, Security &amp; Automation</h2>
+        <span class="stage-goal">Deterministic gates proving every change before release.</span>
+      </div>
+    </div>
+    <div class="slots slots-2">
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">4A · Isolated Runner</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Pinned, read-only, offline-default test and build execution.</p>
+        <p class="meta-line"><strong>Replaces:</strong> Legacy runner · <strong>Swap:</strong> Alternate CI</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">4B · Security &amp; Quality Gates</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Secret scans, static analysis, visual/copy checks, and independent review.</p>
+        <p class="meta-line"><strong>Rule:</strong> AI never waives deterministic security findings</p>
+      </article>
+    </div>
+  </section>
+
+  <div class="arrow-down" aria-hidden="true">↓</div>
+
+  <!-- STEP 5 -->
+  <section class="stage" aria-label="Step 5">
+    <div class="stage-head">
+      <span class="step-num s5" aria-hidden="true">5</span>
+      <div class="stage-head-text">
+        <h2 class="stage-title">Operator View, Keepers &amp; Cutover</h2>
+        <span class="stage-goal">One clear surface for decisions and rollbacks; retire old gates only after proof.</span>
+      </div>
+    </div>
+    <div class="slots">
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">5A · Operator Surface</h3>
+          <span class="badge b-pick">Current Pick</span>
+        </div>
+        <p class="pick-line">Single screen for decisions, diffs, status, and one-step rollback.</p>
+        <p class="meta-line"><strong>Replaces:</strong> Multiple separate vendor dashboards</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">5B · Keep External</h3>
+          <span class="badge b-keep">Keep External</span>
+        </div>
+        <p class="pick-line">Managed services intentionally kept where build-vs-buy ROI is negative.</p>
+        <p class="meta-line"><strong>Review:</strong> Re-evaluate only on material price or reliability shift</p>
+      </article>
+      <article class="slot">
+        <div class="slot-top">
+          <h3 class="slot-name">5C · Cutover Gate</h3>
+          <span class="badge b-gate">Proof Gate</span>
+        </div>
+        <p class="pick-line">Objective real-workload proof bar before retiring prior systems.</p>
+        <p class="meta-line"><strong>Rule:</strong> Never cancel a gate before its replacement passes on real work and gets explicit owner sign-off</p>
+      </article>
+    </div>
+  </section>
+
+</main>
+</body>
+</html>
