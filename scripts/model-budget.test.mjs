@@ -1348,6 +1348,15 @@ test("bidirectional failover: Claude drained -> Gemini, Gemini drained -> Claude
   assert.equal(bothWait.model, "wait");
   assert.equal(bothWait.wait.until, RESET);
   assert.equal(bothWait.wait.geminiUntil, null);
+
+  // 8. Banked Fable reset ready while not held (week 50%, Fable 100%) + Gemini drained -> immediate target/failover is Opus until owner clicks redeem
+  const redeemNotHeld = decide(usage({ week: 50, fable: 100, grants: [grant()] }), NOW, { gemini: gemWeekSpent, models: newerModels });
+  assert.equal(redeemNotHeld.model, "fable");
+  assert.equal(redeemNotHeld.held, false);
+  assert.equal(redeemNotHeld.redeem.kind, "fable");
+  assert.equal(redeemNotHeld.target.model, "claude-opus-5-6");
+  assert.equal(redeemNotHeld.claude.target.model, "claude-opus-5-6");
+  assert.equal(redeemNotHeld.failover.model, "claude-opus-5-6");
 });
 
 test("readUsage + hook + CLI read antigravity.json safely, reject stale/untrusted files, and emit failover immediately", async (t) => {

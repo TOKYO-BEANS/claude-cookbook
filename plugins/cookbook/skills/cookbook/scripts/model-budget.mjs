@@ -258,12 +258,15 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) 
     claudeWhy = F === null ? "the week is on pace" : fableReset ? "a Fable reset is banked" : "Fable is on pace";
   }
 
+  // While a banked reset awaits owner click (redeem && !held), immediate execution runs Opus
+  // (Fable may already be 95-100% spent), whereas `model` keeps the post-redemption model.
+  const claudeImmediate = claudeModel === "wait" || held ? null : redeem ? models.opus : models[claudeModel];
   const claude = {
     model: claudeModel,
     available: claudeModel !== "wait" && !held,
     why: claudeWhy,
     wait: claudeWait,
-    target: claudeModel === "wait" ? null : models[claudeModel],
+    target: claudeImmediate,
   };
 
   let model = claudeModel;
@@ -298,11 +301,11 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) 
     failover = {
       from: "antigravity",
       to: "claudeAgent",
-      model: models[claudeModel].model,
-      label: models[claudeModel].label,
-      options: models[claudeModel].options,
+      model: claudeImmediate.model,
+      label: claudeImmediate.label,
+      options: claudeImmediate.options,
       scope: "all",
-      why: `${gem.why}; fail over to ${models[claudeModel].label}`,
+      why: `${gem.why}; fail over to ${claudeImmediate.label}`,
     };
   }
 

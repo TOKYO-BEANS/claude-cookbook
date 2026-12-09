@@ -64,10 +64,11 @@ try {
       // Extra fields are appended only when failover or a non-default newest-sibling slug applies.
       const base = [d.model, d.redeem?.id ?? "", d.wait?.until ?? "", d.held ? "held" : ""];
       const defSlug = DEFAULT_MODELS[d.model]?.model;
-      const customSlug = d.target?.model && d.target.model !== defSlug ? d.target.model : "";
+      const modelSlug = models[d.model]?.model;
+      const customSlug = modelSlug && modelSlug !== defSlug ? modelSlug : "";
       const redeemOpus = d.redeem && !d.held && models.opus.model !== DEFAULT_MODELS.opus.model ? `opus:${models.opus.model}` : "";
       const redeemKind = d.redeem ? `kind:${d.redeem.kind}` : "";
-      const extra = [d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "", customSlug, redeemOpus, redeemKind, d.model === "wait" && d.gemini?.drained ? "both" : ""].filter(Boolean);
+      const extra = [!d.redeem && d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "", customSlug, redeemOpus, redeemKind, d.model === "wait" && d.gemini?.drained ? "both" : ""].filter(Boolean);
       const key = [...base, ...extra].join("|");
       const said = advice(d, models);
       const resets = r.usage.resetsRead === true;
