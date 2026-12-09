@@ -1381,6 +1381,9 @@ const HTML_CLOSES_P_TAGS = new Set([
   "pre", "search", "section", "summary", "table", "ul", "xmp",
 ]);
 const HTML_HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
+const HTML_GENERAL_SCOPE_BOUNDARIES = new Set([
+  "applet", "caption", "marquee", "object", "table", "td", "template", "th",
+]);
 const HTML_P_SCOPE_BOUNDARIES = new Set([
   "applet", "button", "caption", "marquee", "object", "table", "td", "template", "th",
 ]);
@@ -1761,29 +1764,41 @@ export function scanHtmlDocument(html, srcdocDepth = 0, { xmlMode = false } = {}
           }
         }
         if (!xmlMode) {
-          // WHATWG HTML §13.2.6.5: </p> and </br> pop foreign mode back to HTML
+          // WHATWG HTML §13.2.6.5: </p> and </br> pop foreign mode back to HTML (and </p> reprocesses against htmlOpenTags)
           if (isForeignMode() && FOREIGN_BREAKOUT_END_TAGS.has(closeName)) {
             while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
               modeStack.pop();
             }
             flushForeignFramesAbove(modeStack.length);
+            if (closeName === "p") {
+              const newTop = topMode();
+              if (newTop?.mode === "html" && newTop.htmlOpenTags.length > 0) {
+                closeImplicitHtmlTag(newTop.htmlOpenTags, HTML_P_TAG_SET, HTML_P_SCOPE_BOUNDARIES);
+              }
+            }
           } else {
             for (let s = modeStack.length - 1; s >= 0; s -= 1) {
               const frame = modeStack[s];
               if (frame.mode === "html" && frame.htmlOpenTags.length > 0) {
+                let closed = false;
                 if (HTML_HEADING_TAGS.has(closeName)) {
-                  if (closeImplicitHtmlTag(frame.htmlOpenTags, HTML_HEADING_TAGS, HTML_P_SCOPE_BOUNDARIES)) {
-                    modeStack.length = s + 1;
-                    flushForeignFramesAbove(modeStack.length);
-                  }
-                  break;
+                  closed = closeImplicitHtmlTag(frame.htmlOpenTags, HTML_HEADING_TAGS, HTML_GENERAL_SCOPE_BOUNDARIES);
+                } else if (closeName === "p") {
+                  closed = closeImplicitHtmlTag(frame.htmlOpenTags, HTML_P_TAG_SET, HTML_P_SCOPE_BOUNDARIES);
+                } else if (closeName === "li") {
+                  closed = closeImplicitHtmlTag(frame.htmlOpenTags, HTML_LI_TAG_SET, HTML_LIST_SCOPE_BOUNDARIES);
+                } else if (closeName === "dd" || closeName === "dt") {
+                  closed = closeImplicitHtmlTag(frame.htmlOpenTags, new Set([closeName]), HTML_DL_SCOPE_BOUNDARIES);
+                } else {
+                  closed = closeImplicitHtmlTag(
+                    frame.htmlOpenTags,
+                    new Set([closeName]),
+                    HTML_GENERAL_SCOPE_BOUNDARIES,
+                  );
                 }
-                const openIdx = frame.htmlOpenTags.lastIndexOf(closeName);
-                if (openIdx !== -1) {
-                  frame.htmlOpenTags.length = openIdx;
+                if (closed) {
                   modeStack.length = s + 1;
                   flushForeignFramesAbove(modeStack.length);
-                  break;
                 }
                 // WHATWG HTML §13.2.6 / §13.2.6.4.7: an open HTML child inside an integration point
                 // blocks unmatched end tags (including the integration point's own closing tag and </svg>/</math>).
@@ -2760,7 +2775,7 @@ export function runBuildBudget({
     return null;
   };
 
-  const inspectCssBlock = (cssText, fileRel, sourcePrefix) => {
+  const inspectCssBlock = (cssText, fileRel, sourcePrefix, scanHosts = false) => {
     const { urls, imports, fontFaces } = scanCssDocument(cssText);
     if (validated.fonts) {
       if (validated.fonts.forbidExternalFonts) {
@@ -2810,7 +2825,7 @@ export function runBuildBudget({
         }
       }
     }
-    if (hostCfg) {
+    if (scanHosts && hostCfg) {
       for (const u of urls) {
         recordHostViolation(
           evaluateExternalUrl(u, { fileRel, source: `${sourcePrefix}:url()`, allowedHosts: hostCfg }),
@@ -2877,10 +2892,10 @@ export function runBuildBudget({
       inspectFontAndStylesheetRefs(parsed, file.relPath);
 
       for (const styleBlock of parsed.inlineStyles) {
-        inspectCssBlock(styleBlock, file.relPath, "html:style");
+        inspectCssBlock(styleBlock, file.relPath, "html:style", needHostScan);
       }
 
-      if (hostCfg) {
+      if (needHostScan) {
         for (const item of parsed.resourceUrls) {
           recordHostViolation(
             evaluateExternalUrl(item.url, { fileRel: file.relPath, source: item.source, allowedHosts: hostCfg }),
@@ -2985,12 +3000,12 @@ export function runBuildBudget({
         }
       }
     } else if (isCss) {
-      inspectCssBlock(text, file.relPath, "css");
+      inspectCssBlock(text, file.relPath, "css", needHostScan);
     } else if (isSvg) {
       const parsedSvg = scanHtmlDocument(text, 0, { xmlMode: true });
       inspectFontAndStylesheetRefs(parsedSvg, file.relPath);
       for (const styleBlock of parsedSvg.inlineStyles) {
-        inspectCssBlock(styleBlock, file.relPath, "svg:style");
+        inspectCssBlock(styleBlock, file.relPath, "svg:style", needHostScan);
       }
       if (needHostScan) {
         for (const item of parsedSvg.resourceUrls) {

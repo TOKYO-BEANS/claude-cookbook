@@ -794,21 +794,25 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
       assert.ok(foreignNsHtml.inlineScripts.some((body) => body.includes(s)), `Expected inline script ${s}`);
     }
 
-    // MathML text integration <mglyph>/<malignmark>, non-pushing HTML tags, orphan table tags, and implicit-closing rules
+    // MathML text integration <mglyph>/<malignmark>, non-pushing HTML tags, orphan table tags, and implicit-closing/scope rules
     const mathAndImplicitHtml = scanHtmlDocument(
       '<math><mi><mglyph><title/><div><script src="https://mglyph-foreign.evil.test/a.js"></script></div></title></mglyph></mi></math>' +
         '<svg><foreignObject><p><div></div></foreignObject><title/><div><script src="https://p-div-close.evil.test/b.js"></script></div></title></svg>' +
         '<svg><foreignObject><image><body><frameset><td></foreignObject><title/><div><script src="https://nonpush-tags.evil.test/c.js"></script></div></title></svg>' +
-        '<svg><foreignObject><h1><h2></h2></foreignObject><title/><div><script src="https://heading-close.evil.test/d.js"></script></div></title></svg>',
+        '<svg><foreignObject><h1><h2></h2></foreignObject><title/><div><script src="https://heading-close.evil.test/d.js"></script></div></title></svg>' +
+        '<svg><foreignObject><p><svg></p></foreignObject><title/><img src="https://p-breakout-reprocess.evil.test/e.png"></svg>' +
+        '<svg><foreignObject><p><button></p></button></foreignObject><script/>fetch("https://button-scope.evil.test/f.js")</script></svg>',
     );
     for (const u of [
       "https://mglyph-foreign.evil.test/a.js",
       "https://p-div-close.evil.test/b.js",
       "https://nonpush-tags.evil.test/c.js",
       "https://heading-close.evil.test/d.js",
+      "https://p-breakout-reprocess.evil.test/e.png",
     ]) {
       assert.ok(mathAndImplicitHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
     }
+    assert.ok(mathAndImplicitHtml.inlineScripts.some((s) => s.includes("https://button-scope.evil.test/f.js")));
 
     // XML mode for standalone .svg: <?xml-stylesheet?>, no HTML5 breakouts, namespace-prefixed tags and *:href
     const xmlSvg = scanHtmlDocument(
@@ -1118,6 +1122,22 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.equal(fontOnly.exitCode, 1);
       assert.ok(fontOnly.violations.some((x) => x.metric === "forbidExternalFonts" && /use\.typekit\.net/.test(x.url)));
       assert.ok(fontOnly.violations.some((x) => x.metric === "forbidExternalFonts" && x.file === "assets/icon.svg" && /fonts\.googleapis\.com/.test(x.url)));
+
+      // Verify allowedHosts.extensions is respected even when fonts / initialPayload read HTML, CSS, and SVG
+      const jsOnlyHosts = runBuildBudget({
+        dirPath: dist,
+        config: {
+          initialPayload: { maxJsBytes: 50_000 },
+          fonts: { requireFontDisplay: ["swap", "block"] },
+          allowedHosts: {
+            hosts: ["example.com", "*.example.com"],
+            extensions: [".js"],
+          },
+        },
+      });
+      const hostViolations = jsOnlyHosts.violations.filter((x) => x.kind === "allowed-host");
+      assert.ok(hostViolations.length > 0);
+      assert.ok(hostViolations.every((x) => x.file.endsWith(".js")), JSON.stringify(hostViolations));
 
       // Verify Markdown summary formats fonts.maxFiles as a plain count (not bytes)
       const md = renderBuildSummary(report);
