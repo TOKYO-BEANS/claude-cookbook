@@ -184,11 +184,10 @@ export function unpack(base64, dir) {
   }
 }
 
-function defaultRunSandbox(runnerArgs) {
-  const runner = join(fileURLToPath(new URL(".", import.meta.url)), "sandbox-run.mjs");
+export function defaultRunSandbox(runnerArgs, { runner = join(fileURLToPath(new URL(".", import.meta.url)), "sandbox-run.mjs"), env = process.env } = {}) {
   const chunks = [];
   return new Promise((done) => {
-    const child = spawn(process.execPath, [runner, ...runnerArgs], { stdio: ["ignore", "pipe", "inherit"] });
+    const child = spawn(process.execPath, [runner, ...runnerArgs], { stdio: ["ignore", "pipe", "inherit"], env });
     child.stdout.on("data", (d) => chunks.push(d));
     child.on("close", (c, signal) => done({ code: c ?? (signal ? 130 : 1), stdout: Buffer.concat(chunks).toString("utf8") }));
   });

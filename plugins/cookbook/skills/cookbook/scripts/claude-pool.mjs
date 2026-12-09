@@ -13,10 +13,12 @@ import { dropVariable, exitCode, isMain, readKey as readStored } from "./with-ke
 
 export function startClaude(claude, argv, env, say = (line) => process.stderr.write(line)) {
   const child = spawn(claude, argv, { stdio: "inherit", env });
-  process.on("SIGINT", () => {});
+  const onSigint = () => {};
+  process.on("SIGINT", onSigint);
+  const cleanup = () => process.off("SIGINT", onSigint);
   return new Promise((done) => {
-    child.on("error", (e) => { say(`claude-pool: could not start Claude Code (${e.code ?? e})\n`); done(127); });
-    child.on("exit", (code, signal) => done(exitCode(code, signal)));
+    child.on("error", (e) => { cleanup(); say(`claude-pool: could not start Claude Code (${e.code ?? e})\n`); done(127); });
+    child.on("exit", (code, signal) => { cleanup(); done(exitCode(code, signal)); });
   });
 }
 

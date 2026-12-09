@@ -2,12 +2,12 @@
 // The run is locked down by the script, not by the prompt, and what comes back is only data.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { BEGIN, END, FILES, SCAN_FAILED, FILTER, MODEL, EFFORT, SCRIPT, TOOLS, localVersion, main as sandboxClaudeMain, parseArgs, runArgs, splitOutput, summarize, unpack } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-claude.mjs";
+import { BEGIN, END, FILES, SCAN_FAILED, FILTER, MODEL, EFFORT, SCRIPT, TOOLS, defaultRunSandbox, localVersion, main as sandboxClaudeMain, parseArgs, runArgs, splitOutput, summarize, unpack } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-claude.mjs";
 import { NOT_STARTED, parseArgs as runParse, scan } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 
 test("arguments: a prompt is required; small, an hour, USD 10 and the plain tools by default", () => {
@@ -149,14 +149,7 @@ function harness() {
     mkdirSync(tmp, { recursive: true });
     const stdout = [];
     const stderr = [];
-    const runSandbox = (runnerArgs) => {
-      const chunks = [];
-      return new Promise((done) => {
-        const child = spawn(process.execPath, [stubRun, ...runnerArgs], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, ...env } });
-        child.stdout.on("data", (d) => chunks.push(d));
-        child.on("close", (c, signal) => done({ code: c ?? (signal ? 130 : 1), stdout: Buffer.concat(chunks).toString("utf8") }));
-      });
-    };
+    const runSandbox = (runnerArgs) => defaultRunSandbox(runnerArgs, { runner: stubRun, env: { ...process.env, ...env } });
     const scanFiles = (dir, scanTmp) => scan(dir, scanTmp, [], {
       runGitleaks: (gArgs) => {
         const report = gArgs[gArgs.indexOf("--report-path") + 1];

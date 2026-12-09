@@ -173,6 +173,11 @@ test("firecrawl launcher: no saved key means the CLI starts without one, and wit
     // below the environment, so it cannot send the stored key to another host.
     assert.deepEqual(JSON.parse(got.stdout), { args: ["scrape", "https://example.test"], key: null, url: HOSTED, updates: OFF });
     assert.match(got.stderr, /with-key: could not read key "firecrawl" \(no key is saved as "firecrawl"\); continuing without FIRECRAWL_API_KEY/);
+    // Real subprocess entry point verifies isMain runs firecrawl-secure.mjs end to end.
+    const proc = spawnSync(process.execPath, [join(scripts, "firecrawl-secure.mjs"), "--version"], { env: { HOME: dir, PATH: "" }, encoding: "utf8", timeout: 60000 });
+    assert.equal(proc.status, 4, proc.stderr);
+    assert.deepEqual(JSON.parse(proc.stdout), { args: ["--version"], key: null, url: null, updates: OFF });
+    assert.equal(proc.stderr, "");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

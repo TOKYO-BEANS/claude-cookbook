@@ -62,11 +62,14 @@ export function codexEnv(base, key, platform = process.platform) {
 
 export function startCodex(codex, args, env, say = (line) => process.stderr.write(line)) {
   const child = spawn(codex, args, { stdio: "inherit", env });
-  process.on("SIGINT", () => {});
-  process.on("SIGTERM", () => child.kill("SIGTERM"));
+  const onSigint = () => {};
+  const onSigterm = () => child.kill("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  const cleanup = () => { process.off("SIGINT", onSigint); process.off("SIGTERM", onSigterm); };
   return new Promise((done) => {
-    child.on("error", (e) => { say(`codex-pool: could not start Codex (${e.code ?? e})\n`); done(127); });
-    child.on("exit", (code, signal) => done(exitCode(code, signal)));
+    child.on("error", (e) => { cleanup(); say(`codex-pool: could not start Codex (${e.code ?? e})\n`); done(127); });
+    child.on("exit", (code, signal) => { cleanup(); done(exitCode(code, signal)); });
   });
 }
 
