@@ -14,13 +14,16 @@ Job opened 9 December 2026 on branch `t3/gem-shared-atomic-io` (work queue slice
 - First head (`8106a81`):
   - Depot sandbox full suite (`klk7sbzrc4l8jnx`, 20.5 s): PASS (`Cookbook check passed`, `Dispatch profile check passed`, `Context-density check: 132 files (2 exempt) | hard_errors=0 | drift_or_new=0 | needs_audit=0 | bloat_warnings=0`, `node --test`: `953` tests, `950` pass, `0` fail, `3` skipped).
   - GitHub Actions CI (`test`, `codeql`, `semgrep`) all passed; Depot `ai-review` returned `review unavailable: rate limited or over the spend limit (429)`; Graphify flagged 1 high-impact bug (`atomic-io.mjs:152`, TOCTOU symlink swap between pre-open `lstatSync` and `openSync` when `O_NOFOLLOW` is absent) — fixed in this follow-up commit with regression tests.
-- Follow-up head:
-  - Local checks (`node scripts/check.mjs --room` and `node scripts/agents.mjs`) and Depot sandbox full suite (`npm ci --ignore-scripts && node scripts/check.mjs --room && npm test`) to run on this head commit before pushing.
-  - GitHub Actions CI (`test`, `codeql`, `semgrep`), Graphify, and PR review (with independent non-author Gemini 4 Neon High fallback per `recipes/ai-review-fallback.md` after one re-run if Depot `ai-review` returns 429) to run on the pushed follow-up head before merge.
+- Second head (`64df179`):
+  - Depot sandbox full suite (`x6j5prd3bm035bg`, 17.2 s): PASS (`954` tests, `951` pass, `0` fail, `3` skipped).
+  - GitHub Actions CI (`test`, `codeql`, `semgrep`) and Graphify (`Looks safe to merge · Merge confidence 5/5`, 1 of 1 earlier findings resolved) all passed; Depot `ai-review` returned `429` on both initial run and single retry.
+  - Independent non-author Gemini 4 Neon High fallback review found 0 critical/high/medium and 4 low findings (directory/trailing-slash `makeTempPath` pre-disk rejection, `writeJsonAtomic` rejecting `resolvePath: null`, platform-independent mock `oNoFollow` in tests, and stale handoff wording) — all 4 fixed in this follow-up commit.
+- Final head:
+  - Local checks (`node scripts/check.mjs --room` and `node scripts/agents.mjs`), Depot sandbox full suite (`npm ci --ignore-scripts && node scripts/check.mjs --room && npm test`), GitHub Actions CI (`test`, `codeql`, `semgrep`), Graphify, and PR review (with independent non-author Gemini 4 Neon High fallback per `recipes/ai-review-fallback.md` after one re-run if Depot `ai-review` returns 429) to run on the pushed final head before merge.
 - Post-merge verification will run `release-maintenance` inline (release log will be written to `~/.local/share/claude-cookbook/evidence/release-2026-12-09-shared-atomic-io-helper.log`).
 
 **Outstanding.**
-- Run final Depot sandbox verification on the head commit, open the PR, pass GitHub Actions CI (`test`, `codeql`, `semgrep`) and PR review, merge when green, and run post-merge `release-maintenance` (writing `~/.local/share/claude-cookbook/evidence/release-2026-12-09-shared-atomic-io-helper.log`).
+- Run Depot sandbox verification on the final head commit, push to PR #356, pass GitHub Actions CI (`test`, `codeql`, `semgrep`) and PR review, merge when green, and run post-merge `release-maintenance` (writing `~/.local/share/claude-cookbook/evidence/release-2026-12-09-shared-atomic-io-helper.log`).
 - Record completion of `gem-shared-atomic-io` for work-queue sync (and mark `shared-atomic-io-helper` in `docs/work-queue.json` once `scripts/work-queue.test.mjs` allows `done` items in Cookbook's committed queue).
 
 **Dead ends.**

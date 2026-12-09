@@ -282,9 +282,11 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
   });
 
   it('safeReadRegularFileNoFollow enforces flags, validation, formatError, mid-read growth, and error propagation', () => {
+    const mockNoFollow = fsConstants.O_NOFOLLOW || 0x20000;
     // Validation failures happen before openSync
     let openCalls = 0;
     const guardReadOps = {
+      oNoFollow: mockNoFollow,
       openSync: () => {
         openCalls += 1;
         return 1;
@@ -308,6 +310,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     let fifoCloses = 0;
     const simFifo = safeReadRegularFileNoFollow('/fake/fifo', 64, {
       fsOps: {
+        oNoFollow: mockNoFollow,
         openSync: (_p, flags) => {
           seenFlags = flags;
           return 11;
@@ -323,7 +326,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     });
     assert.equal(
       seenFlags,
-      fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0),
+      fsConstants.O_RDONLY | mockNoFollow | (fsConstants.O_NONBLOCK ?? 0),
     );
     assert.equal(simFifo.ok, false);
     assert.equal(simFifo.code, 'ENOTFILE');
@@ -333,6 +336,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     const openErr = safeReadRegularFileNoFollow('/fake/open', 10, {
       formatError: (msg) => `sanitized:${msg.replace(/\n/g, ' ')}`,
       fsOps: {
+        oNoFollow: mockNoFollow,
         openSync: () => {
           throw makeErrno('EACCES', 'line1\nline2');
         },
@@ -353,6 +357,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     const readErr = safeReadRegularFileNoFollow('/fake/read', 10, {
       formatError: (msg) => `sanitized:${msg}`,
       fsOps: {
+        oNoFollow: mockNoFollow,
         openSync: () => 7,
         fstatSync: () => ({ isFile: () => true, size: 4, uid: 1000, mode: 0o600 }),
         readSync: () => {
@@ -372,6 +377,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     const coercedErr = safeReadRegularFileNoFollow('/fake/coerced', 10, {
       formatError: () => 42,
       fsOps: {
+        oNoFollow: mockNoFollow,
         openSync: () => {
           throw makeErrno('EACCES', 'denied');
         },
@@ -388,6 +394,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     let reads = 0;
     const grew = safeReadRegularFileNoFollow('/fake/grow', 4, {
       fsOps: {
+        oNoFollow: mockNoFollow,
         openSync: () => 8,
         fstatSync: () => ({ isFile: () => true, size: 2, uid: 1000, mode: 0o600 }),
         readSync: (_fd, buf, off, len) => {
@@ -413,6 +420,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     closes = 0;
     const grewFromZero = safeReadRegularFileNoFollow('/fake/zero-grow', 0, {
       fsOps: {
+        oNoFollow: mockNoFollow,
         openSync: () => 9,
         fstatSync: () => ({ isFile: () => true, size: 0, uid: 1000, mode: 0o600 }),
         readSync: (_fd, buf, off) => {
@@ -435,6 +443,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
         () =>
           safeReadRegularFileNoFollow('/fake/bad-count', 10, {
             fsOps: {
+              oNoFollow: mockNoFollow,
               openSync: () => 12,
               fstatSync: () => ({ isFile: () => true, size: 5 }),
               readSync: () => badCount,
@@ -453,6 +462,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
       () =>
         safeReadRegularFileNoFollow('/fake/plain-errno', 10, {
           fsOps: {
+            oNoFollow: mockNoFollow,
             openSync: () => {
               throw { code: 'ENOENT' };
             },
@@ -701,6 +711,9 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     assert.throws(() => writeFileAtomic('/tmp/a', 'x', 0o600, { fsOps: guardOps, makeTempPath: () => 'bad\0path' }), TypeError);
     assert.throws(() => writeFileAtomic('/tmp/a', 'x', 0o600, { fsOps: guardOps, makeTempPath: () => '/other-dir/tmp' }), TypeError);
     assert.throws(() => writeFileAtomic('/tmp/a', 'x', 0o600, { fsOps: guardOps, makeTempPath: (t) => t }), TypeError);
+    assert.throws(() => writeFileAtomic('/tmp/a', 'x', 0o600, { fsOps: guardOps, makeTempPath: () => '/tmp/.' }), TypeError);
+    assert.throws(() => writeFileAtomic('/tmp/a', 'x', 0o600, { fsOps: guardOps, makeTempPath: () => '/tmp/..' }), TypeError);
+    assert.throws(() => writeFileAtomic('/tmp/a', 'x', 0o600, { fsOps: guardOps, makeTempPath: () => '/tmp/sub/' }), TypeError);
 
     // writeJsonAtomic pre-disk checks
     assert.throws(() => writeJsonAtomic('', {}, 0o600, { fsOps: guardOps }), TypeError);
@@ -712,6 +725,7 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     assert.throws(() => writeJsonAtomic('/tmp/a.json', circular, 0o600, { fsOps: guardOps }), TypeError);
     assert.throws(() => writeJsonAtomic('/tmp/a.json', {}, 0o600, 'not-an-object'), TypeError);
     assert.throws(() => writeJsonAtomic('/tmp/a.json', {}, 0o600, { fsOps: guardOps, label: '' }), TypeError);
+    assert.throws(() => writeJsonAtomic('/tmp/a.json', {}, 0o600, { fsOps: guardOps, resolvePath: null }), TypeError);
 
     assert.equal(mkdirCalls, 0);
   });

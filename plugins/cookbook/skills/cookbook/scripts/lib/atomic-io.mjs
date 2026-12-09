@@ -383,12 +383,16 @@ export function writeFileAtomic(filePath, content, mode = 0o600, options = {}) {
     const candidate = makeTempPath
       ? makeTempPath(targetPath, dir, suffix)
       : join(dir, `${tmpPrefix}-${process.pid}-${suffix}`);
+    if (typeof candidate !== 'string' || candidate.length === 0 || candidate.includes('\0') || /[/\\]$/.test(candidate)) {
+      throw new TypeError(
+        `${label} makeTempPath must return a distinct non-empty sibling path in target directory without NUL bytes`,
+      );
+    }
+    const resolvedCandidate = resolve(candidate);
     if (
-      typeof candidate !== 'string' ||
-      candidate.length === 0 ||
-      candidate.includes('\0') ||
-      resolve(dirname(candidate)) !== resolvedDir ||
-      resolve(candidate) === resolvedTarget
+      dirname(resolvedCandidate) !== resolvedDir ||
+      resolvedCandidate === resolvedDir ||
+      resolvedCandidate === resolvedTarget
     ) {
       throw new TypeError(
         `${label} makeTempPath must return a distinct non-empty sibling path in target directory without NUL bytes`,
@@ -486,7 +490,7 @@ export function writeJsonAtomic(filePath, data, mode = 0o600, options = {}) {
   }
   writeFileAtomic(filePath, Buffer.from(`${serialized}\n`, 'utf8'), mode, {
     ...opts,
-    resolvePath: opts.resolvePath ?? true,
+    resolvePath: opts.resolvePath === undefined ? true : opts.resolvePath,
     label,
   });
 }
