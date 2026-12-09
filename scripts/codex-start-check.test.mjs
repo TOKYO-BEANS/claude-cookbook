@@ -1091,6 +1091,8 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "claude-opus-5-5" } },
     { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "gpt-6-astra" } },
     { title: "t", message: BRIEF, modelSelection: { model: "gemini-4-neon" } },
+    { title: "t", message: BRIEF, modelSelection: { providerInstanceId: "antigravity", model: "gemini-4-neon" } },
+    { title: "t", message: BRIEF, modelSelection: { driverKind: "antigravity", model: "gemini-4-neon" } },
     { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "gemini-4-neon", extra: true } },
     { title: "t", message: BRIEF, modelSelection: agModel, unknownTopLevel: true },
   ];
@@ -1151,6 +1153,11 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     `[remote.origin]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`,
     `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/pull/999/head:refs/remotes/origin/main\n`,
     `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}\tmirror = true\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}\tvcs = evil\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}\tproxy = http://127.0.0.1:9999\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}\tuploadpack = evil-pack\n`,
+    `[core]\n\tsshCommand = evil\n[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`,
+    `[http]\n\tproxy = http://127.0.0.1:9999\n[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`,
     `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[extensions]\n\tworktreeConfig = true\n`,
     `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[extensions]\n\tworktreeConfig\n`,
     `[remote "origin"]\n\turl = "https://github.com/TOKYO-BEANS/claude-cookbook.git"\n${OK_FETCH}`,
@@ -1186,13 +1193,27 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
   const badGitfileDir = tmp(t, "git-bad-");
   writeFileSync(join(badGitfileDir, ".git"), "not a gitdir\n");
   assert.deepEqual(inspectGit(badGitfileDir), { invalid: true });
-  // Redirected commondir inside a linked worktree is refused
+  // Redirected commondir (direct or symlink+.. traversal), directory .git/commondir, and symlink+.. gitfile are refused
   const evilCommon = tmp(t, "evil-common-");
   const wtRedirect = join(s.root, "wt-redirect");
   git(s.checkout, "worktree", "add", "-q", "--detach", wtRedirect, "HEAD");
   const wtRedirectGitdir = join(s.checkout, ".git", "worktrees", "wt-redirect");
   writeFileSync(join(wtRedirectGitdir, "commondir"), `${evilCommon}\n`);
   assert.deepEqual(inspectGit(wtRedirect), { invalid: true });
+  // Symlink + .. traversal inside commondir is refused
+  const evilNested = join(evilCommon, "a", "b", "c");
+  mkdirSync(evilNested, { recursive: true });
+  link(evilNested, join(wtRedirectGitdir, "sym"));
+  writeFileSync(join(wtRedirectGitdir, "commondir"), "sym/../../..\n");
+  assert.deepEqual(inspectGit(wtRedirect), { invalid: true });
+  // Symlink + .. traversal inside .git gitfile is refused
+  const dotdotGit = tmp(t, "git-dotdot-");
+  writeFileSync(join(dotdotGit, ".git"), `gitdir: ${join(s.checkout, ".git", "worktrees", "wt-redirect", "..", "wt-redirect")}\n`);
+  assert.deepEqual(inspectGit(dotdotGit), { invalid: true });
+  // Directory .git containing commondir is refused
+  const dirCommon = scene(t);
+  writeFileSync(join(dirCommon.checkout, ".git", "commondir"), `${evilCommon}\n`);
+  assert.deepEqual(inspectGit(dirCommon.checkout), { invalid: true });
 
   // Real linked worktree: launching with omitted/root workspaceStrategy checks BOTH worktree and main root
   git(s.checkout, "remote", "set-url", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");
