@@ -37,6 +37,7 @@ import {
   main as buildMain,
   matchAllowedHost as matchBuildAllowedHost,
   matchGlob,
+  renderMarkdownSummary as renderBuildSummary,
   runBuildBudget,
   scanCssDocument,
   scanHtmlDocument,
@@ -183,6 +184,14 @@ describe("speed-budget.mjs config & helper validation", () => {
     assert.deepEqual(split.formFactors, ["mobile", "desktop"]);
     assert.equal(split.routes[0].thresholds.desktop.lcpMs, 1400);
 
+    // Route-level formFactors override inherits flat top-level thresholds
+    const routeDesktop = validateSpeedConfig({
+      routes: [{ path: "/dashboard", formFactors: ["desktop"], thresholds: { lcpMs: 1500 } }],
+      thresholds: { performance: 0.9, lcpMs: 2500 },
+    });
+    assert.equal(routeDesktop.routes[0].thresholds.desktop.performance, 0.9);
+    assert.equal(routeDesktop.routes[0].thresholds.desktop.lcpMs, 1500);
+
     // Reject typos / unknown keys / out-of-range scores / mixed keys / empty config
     assert.throws(() => validateSpeedConfig({ thresholds: { lpcMs: 2000 } }), /unknown or disallowed field/);
     assert.throws(() => validateSpeedConfig({ thresholds: { performance: 90 } }), /fraction in \[0, 1\]/);
@@ -190,6 +199,14 @@ describe("speed-budget.mjs config & helper validation", () => {
     assert.throws(() => validateSpeedConfig({ routes: ["/"] }), /neither thresholds nor allowedHosts/);
     assert.throws(() => validateSpeedConfig({ routes: ["/../secret"], thresholds: { lcpMs: 2000 } }), /\.\./);
     assert.throws(() => validateSpeedConfig({ chromeFlags: ["not-a-flag"], thresholds: { lcpMs: 2000 } }), /invalid flag/);
+    assert.throws(
+      () => validateSpeedConfig({ chromeFlags: ["--user-agent=foo --gpu-launcher=id"], thresholds: { lcpMs: 2000 } }),
+      /invalid flag/,
+    );
+    assert.throws(
+      () => validateSpeedConfig({ chromeFlags: ["--gpu-launcher=/bin/sh"], thresholds: { lcpMs: 2000 } }),
+      /process-launcher flag/,
+    );
     assert.throws(() => validateSpeedConfig({ allowedHosts: ["*.*.example.com"], thresholds: { lcpMs: 2000 } }), /invalid host pattern/);
     assert.throws(() => validateSpeedConfig({ thresholds: { maxRequests: 12.5 } }), /non-negative integer/);
   });
@@ -227,6 +244,17 @@ describe("speed-budget.mjs config & helper validation", () => {
     assert.ok(desktopArgs.includes("--preset=desktop"));
     assert.ok(desktopArgs.includes("--only-categories=performance,seo"));
     assert.ok(desktopArgs.includes("--chrome-flags=--headless=new"));
+
+    // includeNetworkAudit adds performance category even when only non-performance scores are configured
+    const netAuditArgs = buildLighthouseArgs({
+      url: "https://example.com/",
+      formFactor: "mobile",
+      outputPath: "/tmp/out.json",
+      chromeFlags: [],
+      thresholds: { accessibility: 0.95, seo: 0.95 },
+      includeNetworkAudit: true,
+    });
+    assert.ok(netAuditArgs.includes("--only-categories=accessibility,performance,seo"));
   });
 });
 
@@ -277,6 +305,7 @@ describe("speed-budget.mjs LHR evaluation, failover safety, and allowed hosts", 
       lcpMs: 2900,
       networkUrls: [
         "https://example.com/",
+        "https://example.com:8443/other-port.js",
         "https://tracker.evil.test/pixel.js",
         "http://cdn.example.com/insecure.png",
         "chrome-extension://abcdef/script.js",
@@ -297,10 +326,11 @@ describe("speed-budget.mjs LHR evaluation, failover safety, and allowed hosts", 
       evalRes.violations.map((v) => v.metric).sort(),
       ["lcpMs", "performance"],
     );
-    assert.equal(evalRes.hostViolations.length, 3);
+    assert.equal(evalRes.hostViolations.length, 4);
     assert.deepEqual(
       evalRes.hostViolations.map((v) => `${v.reason}:${v.host}`).sort(),
       [
+        "disallowed-host:example.com",
         "disallowed-host:tracker.evil.test",
         "disallowed-scheme:abcdef",
         "insecure-scheme:cdn.example.com",
@@ -639,14 +669,23 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
         `<!doctype html>
 <html>
 <head>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+  <link rel="stylesheet" href="ht&#x09;tps://fonts.googleapis.com/css2?family=Inter">
+  <link rel="preload" as="font" href="&#1;https:\\\\preload-font.test/p.woff2">
   <link rel="stylesheet" href="/assets/main.css">
   <script src="/assets/vendor-heavy.js"></script>
-  <style>@font-face { font-family: "InlineNoDisplay"; src: url("https://remote-font.test/f.woff2"); }</style>
+  <style>@font-face { font-family: "InlineNoDisplay"; src: url("\u0001https:\\\\\\\\remote-font.test/f.woff2"); }</style>
+  <script/>fetch("https://self-close-script.evil.test/exfil");</script>
+  <style/>@font-face { font-family: "SelfCloseStyle"; font-display: swap; src: url("https://self-close-style.evil.test/f.woff2"); }</style>
 </head>
 <body>
   <img src="http://cdn.example.com/insecure.jpg">
   <img src="https&#58;//entity-dec.evil.test/p.png">
+  <img src="https&#000000058;//zero-dec.evil.test/a.png">
+  <img src="https&#x000003a;//zero-hex.evil.test/b.png">
+  <img src="&#1;https://c0-ctrl.evil.test/c.png">
+  <img src="https:\\\\bslash.evil.test/d.png">
+  <img src="/\\proto-bslash.evil.test/e.png">
+  <img srcset="data: 1x, https://srcset-after-data.evil.test/f.png 2x">
   <script src="ht&#x09;tps&colon;//entity-named.evil.test/s.js"></script>
   <iframe src="//proto-rel.example.com/embed"></iframe>
   <a href="https://anchor-disallowed.test/">Link</a>
@@ -711,15 +750,29 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "requireFontDisplay" && x.fontFamily === "Blocky"));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "requireFontDisplay" && x.fontFamily === "InlineNoDisplay"));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /fonts\.googleapis\.com/.test(x.url)));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /preload-font\.test/.test(x.url)));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /remote-font\.test/.test(x.url)));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "insecure-scheme" && x.host === "cdn.example.com"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "protocol-relative-url" && x.host === "proto-rel.example.com"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "analytics.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "evil-css.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "entity-dec.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "zero-dec.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "zero-hex.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "c0-ctrl.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "bslash.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "protocol-relative-url" && x.host === "proto-bslash.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "srcset-after-data.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "self-close-script.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "self-close-style.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "entity-named.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "css-escape.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "anchor-disallowed.test"));
+
+      // Verify Markdown summary formats fonts.maxFiles as a plain count (not bytes)
+      const md = renderBuildSummary(report);
+      assert.match(md, /\[fonts \/ maxFiles\]\*\* 2 > 1/);
+      assert.doesNotMatch(md, /\[fonts \/ maxFiles\]\*\* 2 B/);
     });
   });
 

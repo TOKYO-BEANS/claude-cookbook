@@ -18,7 +18,7 @@
 //   1 = one or more budget or policy violations
 //   2 = operational/config/filesystem error (bad CLI/config, empty/missing/symlinked --dir,
 //       symlink or special file inside --dir, oversized file, invalid JSON, output write error)
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ export const CHECK_NAME = "build-budget";
 export const SCHEMA_VERSION = 1;
 export const MAX_CONFIG_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_SINGLE_FILE_BYTES = 50 * 1024 * 1024; // 50 MiB
+export const MAX_TOTAL_READ_BYTES = 256 * 1024 * 1024; // 256 MiB cumulative buffered read cap
 export const MAX_TEXT_SCAN_BYTES = 5 * 1024 * 1024; // 5 MiB per scanned HTML/CSS/JS/XML file
 export const MAX_SCAN_FILES = 10_000;
 export const MAX_SCAN_DEPTH = 64;
@@ -1011,19 +1012,36 @@ export function scanCssDocument(rawCss) {
 function parseSrcsetUrls(srcset) {
   const out = [];
   if (typeof srcset !== "string") return out;
-  // Split candidates cleanly without regex backtracking; handle data: URIs containing commas
-  const parts = srcset.split(",");
-  for (let i = 0; i < parts.length; i += 1) {
-    let part = parts[i].trim();
-    if (!part) continue;
-    if (part.toLowerCase().startsWith("data:") && i + 1 < parts.length) {
-      // Skip data: URI (no external host)
-      i += 1;
+  // WHATWG srcset candidate tokenizer (linear time):
+  //   1. Skip leading ASCII whitespace and commas.
+  //   2. Read URL up to whitespace. If the URL ends with ",", strip trailing commas (empty descriptor).
+  //   3. Otherwise, skip descriptor tokens (respecting parentheses) up to the next ",".
+  const len = srcset.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && (/[\s,]/.test(srcset[i]))) i += 1;
+    if (i >= len) break;
+    const urlStart = i;
+    while (i < len && !/\s/.test(srcset[i])) i += 1;
+    let url = srcset.slice(urlStart, i);
+    if (url.endsWith(",")) {
+      while (url.endsWith(",")) url = url.slice(0, -1);
+      if (url) out.push(url);
       continue;
     }
-    const ws = part.search(/\s/);
-    const url = ws === -1 ? part : part.slice(0, ws);
     if (url) out.push(url);
+    // Skip descriptor up to next comma (ignoring commas inside parentheses)
+    let paren = 0;
+    while (i < len) {
+      const ch = srcset[i];
+      if (ch === "(") paren += 1;
+      else if (ch === ")" && paren > 0) paren -= 1;
+      else if (ch === "," && paren === 0) {
+        i += 1;
+        break;
+      }
+      i += 1;
+    }
   }
   return out;
 }
@@ -1088,16 +1106,18 @@ export function decodeHtmlEntities(input) {
         j += 1;
       }
       const numStart = j;
-      const maxDigits = base === 16 ? 6 : 7;
-      while (
-        j < len &&
-        j - numStart < maxDigits &&
-        (base === 16 ? /[0-9a-fA-F]/.test(input[j]) : /[0-9]/.test(input[j]))
-      ) {
+      let cp = 0;
+      while (j < len) {
+        const code = input.charCodeAt(j);
+        let digit = -1;
+        if (code >= 48 && code <= 57) digit = code - 48;
+        else if (base === 16 && code >= 65 && code <= 70) digit = code - 55;
+        else if (base === 16 && code >= 97 && code <= 102) digit = code - 87;
+        else break;
+        if (cp <= 0x10ffff) cp = cp * base + digit;
         j += 1;
       }
       if (j > numStart) {
-        const cp = Number.parseInt(input.slice(numStart, j), base);
         if (j < len && input[j] === ";") j += 1;
         if (cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
           out += String.fromCodePoint(cp);
@@ -1269,8 +1289,8 @@ export function scanHtmlDocument(html) {
       }
     }
 
-    // Raw text content for <style> and <script>
-    if (!selfClosing && (tagName === "style" || tagName === "script")) {
+    // Raw text content for <style> and <script> (in HTML5, neither tag is self-closing)
+    if (tagName === "style" || tagName === "script") {
       const closeTag = `</${tagName}`;
       const closeIdx = lowerHtml.indexOf(closeTag, pos);
       const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
@@ -1354,6 +1374,23 @@ function isIgnored(relPath, ignorePaths) {
   return false;
 }
 
+function statRegularFileNoFollow(filePath) {
+  const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
+  if (oNoFollow === 0) {
+    const pre = lstatSync(filePath);
+    if (pre.isSymbolicLink()) throw new BuildBudgetError(`Refusing symbolic link: ${filePath}`);
+    if (!pre.isFile()) throw new BuildBudgetError(`Not a regular file: ${filePath}`);
+  }
+  const fd = openSync(filePath, fsConstants.O_RDONLY | oNoFollow | (fsConstants.O_NONBLOCK ?? 0));
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new BuildBudgetError(`Not a regular file: ${filePath}`);
+    return st.size;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function walkBuildDir(rootDir, ignorePaths) {
   const resolvedRoot = assertNoSymlinkSegments(null, rootDir, { allowMissing: false });
   const rootStat = lstatSync(resolvedRoot);
@@ -1387,9 +1424,15 @@ function walkBuildDir(rootDir, ignorePaths) {
       if (files.length >= MAX_SCAN_FILES) {
         throw new BuildBudgetError(`Build directory exceeds ${MAX_SCAN_FILES} file scan limit`);
       }
-      const readRes = safeReadRegularFileNoFollow(abs, MAX_SINGLE_FILE_BYTES);
-      if (!readRes.exists || !readRes.ok) {
-        throw new BuildBudgetError(`Failed to read build file "${rel}": ${readRes.error ?? "missing"}`);
+      let size;
+      try {
+        size = statRegularFileNoFollow(abs);
+      } catch (err) {
+        if (err instanceof BuildBudgetError) throw err;
+        throw new BuildBudgetError(`Failed to inspect build file "${rel}": ${err?.code ?? err?.message}`);
+      }
+      if (size > MAX_SINGLE_FILE_BYTES) {
+        throw new BuildBudgetError(`Build file "${rel}" exceeds ${MAX_SINGLE_FILE_BYTES} byte limit (${size} bytes)`);
       }
       const ext = path.extname(entry.name).toLowerCase();
       files.push({
@@ -1398,10 +1441,9 @@ function walkBuildDir(rootDir, ignorePaths) {
         ext,
         category: categorizeFile(rel),
         isSourceMap: ext === ".map",
-        bytes: readRes.buffer.length,
+        bytes: size,
         gzipBytes: null,
         brotliBytes: null,
-        buffer: readRes.buffer,
       });
     }
   }
@@ -1410,12 +1452,12 @@ function walkBuildDir(rootDir, ignorePaths) {
   return { resolvedRoot, files };
 }
 
-function ensureCompressedSizes(file, { needGzip, needBrotli }) {
+function computeCompressedSizes(file, buf, { needGzip, needBrotli }) {
   if (needGzip && file.gzipBytes === null) {
-    file.gzipBytes = gzipSync(file.buffer, { level: 9 }).length;
+    file.gzipBytes = gzipSync(buf, { level: 9 }).length;
   }
   if (needBrotli && file.brotliBytes === null) {
-    file.brotliBytes = brotliCompressSync(file.buffer, {
+    file.brotliBytes = brotliCompressSync(buf, {
       params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 6 },
     }).length;
   }
@@ -1454,9 +1496,30 @@ function resolveLocalAssetRef(rawUrl, htmlRelPath, fileByRel) {
   return fileByRel.get(candidate) ?? null;
 }
 
+export function normalizeWhatwgExternalUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  // WHATWG URL parser removes ASCII tab/CR/LF anywhere and strips leading/trailing C0 controls & space.
+  let clean = rawUrl.replace(/[\t\r\n]/g, "");
+  let start = 0;
+  let end = clean.length;
+  while (start < end && clean.charCodeAt(start) <= 0x20) start += 1;
+  while (end > start && clean.charCodeAt(end - 1) <= 0x20) end -= 1;
+  clean = clean.slice(start, end);
+  if (!clean) return "";
+  // Normalize protocol-relative `\\host`, `/\host`, `\/host` -> `//host`
+  if (/^[/\\]{2}/.test(clean)) {
+    return `//${clean.slice(2)}`;
+  }
+  // Normalize special-scheme slashes/backslashes (`https:\\host`, `https:\host`, `http:/\host`) -> `scheme://host`
+  const special = /^(https?|wss?):[/\\]+(.*)$/i.exec(clean);
+  if (special) {
+    return `${special[1].toLowerCase()}://${special[2]}`;
+  }
+  return clean;
+}
+
 function evaluateExternalUrl(rawUrl, { fileRel, source, allowedHosts, isNamespaceContext = false }) {
-  // WHATWG URL parser strips leading/trailing C0 controls/space and removes ASCII tabs/CR/LF.
-  const trimmed = rawUrl.replace(/[\t\r\n]/g, "").trim();
+  const trimmed = normalizeWhatwgExternalUrl(rawUrl);
   if (!trimmed || trimmed.startsWith("#")) return null;
 
   // Strictly allowlist external network references: protocol-relative (`//...`) or
@@ -1667,6 +1730,25 @@ export function runBuildBudget({
 
   const fileByRel = new Map();
   const filesByCategory = Object.fromEntries(ASSET_CATEGORIES.map((c) => [c, []]));
+  let totalReadBytes = 0;
+
+  const readFileBounded = (file, maxBytes) => {
+    if (file.bytes > maxBytes) {
+      throw new BuildBudgetError(`Build file "${file.relPath}" exceeds ${maxBytes} byte limit (${file.bytes} bytes)`);
+    }
+    if (totalReadBytes + file.bytes > MAX_TOTAL_READ_BYTES) {
+      throw new BuildBudgetError(
+        `Cumulative read size exceeds ${MAX_TOTAL_READ_BYTES} byte limit at "${file.relPath}"`,
+      );
+    }
+    const readRes = safeReadRegularFileNoFollow(file.absPath, maxBytes);
+    if (!readRes.exists || !readRes.ok) {
+      throw new BuildBudgetError(`Failed to read build file "${file.relPath}": ${readRes.error ?? "missing"}`);
+    }
+    totalReadBytes += readRes.buffer.length;
+    file.bytes = readRes.buffer.length;
+    return readRes.buffer;
+  };
 
   for (const file of files) {
     fileByRel.set(file.relPath, file);
@@ -1683,7 +1765,10 @@ export function runBuildBudget({
       blockNeedsBrotli(catBlock) ||
       validated.rules.some((r) => blockNeedsBrotli(r.limits) && matchGlob(r.match, file.relPath));
 
-    ensureCompressedSizes(file, { needGzip, needBrotli });
+    if (needGzip || needBrotli) {
+      const buf = readFileBounded(file, MAX_SINGLE_FILE_BYTES);
+      computeCompressedSizes(file, buf, { needGzip, needBrotli });
+    }
   }
 
   const violations = [];
@@ -1760,14 +1845,15 @@ export function runBuildBudget({
           }
         }
         for (const srcUrl of ff.srcUrls) {
-          if (validated.fonts.forbidExternalFonts && (/^(?:https?:)?\/\//i.test(srcUrl.trim()))) {
+          const normSrc = normalizeWhatwgExternalUrl(srcUrl);
+          if (validated.fonts.forbidExternalFonts && /^(?:https?:)?\/\//i.test(normSrc)) {
             violations.push({
               kind: "font",
               scope: "fonts",
               metric: "forbidExternalFonts",
               file: fileRel,
               fontFamily: ff.fontFamily ?? "(unnamed)",
-              url: srcUrl.trim().slice(0, 200),
+              url: normSrc.slice(0, 200),
             });
           }
           const resolvedFont = resolveLocalAssetRef(srcUrl, fileRel, fileByRel);
@@ -1802,7 +1888,7 @@ export function runBuildBudget({
       );
     }
 
-    const text = UTF8_LENIENT.decode(file.buffer);
+    const text = UTF8_LENIENT.decode(readFileBounded(file, MAX_TEXT_SCAN_BYTES));
 
     if (isHtml) {
       const parsed = scanHtmlDocument(text);
@@ -1811,13 +1897,14 @@ export function runBuildBudget({
       for (const fontHref of parsed.initialRefs.fonts) {
         const refFile = resolveLocalAssetRef(fontHref, file.relPath, fileByRel);
         if (refFile && refFile.category === "font") referencedFontRels.add(refFile.relPath);
-        if (validated.fonts?.forbidExternalFonts && /^(?:https?:)?\/\//i.test(fontHref.trim())) {
+        const normFontHref = normalizeWhatwgExternalUrl(fontHref);
+        if (validated.fonts?.forbidExternalFonts && /^(?:https?:)?\/\//i.test(normFontHref)) {
           violations.push({
             kind: "font",
             scope: "fonts",
             metric: "forbidExternalFonts",
             file: file.relPath,
-            url: fontHref.trim().slice(0, 200),
+            url: normFontHref.slice(0, 200),
           });
         }
       }
@@ -1825,9 +1912,10 @@ export function runBuildBudget({
       // Check stylesheet links pointing to Google Fonts / Typekit when forbidExternalFonts is true
       if (validated.fonts?.forbidExternalFonts) {
         for (const cssHref of parsed.initialRefs.stylesheets) {
-          if (/^(?:https?:)?\/\//i.test(cssHref.trim())) {
+          const normCssHref = normalizeWhatwgExternalUrl(cssHref);
+          if (/^(?:https?:)?\/\//i.test(normCssHref)) {
             try {
-              const u = new URL(cssHref.trim().startsWith("//") ? `https:${cssHref.trim()}` : cssHref.trim());
+              const u = new URL(normCssHref.startsWith("//") ? `https:${normCssHref}` : normCssHref);
               const h = normalizeHostname(u.hostname);
               if (h === "fonts.googleapis.com" || h === "fonts.gstatic.com" || h === "use.typekit.net" || h === "use.fontawesome.com") {
                 violations.push({
@@ -2150,7 +2238,7 @@ export function renderMarkdownSummary(report) {
         lines.push(`- **[font-format]** \`${v.file}\`: \`${v.actual}\` not in [${v.allowed.join(", ")}]`);
       } else if (v.kind === "font" && v.metric === "forbidUnreferenced") {
         lines.push(`- **[unreferenced-font]** \`${v.file}\`: ${v.message}`);
-      } else if (v.kind === "count") {
+      } else if (v.kind === "count" || v.metric === "maxFiles") {
         lines.push(`- **[${v.scope} / ${v.metric}]** ${v.actual} > ${v.limit}${v.file ? ` (\`${v.file}\`)` : ""}`);
       } else {
         lines.push(`- **[${v.scope} / ${v.metric}]** ${formatBytes(v.actual)} > ${formatBytes(v.limit)}${v.file ? ` (\`${v.file}\`)` : ""}`);

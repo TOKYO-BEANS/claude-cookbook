@@ -76,7 +76,15 @@ const TOP_LEVEL_KEYS = new Set([
 ]);
 const ROUTE_KEYS = new Set(["path", "name", "formFactors", "thresholds", "allowedHosts"]);
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-const CHROME_FLAG_RE = /^--[A-Za-z0-9][A-Za-z0-9._-]*(?:=[^\0\r\n]+)?$/;
+const CHROME_FLAG_RE = /^--[A-Za-z0-9][A-Za-z0-9._-]*(?:=[^\0\r\n\t\s"']+)?$/;
+const DISALLOWED_CHROME_FLAGS = new Set([
+  "--gpu-launcher",
+  "--renderer-cmd-prefix",
+  "--utility-cmd-prefix",
+  "--browser-subprocess-path",
+  "--ppapi-plugin-launcher",
+  "--nacl-loader-cmd-prefix",
+]);
 const ROUTE_NAME_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const IPV4_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
@@ -447,7 +455,7 @@ export function validateConfig(raw) {
     formFactors = ["mobile"];
   }
 
-  const baseThresholds = validateThresholdsMap(raw.thresholds, formFactors, "config.thresholds");
+  const baseThresholds = validateThresholdsMap(raw.thresholds, VALID_FORM_FACTORS, "config.thresholds");
   const baseAllowedHosts = validateAllowedHosts(raw.allowedHosts, "config.allowedHosts");
 
   const allowSameOrigin = raw.allowSameOrigin ?? true;
@@ -470,6 +478,10 @@ export function validateConfig(raw) {
   for (const flag of chromeFlags) {
     if (typeof flag !== "string" || !CHROME_FLAG_RE.test(flag)) {
       throw new SpeedBudgetError(`config.chromeFlags contains invalid flag "${String(flag)}"`);
+    }
+    const flagName = flag.split("=", 1)[0].toLowerCase();
+    if (DISALLOWED_CHROME_FLAGS.has(flagName)) {
+      throw new SpeedBudgetError(`config.chromeFlags disallows process-launcher flag "${flagName}"`);
     }
   }
 
@@ -738,15 +750,15 @@ export function checkLhrAllowedHosts(lhr, { allowedHosts, targetUrl = null, allo
     );
   }
 
-  let targetOriginHost = null;
+  let targetOrigin = null;
   let targetIsLoopback = false;
   if (targetUrl) {
     try {
       const parsedTarget = new URL(targetUrl);
-      targetOriginHost = normalizeHostname(parsedTarget.hostname);
-      targetIsLoopback = isLoopbackHost(targetOriginHost);
+      targetOrigin = parsedTarget.origin;
+      targetIsLoopback = isLoopbackHost(parsedTarget.hostname);
     } catch {
-      targetOriginHost = null;
+      targetOrigin = null;
     }
   }
 
@@ -787,7 +799,7 @@ export function checkLhrAllowedHosts(lhr, { allowedHosts, targetUrl = null, allo
     }
 
     const host = normalizeHostname(parsed.hostname);
-    const sameOriginOk = allowSameOrigin && targetOriginHost !== null && host === targetOriginHost;
+    const sameOriginOk = allowSameOrigin && targetOrigin !== null && parsed.origin === targetOrigin;
     const hostAllowed = sameOriginOk || matchAllowedHost(host, allowedHosts);
 
     if (!hostAllowed) {
@@ -1049,7 +1061,14 @@ export function evaluateLhrRuns({
 // -----------------------------------------------------------------------------
 // Default Lighthouse CLI runner (no shell, isolated temp output file)
 
-export function buildLighthouseArgs({ url, formFactor, outputPath, chromeFlags, thresholds }) {
+export function buildLighthouseArgs({
+  url,
+  formFactor,
+  outputPath,
+  chromeFlags,
+  thresholds,
+  includeNetworkAudit = false,
+}) {
   const args = [
     url,
     "--output=json",
@@ -1067,7 +1086,7 @@ export function buildLighthouseArgs({ url, formFactor, outputPath, chromeFlags, 
     if (spec?.kind === "score") categories.add(spec.category);
     else categories.add("performance");
   }
-  if (categories.size === 0) categories.add("performance");
+  if (includeNetworkAudit || categories.size === 0) categories.add("performance");
   args.push(`--only-categories=${[...categories].sort().join(",")}`);
   if (chromeFlags && chromeFlags.length > 0) {
     args.push(`--chrome-flags=${chromeFlags.join(" ")}`);
@@ -1080,6 +1099,7 @@ export async function defaultRunLighthouse({
   formFactor,
   chromeFlags,
   thresholds,
+  includeNetworkAudit = false,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   lighthouseBin = "lighthouse",
 }) {
@@ -1089,7 +1109,7 @@ export async function defaultRunLighthouse({
   const workDir = mkdtempSync(path.join(tmpdir(), "cookbook-speed-budget-"));
   const outputPath = path.join(workDir, "lhr.json");
   try {
-    const args = buildLighthouseArgs({ url, formFactor, outputPath, chromeFlags, thresholds });
+    const args = buildLighthouseArgs({ url, formFactor, outputPath, chromeFlags, thresholds, includeNetworkAudit });
     await new Promise((resolvePromise, rejectPromise) => {
       execFile(
         lighthouseBin,
@@ -1280,6 +1300,7 @@ export async function runSpeedBudget({
             formFactor,
             chromeFlags: validated.chromeFlags,
             thresholds,
+            includeNetworkAudit: route.allowedHosts !== null,
             timeoutMs: validated.timeoutMs,
             lighthouseBin,
             runIndex: r,
