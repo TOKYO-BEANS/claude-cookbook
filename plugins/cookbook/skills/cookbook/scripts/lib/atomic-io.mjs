@@ -58,22 +58,38 @@ export function isSystemErrnoError(err) {
  */
 export function resolveReadFsOps(fsOps) {
   if (fsOps == null) {
-    return { openFn: openSync, fstatFn: fstatSync, readFn: readSync, closeFn: closeSync };
+    return {
+      openFn: openSync,
+      fstatFn: fstatSync,
+      readFn: readSync,
+      closeFn: closeSync,
+      lstatFn: lstatSync,
+      oNoFollow: fsConstants.O_NOFOLLOW ?? 0,
+    };
   }
   if (
     typeof fsOps !== 'object' ||
     typeof fsOps.openSync !== 'function' ||
     typeof fsOps.fstatSync !== 'function' ||
     typeof fsOps.readSync !== 'function' ||
-    typeof fsOps.closeSync !== 'function'
+    typeof fsOps.closeSync !== 'function' ||
+    (fsOps.lstatSync !== undefined && typeof fsOps.lstatSync !== 'function') ||
+    (fsOps.oNoFollow !== undefined &&
+      (typeof fsOps.oNoFollow !== 'number' || !Number.isSafeInteger(fsOps.oNoFollow) || fsOps.oNoFollow < 0))
   ) {
     throw new TypeError('fsOps must provide openSync, fstatSync, readSync, and closeSync functions');
+  }
+  const oNoFollow = fsOps.oNoFollow ?? (fsConstants.O_NOFOLLOW ?? 0);
+  if (oNoFollow === 0 && typeof fsOps.lstatSync !== 'function') {
+    throw new TypeError('fsOps must provide lstatSync when O_NOFOLLOW is unavailable');
   }
   return {
     openFn: fsOps.openSync,
     fstatFn: fsOps.fstatSync,
     readFn: fsOps.readSync,
     closeFn: fsOps.closeSync,
+    lstatFn: fsOps.lstatSync ?? null,
+    oNoFollow,
   };
 }
 
@@ -147,15 +163,14 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
   if (typeof formatError !== 'function') {
     throw new TypeError('safeReadRegularFileNoFollow formatError must be a function');
   }
-  const { openFn, fstatFn, readFn, closeFn } = resolveReadFsOps(fsOps);
+  const { openFn, fstatFn, readFn, closeFn, lstatFn, oNoFollow } = resolveReadFsOps(fsOps);
 
-  // On platforms without O_NOFOLLOW (e.g. Windows), refuse symlinks before opening.
-  if (!fsConstants.O_NOFOLLOW && fsOps == null) {
+  // On platforms without O_NOFOLLOW (e.g. Windows), pre-check lstatSync before opening
+  // and re-verify (dev, ino) + post-open lstatSync against the opened FD before reading.
+  let preStat = null;
+  if (oNoFollow === 0) {
     try {
-      const lst = lstatSync(filePath);
-      if (lst.isSymbolicLink()) {
-        return { exists: true, ok: false, code: 'ELOOP', error: 'refusing symlink' };
-      }
+      preStat = lstatFn(filePath);
     } catch (err) {
       if (!isSystemErrnoError(err)) throw err;
       if (err.code === 'ENOENT') return { exists: false };
@@ -166,11 +181,17 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
         error: String(formatError(err.message || err.code || 'lstat error')),
       };
     }
+    if (preStat.isSymbolicLink()) {
+      return { exists: true, ok: false, code: 'ELOOP', error: 'refusing symlink' };
+    }
+    if (!preStat.isFile()) {
+      return { exists: true, ok: false, code: 'ENOTFILE', error: 'not a regular file' };
+    }
   }
 
   let fd;
   try {
-    fd = openFn(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    fd = openFn(filePath, fsConstants.O_RDONLY | oNoFollow | (fsConstants.O_NONBLOCK ?? 0));
   } catch (err) {
     if (!isSystemErrnoError(err)) throw err;
     if (err.code === 'ENOENT') return { exists: false };
@@ -188,6 +209,30 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
     const st = fstatFn(fd);
     if (!st.isFile()) {
       return { exists: true, ok: false, code: 'ENOTFILE', error: 'not a regular file' };
+    }
+    if (oNoFollow === 0) {
+      const postStat = lstatFn(filePath);
+      const isValidId = (v) => (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'bigint';
+      const isNonZeroIno = (v) => (typeof v === 'number' && Number.isFinite(v) && v !== 0) || (typeof v === 'bigint' && v !== 0n);
+      const sameIdentity =
+        isValidId(preStat.dev) &&
+        isValidId(st.dev) &&
+        isValidId(postStat.dev) &&
+        isNonZeroIno(preStat.ino) &&
+        isNonZeroIno(st.ino) &&
+        isNonZeroIno(postStat.ino) &&
+        preStat.dev === st.dev &&
+        preStat.ino === st.ino &&
+        postStat.dev === st.dev &&
+        postStat.ino === st.ino;
+      if (postStat.isSymbolicLink() || !postStat.isFile() || !sameIdentity) {
+        return {
+          exists: true,
+          ok: false,
+          code: 'ELOOP',
+          error: 'refusing symlink or raced path',
+        };
+      }
     }
     if (st.size > maxBytes) {
       return {

@@ -113,6 +113,43 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     assert.equal(typeof defRead.fstatFn, 'function');
     assert.equal(typeof defRead.readFn, 'function');
     assert.equal(typeof defRead.closeFn, 'function');
+    assert.equal(typeof defRead.lstatFn, 'function');
+    assert.equal(defRead.oNoFollow, fsConstants.O_NOFOLLOW ?? 0);
+
+    // Non-O_NOFOLLOW fsOps requires lstatSync and validates oNoFollow / lstatSync types
+    assert.throws(
+      () =>
+        resolveReadFsOps({
+          openSync: () => 1,
+          fstatSync: () => ({ isFile: () => true, size: 0 }),
+          readSync: () => 0,
+          closeSync: () => {},
+          oNoFollow: 0,
+        }),
+      TypeError,
+    );
+    assert.throws(
+      () =>
+        resolveReadFsOps({
+          openSync: () => 1,
+          fstatSync: () => ({ isFile: () => true, size: 0 }),
+          readSync: () => 0,
+          closeSync: () => {},
+          lstatSync: 'not-a-fn',
+        }),
+      TypeError,
+    );
+    assert.throws(
+      () =>
+        resolveReadFsOps({
+          openSync: () => 1,
+          fstatSync: () => ({ isFile: () => true, size: 0 }),
+          readSync: () => 0,
+          closeSync: () => {},
+          oNoFollow: -1,
+        }),
+      TypeError,
+    );
 
     const defWrite = resolveWriteFsOps(undefined);
     assert.equal(typeof defWrite.mkdirFn, 'function');
@@ -426,6 +463,129 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
         }),
       (err) => err && err.code === 'ENOENT' && !(err instanceof Error),
     );
+  });
+
+  it('safeReadRegularFileNoFollow blocks raced symlinks when O_NOFOLLOW is absent', () => {
+    // Symlink swapped in between pre-open lstatSync and openSync: opened FD belongs to target inode -> refused before any read
+    let readCalled = 0;
+    let closeCalled = 0;
+    let lstatCalls = 0;
+    const raced = safeReadRegularFileNoFollow('/fake/raced.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => {
+          lstatCalls += 1;
+          if (lstatCalls === 1) {
+            return { isSymbolicLink: () => false, isFile: () => true, dev: 1, ino: 1001, size: 5 };
+          }
+          // After openSync, path is now a symlink (even if attacker swapped it back, inode mismatch also rejects)
+          return { isSymbolicLink: () => true, isFile: () => false, dev: 1, ino: 2002, size: 12 };
+        },
+        openSync: () => 31,
+        fstatSync: () => ({ isFile: () => true, dev: 1, ino: 9999, uid: 0, mode: 0o644, size: 12 }),
+        readSync: () => {
+          readCalled += 1;
+          return 0;
+        },
+        closeSync: () => {
+          closeCalled += 1;
+        },
+      },
+    });
+    assert.equal(raced.exists, true);
+    assert.equal(raced.ok, false);
+    assert.equal(raced.code, 'ELOOP');
+    assert.equal(readCalled, 0);
+    assert.equal(closeCalled, 1);
+
+    // Symlink swapped in before openSync and swapped back to original regular file before post-lstat:
+    // fstatSync(fd) still has the symlink target's inode (9999 !== 1001) -> refused before any read
+    readCalled = 0;
+    closeCalled = 0;
+    const swappedBack = safeReadRegularFileNoFollow('/fake/raced-back.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true, dev: 1, ino: 1001, size: 5 }),
+        openSync: () => 32,
+        fstatSync: () => ({ isFile: () => true, dev: 1, ino: 9999, uid: 0, mode: 0o644, size: 5 }),
+        readSync: () => {
+          readCalled += 1;
+          return 0;
+        },
+        closeSync: () => {
+          closeCalled += 1;
+        },
+      },
+    });
+    assert.equal(swappedBack.exists, true);
+    assert.equal(swappedBack.ok, false);
+    assert.equal(swappedBack.code, 'ELOOP');
+    assert.equal(readCalled, 0);
+    assert.equal(closeCalled, 1);
+
+    // Unverifiable zero inode without O_NOFOLLOW fails closed
+    closeCalled = 0;
+    const zeroIno = safeReadRegularFileNoFollow('/fake/zero-ino.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true, dev: 1, ino: 0, size: 5 }),
+        openSync: () => 33,
+        fstatSync: () => ({ isFile: () => true, dev: 1, ino: 0, uid: 0, mode: 0o644, size: 5 }),
+        readSync: () => 0,
+        closeSync: () => {
+          closeCalled += 1;
+        },
+      },
+    });
+    assert.equal(zeroIno.exists, true);
+    assert.equal(zeroIno.ok, false);
+    assert.equal(zeroIno.code, 'ELOOP');
+    assert.equal(closeCalled, 1);
+
+    // Pre-existing symlink without O_NOFOLLOW is refused without calling openSync
+    let opened = 0;
+    const preSym = safeReadRegularFileNoFollow('/fake/pre-sym.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => ({ isSymbolicLink: () => true, isFile: () => false, dev: 1, ino: 500 }),
+        openSync: () => {
+          opened += 1;
+          return 34;
+        },
+        fstatSync: () => ({ isFile: () => true, size: 0 }),
+        readSync: () => 0,
+        closeSync: () => {},
+      },
+    });
+    assert.equal(preSym.exists, true);
+    assert.equal(preSym.ok, false);
+    assert.equal(preSym.code, 'ELOOP');
+    assert.equal(opened, 0);
+
+    // Unraced regular file with matching non-zero (dev, ino) succeeds when O_NOFOLLOW is absent
+    let done = false;
+    closeCalled = 0;
+    const clean = safeReadRegularFileNoFollow('/fake/clean.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true, dev: 7, ino: 4242, size: 2 }),
+        openSync: () => 35,
+        fstatSync: () => ({ isFile: () => true, dev: 7, ino: 4242, uid: 1000, mode: 0o600, size: 2 }),
+        readSync: (_fd, buf, off) => {
+          if (done) return 0;
+          done = true;
+          buf.write('ok', off, 2, 'utf8');
+          return 2;
+        },
+        closeSync: () => {
+          closeCalled += 1;
+        },
+      },
+    });
+    assert.equal(clean.exists, true);
+    assert.equal(clean.ok, true);
+    assert.equal(clean.buffer.toString('utf8'), 'ok');
+    assert.equal(closeCalled, 1);
   });
 
   it('writeFileAtomic and writeJsonAtomic work atomically on real FS with fchmodSync, fsync, and symlink replacement', (t) => {
