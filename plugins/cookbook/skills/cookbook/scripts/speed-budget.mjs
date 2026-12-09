@@ -517,9 +517,23 @@ export function validateConfig(raw) {
       }
       if (entry.formFactors !== undefined) {
         routeFormFactors = validateFormFactors(entry.formFactors, `${ctx}.formFactors`);
+      } else if (isPlainObject(entry.thresholds)) {
+        const inferredRouteFfs = Object.keys(entry.thresholds).filter((k) => VALID_FORM_FACTORS.includes(k));
+        if (inferredRouteFfs.length > 0) {
+          routeFormFactors = inferredRouteFfs;
+        }
       }
       if (entry.thresholds !== undefined) {
         routeThresholds = validateThresholdsMap(entry.thresholds, routeFormFactors, `${ctx}.thresholds`);
+        if (entry.formFactors !== undefined) {
+          for (const ffKey of Object.keys(routeThresholds)) {
+            if (!routeFormFactors.includes(ffKey)) {
+              throw new SpeedBudgetError(
+                `${ctx}.thresholds specifies formFactor "${ffKey}" which is not in ${ctx}.formFactors`,
+              );
+            }
+          }
+        }
       }
       if (entry.allowedHosts !== undefined) {
         routeAllowedHosts = validateAllowedHosts(entry.allowedHosts, `${ctx}.allowedHosts`);
@@ -894,14 +908,16 @@ export function evaluateLhrRuns({
       };
     }
 
-    if (extracted.formFactor && extracted.formFactor !== formFactor) {
+    if (!extracted.formFactor || extracted.formFactor !== formFactor) {
       return {
         route: route.path,
         name: route.name,
         formFactor,
         status: "error",
         runs: lhrs.length,
-        error: `Run ${i + 1}: LHR formFactor "${extracted.formFactor}" does not match expected "${formFactor}"`,
+        error: extracted.formFactor
+          ? `Run ${i + 1}: LHR formFactor "${extracted.formFactor}" does not match expected "${formFactor}"`
+          : `Run ${i + 1}: LHR is missing configSettings.formFactor (expected "${formFactor}")`,
         medians: {},
         perRunMetrics: parsedRuns.map((r) => r.metrics),
         violations: [],
@@ -911,39 +927,51 @@ export function evaluateLhrRuns({
 
     if (expectedUrl === null) {
       const actualUrl = extracted.requestedUrl ?? extracted.finalUrl;
-      if (actualUrl) {
-        try {
-          const parsedActual = new URL(actualUrl);
-          const normReq = normalizeRoutePathname(parsedActual.pathname);
-          const normRoute = normalizeRoutePathname(route.path);
-          if (normReq !== normRoute) {
-            return {
-              route: route.path,
-              name: route.name,
-              formFactor,
-              status: "error",
-              runs: lhrs.length,
-              error: `Run ${i + 1}: LHR URL pathname "${normReq}" does not match expected route "${route.path}"`,
-              medians: {},
-              perRunMetrics: parsedRuns.map((r) => r.metrics),
-              violations: [],
-              hostViolations: [],
-            };
-          }
-        } catch {
+      if (!actualUrl) {
+        return {
+          route: route.path,
+          name: route.name,
+          formFactor,
+          status: "error",
+          runs: lhrs.length,
+          error: `Run ${i + 1}: LHR is missing requestedUrl/finalUrl (cannot verify route "${route.path}")`,
+          medians: {},
+          perRunMetrics: parsedRuns.map((r) => r.metrics),
+          violations: [],
+          hostViolations: [],
+        };
+      }
+      try {
+        const parsedActual = new URL(actualUrl);
+        const normReq = normalizeRoutePathname(parsedActual.pathname);
+        const normRoute = normalizeRoutePathname(route.path);
+        if (normReq !== normRoute) {
           return {
             route: route.path,
             name: route.name,
             formFactor,
             status: "error",
             runs: lhrs.length,
-            error: `Run ${i + 1}: invalid URL in LHR (requestedUrl="${actualUrl}")`,
+            error: `Run ${i + 1}: LHR URL pathname "${normReq}" does not match expected route "${route.path}"`,
             medians: {},
             perRunMetrics: parsedRuns.map((r) => r.metrics),
             violations: [],
             hostViolations: [],
           };
         }
+      } catch {
+        return {
+          route: route.path,
+          name: route.name,
+          formFactor,
+          status: "error",
+          runs: lhrs.length,
+          error: `Run ${i + 1}: invalid URL in LHR (requestedUrl="${actualUrl}")`,
+          medians: {},
+          perRunMetrics: parsedRuns.map((r) => r.metrics),
+          violations: [],
+          hostViolations: [],
+        };
       }
     }
 

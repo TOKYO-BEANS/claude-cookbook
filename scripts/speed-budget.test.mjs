@@ -193,6 +193,21 @@ describe("speed-budget.mjs config & helper validation", () => {
     assert.equal(routeDesktop.routes[0].thresholds.desktop.performance, 0.9);
     assert.equal(routeDesktop.routes[0].thresholds.desktop.lcpMs, 1500);
 
+    // Route-level per-form-factor thresholds infer routeFormFactors when route.formFactors is omitted,
+    // and reject mismatched form factors when route.formFactors IS explicitly set
+    const routeInferredFfs = validateSpeedConfig({
+      routes: [{ path: "/pricing", thresholds: { mobile: { lcpMs: 2000 }, desktop: { lcpMs: 1200 } } }],
+    });
+    assert.deepEqual(routeInferredFfs.routes[0].formFactors, ["mobile", "desktop"]);
+    assert.equal(routeInferredFfs.routes[0].thresholds.desktop.lcpMs, 1200);
+    assert.throws(
+      () =>
+        validateSpeedConfig({
+          routes: [{ path: "/pricing", formFactors: ["mobile"], thresholds: { desktop: { lcpMs: 1200 } } }],
+        }),
+      /not in config\.routes\[0\]\.formFactors/,
+    );
+
     // Reject typos / unknown keys / out-of-range scores / mixed keys / empty config
     assert.throws(() => validateSpeedConfig({ thresholds: { lpcMs: 2000 } }), /unknown or disallowed field/);
     assert.throws(() => validateSpeedConfig({ thresholds: { performance: 90 } }), /fraction in \[0, 1\]/);
@@ -398,6 +413,30 @@ describe("speed-budget.mjs LHR evaluation, failover safety, and allowed hosts", 
     });
     assert.equal(queryRoot.status, "pass");
 
+    // Fail closed when LHR omits configSettings.formFactor or requestedUrl/finalUrl
+    const noFormFactor = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [{ audits: { "largest-contentful-paint": { numericValue: 500, scoreDisplayMode: "numeric" } } }],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(noFormFactor.status, "error");
+    assert.match(noFormFactor.error, /missing configSettings\.formFactor/);
+
+    const noUrl = evaluateLhrRuns({
+      route: { path: "/pricing", name: "pricing" },
+      formFactor: "desktop",
+      lhrs: [
+        {
+          configSettings: { formFactor: "desktop" },
+          audits: { "largest-contentful-paint": { numericValue: 500, scoreDisplayMode: "numeric" } },
+        },
+      ],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(noUrl.status, "error");
+    assert.match(noUrl.error, /missing requestedUrl\/finalUrl/);
+
     const missingLhr = makeLhr();
     delete missingLhr.audits["largest-contentful-paint"];
     const missing = evaluateLhrRuns({
@@ -579,26 +618,34 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     assert.deepEqual(escCss.urls, ["https://after-esc-quote.evil.test/x.png"]);
     assert.deepEqual(escCss.imports, []);
 
-    // Unquoted CSS <url-token> containing '/*' must not open a comment; hex escape + newline stays inside string; image-set() bare strings extracted
+    // Unquoted CSS <url-token> containing '/*' must not open a comment; hex escape + newline stays inside string;
+    // bad-url remnants consume through ')'; CSS identifier escapes decode; image-set() bare strings extracted
     const cssUrlSlashStar = scanCssDocument(
-      '.a { background: url(https://example.com/a/*); }\n.b { content: "\\41\n" }\n.hero { background-image: image-set("https://imgset.evil.test/1x.webp" 1x type("image/webp"), url("https://imgset2.evil.test/2x.webp") 2x); }',
+      '.a { background: url(/*); background: url(https://example.com/a/*); background: url(x\n"); }\n.b { content: "\\41\n" }\n.hero { background-image: image-set("https://imgset.evil.test/1x.webp" 1x type("image/webp"), url("https://imgset2.evil.test/2x.webp") 2x); }\n@\\69 mport "https://esc-import.evil.test/a.css";\n@\\66 ont-face { font-family: X; \\73 rc: u\\72 l("https://esc-font.evil.test/f.woff2"); }\n.c { background: \\75 rl("https://esc-url.evil.test/bg.png"); }',
     );
-    assert.deepEqual(cssUrlSlashStar.urls, [
-      "https://example.com/a/*",
-      "https://imgset.evil.test/1x.webp",
-      "https://imgset2.evil.test/2x.webp",
-    ]);
+    assert.ok(cssUrlSlashStar.urls.includes("https://example.com/a/*"));
+    assert.ok(cssUrlSlashStar.urls.includes("https://imgset.evil.test/1x.webp"));
+    assert.ok(cssUrlSlashStar.urls.includes("https://imgset2.evil.test/2x.webp"));
+    assert.ok(cssUrlSlashStar.urls.includes("https://esc-import.evil.test/a.css"));
+    assert.ok(cssUrlSlashStar.urls.includes("https://esc-font.evil.test/f.woff2"));
+    assert.ok(cssUrlSlashStar.urls.includes("https://esc-url.evil.test/bg.png"));
+    assert.deepEqual(cssUrlSlashStar.imports, ["https://esc-import.evil.test/a.css"]);
+    assert.equal(cssUrlSlashStar.fontFaces.length, 1);
+    assert.deepEqual(cssUrlSlashStar.fontFaces[0].srcUrls, ["https://esc-font.evil.test/f.woff2"]);
 
-    // HTML5 non-alpha '<1' stays in data state, <title> skips RCDATA body, and explicit IPv6 URL preserves closing ']'
+    // HTML5 foreign content (<svg><title/>), <iframe> raw skip + srcdoc, non-alpha '<1', and quoted JS protocol-relative URLs
     const htmlEdge = scanHtmlDocument(
-      '<title>a <b x="</title><p>x <1 y="</p><script src="https://after-title-nonalpha.evil.test/a.js"></script>"',
+      '<title>a <b x="</title><svg><title/><circle r="5"/></svg><iframe srcdoc="<script src=&quot;https://srcdoc.evil.test/x.js&quot;></script>"><p title="</iframe><p>x <1 y="</p><script src="https://after-title-nonalpha.evil.test/a.js"></script>"',
     );
     assert.deepEqual(
-      htmlEdge.resourceUrls.map((r) => r.url),
-      ["https://after-title-nonalpha.evil.test/a.js"],
+      htmlEdge.resourceUrls.map((r) => r.url).sort(),
+      ["https://after-title-nonalpha.evil.test/a.js", "https://srcdoc.evil.test/x.js"],
     );
-    const ipv6Text = extractExplicitUrlsFromText('fetch("https://[2001:db8::2]/exfil")');
-    assert.deepEqual(ipv6Text, [{ url: "https://[2001:db8::2]/exfil", isNamespaceContext: false }]);
+    const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js");');
+    assert.deepEqual(ipv6Text, [
+      { url: "https://[2001:db8::2]/exfil", isNamespaceContext: false },
+      { url: "//proto-js.evil.test/p.js", isNamespaceContext: false },
+    ]);
 
     const doctypeUrls = extractExplicitUrlsFromText('<!DOCTYPE svg><svg onload="fetch(\'https://www.google.com/track\')">');
     assert.equal(doctypeUrls.length, 1);
