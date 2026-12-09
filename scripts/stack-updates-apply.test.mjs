@@ -22,18 +22,22 @@ test("levelOf: the first number that moved up; null when it cannot be told", () 
   for (const [from, to] of [["1.2.3", "1.2.3"], ["2.0.0", "1.9.9"], [A, B], ["1.2", "1.3"], [null, "1.0.0"], ["1.0.0", undefined]]) assert.equal(levelOf(from, to), null);
 });
 
-test("levelOf: a version that starts with 0 is read one step up, as its makers mean it", () => {
-  assert.equal(levelOf("0.11.3", "0.12.0"), "major", "for 0.y.z the second number is the breaking one");
-  assert.equal(levelOf("0.11.3", "0.11.4"), "minor");
+test("levelOf: 0.y.z bumps are minor/patch when first number stays 0; 0.x -> 1.0 is major (owner 9 Dec 2026)", () => {
+  assert.equal(levelOf("0.11.3", "0.12.0"), "minor");
+  assert.equal(levelOf("0.11.3", "0.11.4"), "patch");
   assert.equal(levelOf("0.9.9", "1.0.0"), "major");
-  assert.equal(levelOf("0.0.3", "0.0.4"), "major", "for 0.0.z every release may break");
-  assert.equal(levelOf("0.0.3", "0.1.0"), "major");
-  assert.equal(levelOf("0.0.0", "0.0.1"), "major");
+  assert.equal(levelOf("0.0.3", "0.0.4"), "patch");
+  assert.equal(levelOf("0.0.3", "0.1.0"), "minor");
+  assert.equal(levelOf("0.0.0", "0.0.1"), "patch");
   assert.equal(levelOf("0.12.0", "0.11.9"), null);
-  // So a 0.y step is never routine, and a 0.y.z step needs real notes.
-  assert.deepEqual(decide(part({ installed: "0.10.0", latest: "0.12.0" }), facts()), ask(REASONS.major));
-  assert.deepEqual(decide(part({ installed: "0.11.3", latest: "0.11.4" }), facts({ notes: "none" })), ask(REASONS.noNotes));
+  // 0.y minor bumps require clean full release notes (no breaking/deprecate/remove warnings); 0 -> 1 still asks.
+  assert.deepEqual(decide(part({ installed: "0.10.0", latest: "0.12.0" }), facts({ notes: "clean" })), ROUTINE);
+  assert.deepEqual(decide(part({ installed: "0.10.0", latest: "0.12.0" }), facts({ notes: "none" })), ask(REASONS.noNotes));
+  assert.deepEqual(decide(part({ installed: "0.10.0", latest: "0.12.0" }), facts({ notes: "risky" })), ask(REASONS.risky));
+  assert.deepEqual(decide(part({ installed: "0.9.9", latest: "1.0.0" }), facts({ notes: "clean" })), ask(REASONS.major));
+  assert.deepEqual(decide(part({ installed: "0.11.3", latest: "0.11.4" }), facts({ notes: "none" })), ROUTINE);
   assert.deepEqual(decide(part({ installed: "0.11.3", latest: "0.11.4" }), facts({ notes: "clean" })), ROUTINE);
+  assert.deepEqual(decide(part({ installed: "0.0.3", latest: "0.0.4" }), facts({ notes: "clean" })), ROUTINE);
 });
 
 test("warnsOf: every usual way release notes say that something may break", () => {

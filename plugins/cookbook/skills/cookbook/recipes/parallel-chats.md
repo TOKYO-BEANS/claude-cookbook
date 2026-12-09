@@ -27,6 +27,7 @@ Every change merges via PR. Worktree threads have own branch; non-worktree chats
   - Chat/PR already owns job: send what you know (`t3_thread_send`), change nothing, start no second chat.
   - Chat/PR only changes same files or areas: build on its branch, wait for its merge, or keep to other files; name it in any new chat's brief.
 - No owner found: post own claim before first change ([board](board.md)).
+- **Chain next ready work (owner 9 Dec 2026):** every spawned follow-up or parallel-lane brief MUST name either (a) the next ready job to open as a fresh T3 thread on completion, or (b) the coordinator thread to notify before settling; never stop idle while ready work remains.
 - On default branch: move to worktree or branch first.
 - New chat starting on this laptop while laptop nears its limits gets one more stop: a chat that fits boat starts there ([boat chats](sandboxes-boat-chat.md)).
 - Not caught: changes by shell cmd alone, and 2 chats checking within same minutes.

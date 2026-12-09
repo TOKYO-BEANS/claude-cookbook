@@ -8,6 +8,7 @@ Owner rule (9 Dec 2026): `spine` is the default home for ongoing work (24/7 alwa
 - **Return automatically:** once laptop-only steps finish and remaining work can run on `spine` (code, tests, PRs, reviews, deploys, Cloudflare/GitHub/Depot work, CI waits, or pinned waiting threads), check `t3_environment_links` for `spine` (`status === "reachable"`) & hand the thread back via `t3_thread_handoff`.
 - **Stay on laptop ONLY when:** `spine` is unreachable/offline (say so in 1 line); the very next expected turn still needs laptop-only tools (e.g. right after an owner browser sign-in/CAPTCHA); or the entire job is finished and ready to settle right now.
 - **`t3_thread_launch` vs `t3_thread_handoff`:** bounded laptop sub-task needing NO live conversation or uncommitted edits -> `t3_thread_launch` on laptop w/ explicit handback ([parallel-chats](parallel-chats.md) § Cross-machine handoff and handback; zero worktree collision). Ongoing thread needing live context/edits -> `t3_thread_handoff` below.
+- **Linked-laptop `ops` delegation from `spine` (owner 9 Dec 2026):** when running on `spine` as an unprivileged user & needing owner-approved host ops (root/`sudo`/Docker/host config), check `t3_environment_links` & delegate to the linked laptop (e.g. `spine-ssh`) instead of asking owner to paste terminal commands.
 
 ## Safe round-trip worktree procedure (`worktree-roundtrip.mjs`)
 
