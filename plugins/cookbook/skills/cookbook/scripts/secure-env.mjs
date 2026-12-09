@@ -131,6 +131,27 @@ export function validateSecretSpec(spec) {
   return { variable: spec.variable, key: spec.key, standIn };
 }
 
+export function normalizeSecretSpecs(secrets = []) {
+  if (!Array.isArray(secrets)) {
+    throw new SecureEnvError("secrets must be an array");
+  }
+  const seen = new Map();
+  const out = [];
+  for (const raw of secrets) {
+    const spec = validateSecretSpec(raw);
+    const prev = seen.get(spec.variable);
+    if (prev) {
+      if (prev.key !== spec.key || prev.standIn !== spec.standIn) {
+        throw new SecureEnvError(`conflicting mappings for variable "${spec.variable}"`);
+      }
+      continue;
+    }
+    seen.set(spec.variable, spec);
+    out.push(spec);
+  }
+  return out;
+}
+
 export function parseMapArg(raw) {
   if (typeof raw !== "string" || !raw.includes("=")) {
     throw new SecureEnvError('invalid --map value: expected VAR=key-name or VAR=key-name:stand-in');
@@ -208,7 +229,7 @@ export function assertNoSymlinkPath(root, relPath, { allowMissingLeaf = false, l
     try {
       st = lstatSync(cur);
     } catch (e) {
-      if (e?.code === "ENOENT" && isLeaf && allowMissingLeaf) {
+      if (e?.code === "ENOENT" && allowMissingLeaf) {
         return { absPath: absTarget, relPosix, exists: false, stat: null };
       }
       if (e?.code === "ENOENT") {
@@ -467,9 +488,18 @@ export function parseEnvStrict(rawInput, displayPath = ".env") {
       if (!closed) {
         throw new SecureEnvError(`${displayPath}: line ${startLine}: unterminated quoted value`, { code: "PARSE_ERROR" });
       }
-      // After closing quote, only horizontal whitespace and an optional '# comment' are permitted on the line.
+      // After closing quote, only horizontal whitespace and an optional whitespace-preceded
+      // '# comment' are permitted on the line. Adjacent '#' (e.g. "val"#rest) is refused because
+      // POSIX shells concatenate it into the value while Node parseEnv drops it as a comment.
+      const wsStart = pos;
       while (pos < len && isHorizSpace(buf[pos])) pos++;
       if (pos < len && buf[pos] === 0x23) {
+        if (pos === wsStart) {
+          throw new SecureEnvError(
+            `${displayPath}: line ${endLine}: '#' immediately after closing quote is ambiguous across env parsers`,
+            { code: "PARSE_ERROR" }
+          );
+        }
         while (pos < len && buf[pos] !== 0x0a && buf[pos] !== 0x0d) pos++;
       } else if (pos < len && buf[pos] !== 0x0a && buf[pos] !== 0x0d) {
         throw new SecureEnvError(`${displayPath}: line ${endLine}: unexpected trailing characters after quoted value`, { code: "PARSE_ERROR" });
@@ -559,7 +589,7 @@ function isRealSecretValue(value, spec) {
 // Inspects raw bytes for any real values matching configured secret specs.
 // Fails closed on parse errors.
 export function inspectEnvBuffer(rawInput, secrets = [], displayPath = ".env") {
-  const specs = secrets.map(validateSecretSpec);
+  const specs = normalizeSecretSpecs(secrets);
   const byVar = new Map(specs.map((s) => [s.variable, s]));
   const parsed = parseEnvStrict(rawInput, displayPath);
 
@@ -602,7 +632,7 @@ export function holdsMappedSecrets(rawInput, secrets = [], displayPath = ".env")
 // comments, blank lines, non-secret variables, non-UTF-8 comment bytes, and CRLF/LF untouched.
 export function scrubEnvBuffer(rawInput, secrets = [], displayPath = ".env") {
   const buf = Buffer.isBuffer(rawInput) ? rawInput : Buffer.from(String(rawInput), "utf8");
-  const specs = secrets.map(validateSecretSpec);
+  const specs = normalizeSecretSpecs(secrets);
   const { parsed, secretHits, seenByVar } = inspectEnvBuffer(buf, specs, displayPath);
 
   // Refuse ambiguous duplicate assignments for any secret variable that holds a real secret.
@@ -950,7 +980,7 @@ function checkConfiguredEnvFile(root, relPath, secrets) {
 // Fail-closed workspace check. Returns { ok, findings, checked }.
 export function checkWorkspace(opts = {}) {
   const root = assertRealRootDir(opts.root ?? process.cwd());
-  const secrets = (opts.secrets ?? []).map(validateSecretSpec);
+  const secrets = normalizeSecretSpecs(opts.secrets ?? []);
   const files = opts.files ?? [];
   const derivedFiles = opts.derivedFiles ?? [];
   const deleteCaches = opts.deleteCaches ?? [];
@@ -1110,7 +1140,7 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
   const execute = Boolean(opts.execute);
   const keepPlaintext = Boolean(opts.keepPlaintext);
   const overwrite = Boolean(opts.overwrite);
-  const secrets = (opts.secrets ?? []).map(validateSecretSpec);
+  const secrets = normalizeSecretSpecs(opts.secrets ?? []);
   const files = opts.files ?? [];
   const derivedFiles = opts.derivedFiles ?? [];
   const deleteCaches = opts.deleteCaches ?? [];
@@ -1127,11 +1157,16 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
   const primaryPlans = [];
   const derivedPlans = [];
   const cachePlans = [];
+  const seenPrimary = new Set();
+  const seenDerived = new Set();
+  const seenCaches = new Set();
 
   // Phase 1: Validate and parse all primary files before writing anything to keyring or disk.
   const plannedValuesByKey = new Map();
   for (const relPath of files) {
     const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: false, label: relPath });
+    if (seenPrimary.has(checked.relPosix)) continue;
+    seenPrimary.add(checked.relPosix);
     if (!checked.stat.isFile()) {
       throw new SecureEnvError(`${checked.relPosix}: must be a regular file`);
     }
@@ -1170,6 +1205,11 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
 
   for (const relPath of derivedFiles) {
     const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: true, label: relPath });
+    if (seenPrimary.has(checked.relPosix)) {
+      throw new SecureEnvError(`${checked.relPosix}: path cannot be listed in both files and derivedFiles`);
+    }
+    if (seenDerived.has(checked.relPosix)) continue;
+    seenDerived.add(checked.relPosix);
     if (!checked.exists) continue;
     if (!checked.stat.isFile()) {
       throw new SecureEnvError(`${checked.relPosix}: derived file must be a regular file`);
@@ -1192,6 +1232,11 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
 
   for (const relPath of deleteCaches) {
     const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: true, label: relPath });
+    if (seenPrimary.has(checked.relPosix) || seenDerived.has(checked.relPosix)) {
+      throw new SecureEnvError(`${checked.relPosix}: path cannot be listed in both env files and deleteCaches`);
+    }
+    if (seenCaches.has(checked.relPosix)) continue;
+    seenCaches.add(checked.relPosix);
     if (!checked.exists) continue;
     if (!checked.stat.isFile()) {
       throw new SecureEnvError(`${checked.relPosix}: refusing to delete non-regular cache file`);
@@ -1368,21 +1413,7 @@ export async function main(argv, deps = {}) {
       overwrite: opts.overwrite,
     };
 
-    // Deduplicate secrets by variable name, rejecting conflicting mappings.
-    const seenVars = new Map();
-    const dedupedSecrets = [];
-    for (const s of merged.secrets) {
-      const prev = seenVars.get(s.variable);
-      if (prev) {
-        if (prev.key !== s.key || prev.standIn !== s.standIn) {
-          throw new SecureEnvError(`conflicting mappings for variable "${s.variable}"`);
-        }
-        continue;
-      }
-      seenVars.set(s.variable, s);
-      dedupedSecrets.push(s);
-    }
-    merged.secrets = dedupedSecrets;
+    merged.secrets = normalizeSecretSpecs(merged.secrets);
 
     if (opts.mode === "check") {
       if (!merged.scan && merged.files.length === 0 && merged.derivedFiles.length === 0) {

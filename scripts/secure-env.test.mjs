@@ -156,6 +156,8 @@ test("parseEnvStrict fails closed on parse errors, NUL, BOM, malformed lines, an
     ["unquoted leading # differential", `API_SECRET=#${SYNTH_SECRET_A}\n`],
     ["unquoted mid-value # differential", `API_SECRET=set-at-release#${SYNTH_SECRET_A}\n`],
     ["unquoted inline # comment differential", `API_SECRET=set-at-release # ${SYNTH_SECRET_A}\n`],
+    ["adjacent # after double quote differential", `API_SECRET="set-at-release"#${SYNTH_SECRET_A}\n`],
+    ["adjacent # after single quote differential", `API_SECRET='set-at-release'#${SYNTH_SECRET_A}\n`],
     ["invalid UTF-8 in assignment", Buffer.concat([Buffer.from("API_SECRET="), Buffer.from([0xff, 0xfe]), Buffer.from("\n")])],
   ];
   for (const [label, input] of badCases) {
@@ -848,5 +850,61 @@ test("review regressions: deleteCaches in --check, symlinked --root, duplicate s
       () => scrubEnvBuffer(copiedEnv, secrets, ".env.local"),
       (e) => /still appears elsewhere in the file/.test(e.message) && !e.message.includes(SYNTH_SECRET_A)
     );
+
+    // 9. Missing intermediate parent directories for derivedFiles / deleteCaches pass --check and --migrate cleanly.
+    const cleanDir = makeTempDir("secure-env-missing-parent-");
+    try {
+      writeFileSync(join(cleanDir, ".env.local"), `API_SECRET=${SYNTH_SECRET_A}\n`);
+      const { deps: cleanDeps } = makeFakeKeyring();
+      const migRes = await migrateWorkspace({
+        root: cleanDir,
+        files: [".env.local"],
+        derivedFiles: ["dist/server/.dev.vars"],
+        deleteCaches: [".cache/token.json"],
+        secrets,
+        execute: true,
+      }, cleanDeps);
+      assert.equal(migRes.ok, true);
+      const chkRes = checkWorkspace({
+        root: cleanDir,
+        files: [".env.local"],
+        derivedFiles: ["dist/server/.dev.vars"],
+        deleteCaches: [".cache/token.json"],
+        secrets,
+      });
+      assert.equal(chkRes.ok, true, JSON.stringify(chkRes.findings));
+
+      // 10. Normalized path deduplication & overlap rejection in migrateWorkspace.
+      writeFileSync(join(cleanDir, ".env.local"), `API_SECRET=${SYNTH_SECRET_A}\n`);
+      mkdirSync(join(cleanDir, "sub"), { recursive: true });
+      writeFileSync(join(cleanDir, "sub", ".env.sub"), `API_SECRET=${SYNTH_SECRET_A}\n`);
+      const dupPathRes = await migrateWorkspace({
+        root: cleanDir,
+        files: ["sub/.env.sub", "sub//.env.sub"],
+        secrets,
+        execute: true,
+      }, cleanDeps);
+      assert.equal(dupPathRes.ok, true);
+      await assert.rejects(
+        migrateWorkspace({
+          root: cleanDir,
+          files: [".env.local"],
+          derivedFiles: [".env.local"],
+          secrets,
+          execute: false,
+        }, cleanDeps),
+        /both files and derivedFiles/
+      );
+
+      // 11. Conflicting secret mappings rejected by exported module functions directly.
+      const conflicting = [
+        { variable: "API_SECRET", key: "app-key-one" },
+        { variable: "API_SECRET", key: "app-key-two" },
+      ];
+      assert.throws(() => scrubEnvBuffer(`API_SECRET=${SYNTH_SECRET_A}\n`, conflicting), /conflicting mappings/);
+      assert.throws(() => checkWorkspace({ root: cleanDir, files: [".env.local"], secrets: conflicting }), /conflicting mappings/);
+    } finally {
+      rmSync(cleanDir, { recursive: true, force: true });
+    }
   });
 });
