@@ -794,11 +794,11 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
       assert.ok(foreignNsHtml.inlineScripts.some((body) => body.includes(s)), `Expected inline script ${s}`);
     }
 
-    // MathML text integration <mglyph>/<malignmark>, non-pushing HTML tags, and implicit-closing rules
+    // MathML text integration <mglyph>/<malignmark>, non-pushing HTML tags, orphan table tags, and implicit-closing rules
     const mathAndImplicitHtml = scanHtmlDocument(
       '<math><mi><mglyph><title/><div><script src="https://mglyph-foreign.evil.test/a.js"></script></div></title></mglyph></mi></math>' +
         '<svg><foreignObject><p><div></div></foreignObject><title/><div><script src="https://p-div-close.evil.test/b.js"></script></div></title></svg>' +
-        '<svg><foreignObject><image><body></foreignObject><title/><div><script src="https://nonpush-tags.evil.test/c.js"></script></div></title></svg>' +
+        '<svg><foreignObject><image><body><frameset><td></foreignObject><title/><div><script src="https://nonpush-tags.evil.test/c.js"></script></div></title></svg>' +
         '<svg><foreignObject><h1><h2></h2></foreignObject><title/><div><script src="https://heading-close.evil.test/d.js"></script></div></title></svg>',
     );
     for (const u of [
@@ -809,6 +809,32 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     ]) {
       assert.ok(mathAndImplicitHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
     }
+
+    // XML mode for standalone .svg: <?xml-stylesheet?>, no HTML5 breakouts, namespace-prefixed tags and *:href
+    const xmlSvg = scanHtmlDocument(
+      '<?xml version="1.0"?><?xml-stylesheet type="text/css" href="https://fonts.googleapis.com/css2?family=SvgPi"?>' +
+        '<svg:svg xmlns:svg="http://www.w3.org/2000/svg" xmlns:xl="http://www.w3.org/1999/xlink">' +
+        '<p>no xml breakout</p>' +
+        '<svg:style><![CDATA[@import url("https://svg-cdata-css.evil.test/a.css");]]></svg:style>' +
+        '<svg:script><![CDATA[fetch("https://svg-cdata-js.evil.test/b.js");]]></svg:script>' +
+        '<svg:image xl:href="https://svg-ns-img.evil.test/c.png"/>' +
+        '<svg:pattern xl:href="https://svg-ns-pat.evil.test/d.svg#p"/>' +
+        '<svg:a xl:href="https://svg-ns-anchor.example/link"/>' +
+        '</svg:svg>',
+      0,
+      { xmlMode: true },
+    );
+    assert.ok(xmlSvg.stylesheetLinkRefs.includes("https://fonts.googleapis.com/css2?family=SvgPi"));
+    for (const u of [
+      "https://fonts.googleapis.com/css2?family=SvgPi",
+      "https://svg-ns-img.evil.test/c.png",
+      "https://svg-ns-pat.evil.test/d.svg#p",
+    ]) {
+      assert.ok(xmlSvg.resourceUrls.some((r) => r.url === u), `Expected XML SVG resource URL ${u}`);
+    }
+    assert.ok(xmlSvg.anchorUrls.some((r) => r.url === "https://svg-ns-anchor.example/link"));
+    assert.ok(xmlSvg.inlineStyles.some((s) => s.includes("svg-cdata-css.evil.test")));
+    assert.ok(xmlSvg.inlineScripts.some((s) => s.includes("svg-cdata-js.evil.test")));
     const unicodeTextUrls = extractExplicitUrlsFromText('const city = "İstanbul"; fetch("https://unicode-js.evil.test/b.js");');
     assert.deepEqual(unicodeTextUrls, [{ url: "https://unicode-js.evil.test/b.js", isNamespaceContext: false }]);
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');
@@ -1001,7 +1027,7 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       writeFileSync(path.join(dist, "assets", "vendor-heavy.js.map"), `{"version":3}`);
       writeFileSync(
         path.join(dist, "assets", "icon.svg"),
-        `<svg xmlns="http://www.w3.org/2000/svg"><image href="https&#58;//svg-entity.evil.test/p.png"/><rect fill="url(https://svg-fill.evil.test/g.svg#p)"/><pattern xlink:href="https://svg-pattern.evil.test/p.svg#x"/></svg>`,
+        `<?xml-stylesheet type="text/css" href="https://fonts.googleapis.com/css2?family=SvgExternalFont"?><svg xmlns="http://www.w3.org/2000/svg"><image href="https&#58;//svg-entity.evil.test/p.png"/><rect fill="url(https://svg-fill.evil.test/g.svg#p)"/><pattern xlink:href="https://svg-pattern.evil.test/p.svg#x"/></svg>`,
       );
       writeFileSync(path.join(dist, "fonts", "used.woff2"), Buffer.alloc(1024, 0x41));
       writeFileSync(path.join(dist, "fonts", "legacy.ttf"), Buffer.alloc(5000, 0x42));
@@ -1084,13 +1110,14 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "css-escape.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "anchor-disallowed.test"));
 
-      // Verify CSS @import external font provider is caught even without allowedHosts configured
+      // Verify CSS @import and standalone SVG <?xml-stylesheet?> external font providers are caught even without allowedHosts configured
       const fontOnly = runBuildBudget({
         dirPath: dist,
         config: { fonts: { forbidExternalFonts: true } },
       });
       assert.equal(fontOnly.exitCode, 1);
       assert.ok(fontOnly.violations.some((x) => x.metric === "forbidExternalFonts" && /use\.typekit\.net/.test(x.url)));
+      assert.ok(fontOnly.violations.some((x) => x.metric === "forbidExternalFonts" && x.file === "assets/icon.svg" && /fonts\.googleapis\.com/.test(x.url)));
 
       // Verify Markdown summary formats fonts.maxFiles as a plain count (not bytes)
       const md = renderBuildSummary(report);

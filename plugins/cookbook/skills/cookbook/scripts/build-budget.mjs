@@ -1369,7 +1369,10 @@ const HTML_VOID_TAGS = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "menuitem", "meta", "param", "source", "track", "wbr",
 ]);
 const HTML_NON_PUSHING_IN_BODY_TAGS = new Set([
-  "html", "head", "body", "image", "basefont", "bgsound", "frame", "isindex",
+  "html", "head", "body", "image", "basefont", "bgsound", "frame", "frameset", "isindex",
+]);
+const HTML_TABLE_ONLY_TAGS = new Set([
+  "caption", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
 ]);
 const HTML_CLOSES_P_TAGS = new Set([
   "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
@@ -1593,7 +1596,50 @@ function parseMetaRefreshUrl(content) {
   return rest.trim();
 }
 
-export function scanHtmlDocument(html, srcdocDepth = 0) {
+function parseXmlPiPseudoAttrs(body) {
+  const out = Object.create(null);
+  const len = body.length;
+  let pos = 0;
+  while (pos < len) {
+    while (pos < len && /[\t\n\f\r ]/.test(body[pos])) pos += 1;
+    if (pos >= len) break;
+    const nameStart = pos;
+    while (pos < len && !/[\t\n\f\r =]/.test(body[pos])) pos += 1;
+    const name = asciiLower(body.slice(nameStart, pos));
+    if (!name) {
+      pos += 1;
+      continue;
+    }
+    while (pos < len && /[\t\n\f\r ]/.test(body[pos])) pos += 1;
+    if (pos >= len || body[pos] !== "=") continue;
+    pos += 1;
+    while (pos < len && /[\t\n\f\r ]/.test(body[pos])) pos += 1;
+    if (pos < len && (body[pos] === '"' || body[pos] === "'")) {
+      const q = body[pos];
+      const qEnd = body.indexOf(q, pos + 1);
+      const rawVal = qEnd === -1 ? body.slice(pos + 1) : body.slice(pos + 1, qEnd);
+      if (!(name in out)) out[name] = decodeHtmlEntities(rawVal);
+      pos = qEnd === -1 ? len : qEnd + 1;
+    }
+  }
+  return out;
+}
+
+function getHrefAttrs(attrs, xmlMode) {
+  const out = [];
+  if (attrs.href) out.push({ name: "href", val: attrs.href });
+  if (attrs["xlink:href"]) out.push({ name: "xlink:href", val: attrs["xlink:href"] });
+  if (xmlMode) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v && k !== "xlink:href" && k.endsWith(":href")) {
+        out.push({ name: k, val: v });
+      }
+    }
+  }
+  return out;
+}
+
+export function scanHtmlDocument(html, srcdocDepth = 0, { xmlMode = false } = {}) {
   const resourceUrls = [];
   const anchorUrls = [];
   const inlineStyles = [];
@@ -1604,7 +1650,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
 
   const len = html.length;
   const lowerHtml = asciiLower(html);
-  const modeStack = []; // entries: { mode: "foreign" | "html", ns?: "svg" | "math", tag: string }
+  const modeStack = xmlMode ? [{ mode: "foreign", ns: "svg", tag: "#document", openTags: [] }] : [];
   const foreignTextFrames = []; // active foreign <style>/<script> Data-state buffers: { kind, modeDepth, chunks }
   const topMode = () => (modeStack.length > 0 ? modeStack[modeStack.length - 1] : null);
   const isForeignMode = () => topMode()?.mode === "foreign";
@@ -1629,6 +1675,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
   let i = 0;
   let nextCommentEndStd = -2;
   let nextCommentEndBang = -2;
+  let nextPiEnd = -2;
 
   while (i < len) {
     const lt = html.indexOf("<", i);
@@ -1640,19 +1687,25 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       appendForeignText(html.slice(i, lt), true);
     }
 
-    // HTML5 comment: abrupt-closing `<!-->` / `<!--->` plus `-->` and `--!>` (cached lookaheads for strict O(N))
+    // Comment: XML uses `-->` only; HTML5 supports abrupt `<!-->` / `<!--->` plus `-->` and `--!>` (O(N) cached)
     if (html.startsWith("<!--", lt)) {
-      if (html[lt + 4] === ">") {
-        i = lt + 5;
-        continue;
-      }
-      if (html[lt + 4] === "-" && html[lt + 5] === ">") {
-        i = lt + 6;
-        continue;
+      if (!xmlMode) {
+        if (html[lt + 4] === ">") {
+          i = lt + 5;
+          continue;
+        }
+        if (html[lt + 4] === "-" && html[lt + 5] === ">") {
+          i = lt + 6;
+          continue;
+        }
       }
       nextCommentEndStd = nextNeedle(html, "-->", nextCommentEndStd, lt + 4);
-      nextCommentEndBang = nextNeedle(html, "--!>", nextCommentEndBang, lt + 4);
       const endStd = nextCommentEndStd;
+      if (xmlMode) {
+        i = endStd === -1 ? len : endStd + 3;
+        continue;
+      }
+      nextCommentEndBang = nextNeedle(html, "--!>", nextCommentEndBang, lt + 4);
       const endBang = nextCommentEndBang;
       if (endStd === -1 && endBang === -1) {
         i = len;
@@ -1664,7 +1717,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       continue;
     }
 
-    // WHATWG HTML §13.2.5.42: CDATA sections inside foreign content (<svg>/<math>) end only at `]]>`
+    // WHATWG HTML §13.2.5.42 / XML 1.0: CDATA sections inside foreign content or XML end only at `]]>`
     if (isForeignMode() && html.startsWith("<![CDATA[", lt)) {
       const endCdata = html.indexOf("]]>", lt + 9);
       const cdataText = endCdata === -1 ? html.slice(lt + 9) : html.slice(lt + 9, endCdata);
@@ -1673,13 +1726,33 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       continue;
     }
 
-    // Doctype / declaration / closing tag
+    // Doctype / declaration / XML processing instruction / closing tag
     const nextCh = html[lt + 1];
     if (!nextCh || nextCh === "!" || nextCh === "?" || nextCh === "/") {
+      if (xmlMode && nextCh === "?") {
+        nextPiEnd = nextNeedle(html, "?>", nextPiEnd, lt + 2);
+        const piEnd = nextPiEnd;
+        const piSliceEnd = piEnd === -1 ? len : piEnd;
+        if (
+          lowerHtml.startsWith("<?xml-stylesheet", lt) &&
+          lt + 16 < piSliceEnd &&
+          /[\t\n\f\r ]/.test(html[lt + 16])
+        ) {
+          const piAttrs = parseXmlPiPseudoAttrs(html.slice(lt + 16, piSliceEnd));
+          if (piAttrs.href) {
+            resourceUrls.push({ url: piAttrs.href, source: "xml-stylesheet[href]" });
+            stylesheetLinkRefs.push(piAttrs.href);
+          }
+        }
+        i = piEnd === -1 ? len : piEnd + 2;
+        continue;
+      }
       if (nextCh === "/" && lt + 2 < len && /[A-Za-z]/.test(html[lt + 2])) {
         let cPos = lt + 2;
         while (cPos < len && !/[\t\n\f\r />]/.test(html[cPos])) cPos += 1;
-        const closeName = asciiLower(html.slice(lt + 2, cPos));
+        const rawCloseName = asciiLower(html.slice(lt + 2, cPos));
+        const closeColon = xmlMode ? rawCloseName.indexOf(":") : -1;
+        const closeName = closeColon === -1 ? rawCloseName : rawCloseName.slice(closeColon + 1);
         // Close matching foreign <style>/<script> frame if open at current foreign depth
         for (let f = foreignTextFrames.length - 1; f >= 0; f -= 1) {
           if (foreignTextFrames[f].kind === closeName && foreignTextFrames[f].modeDepth === modeStack.length) {
@@ -1687,47 +1760,49 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
             break;
           }
         }
-        // WHATWG HTML §13.2.6.5: </p> and </br> pop foreign mode back to HTML
-        if (isForeignMode() && FOREIGN_BREAKOUT_END_TAGS.has(closeName)) {
-          while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
-            modeStack.pop();
-          }
-          flushForeignFramesAbove(modeStack.length);
-        } else {
-          for (let s = modeStack.length - 1; s >= 0; s -= 1) {
-            const frame = modeStack[s];
-            if (frame.mode === "html" && frame.htmlOpenTags.length > 0) {
-              if (HTML_HEADING_TAGS.has(closeName)) {
-                if (closeImplicitHtmlTag(frame.htmlOpenTags, HTML_HEADING_TAGS, HTML_P_SCOPE_BOUNDARIES)) {
+        if (!xmlMode) {
+          // WHATWG HTML §13.2.6.5: </p> and </br> pop foreign mode back to HTML
+          if (isForeignMode() && FOREIGN_BREAKOUT_END_TAGS.has(closeName)) {
+            while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
+              modeStack.pop();
+            }
+            flushForeignFramesAbove(modeStack.length);
+          } else {
+            for (let s = modeStack.length - 1; s >= 0; s -= 1) {
+              const frame = modeStack[s];
+              if (frame.mode === "html" && frame.htmlOpenTags.length > 0) {
+                if (HTML_HEADING_TAGS.has(closeName)) {
+                  if (closeImplicitHtmlTag(frame.htmlOpenTags, HTML_HEADING_TAGS, HTML_P_SCOPE_BOUNDARIES)) {
+                    modeStack.length = s + 1;
+                    flushForeignFramesAbove(modeStack.length);
+                  }
+                  break;
+                }
+                const openIdx = frame.htmlOpenTags.lastIndexOf(closeName);
+                if (openIdx !== -1) {
+                  frame.htmlOpenTags.length = openIdx;
                   modeStack.length = s + 1;
                   flushForeignFramesAbove(modeStack.length);
+                  break;
                 }
+                // WHATWG HTML §13.2.6 / §13.2.6.4.7: an open HTML child inside an integration point
+                // blocks unmatched end tags (including the integration point's own closing tag and </svg>/</math>).
                 break;
               }
-              const openIdx = frame.htmlOpenTags.lastIndexOf(closeName);
-              if (openIdx !== -1) {
-                frame.htmlOpenTags.length = openIdx;
-                modeStack.length = s + 1;
+              if (frame.mode === "foreign" && frame.openTags.length > 0) {
+                const openIdx = frame.openTags.lastIndexOf(closeName);
+                if (openIdx !== -1) {
+                  frame.openTags.length = openIdx;
+                  modeStack.length = s + 1;
+                  flushForeignFramesAbove(modeStack.length);
+                  break;
+                }
+              }
+              if (frame.tag === closeName) {
+                modeStack.length = s;
                 flushForeignFramesAbove(modeStack.length);
                 break;
               }
-              // WHATWG HTML §13.2.6 / §13.2.6.4.7: an open HTML child inside an integration point
-              // blocks unmatched end tags (including the integration point's own closing tag and </svg>/</math>).
-              break;
-            }
-            if (frame.mode === "foreign" && frame.openTags.length > 0) {
-              const openIdx = frame.openTags.lastIndexOf(closeName);
-              if (openIdx !== -1) {
-                frame.openTags.length = openIdx;
-                modeStack.length = s + 1;
-                flushForeignFramesAbove(modeStack.length);
-                break;
-              }
-            }
-            if (frame.tag === closeName) {
-              modeStack.length = s;
-              flushForeignFramesAbove(modeStack.length);
-              break;
             }
           }
         }
@@ -1750,7 +1825,9 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     // Read tag name (WHATWG HTML5 §13.2.5.8: terminated by ASCII whitespace, '/', or '>')
     let pos = lt + 1;
     while (pos < len && !/[\t\n\f\r />]/.test(html[pos])) pos += 1;
-    const tagName = asciiLower(html.slice(lt + 1, pos));
+    const rawTagName = asciiLower(html.slice(lt + 1, pos));
+    const tagColon = xmlMode ? rawTagName.indexOf(":") : -1;
+    const tagName = tagColon === -1 ? rawTagName : rawTagName.slice(tagColon + 1);
 
     // Parse attributes up to closing '>' (WHATWG HTML §13.2.5.32–39: ASCII whitespace + leading '=' attribute name)
     const attrs = Object.create(null);
@@ -1815,13 +1892,13 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     }
 
     // Extract URLs by tag semantics
+    const hrefAttrs = getHrefAttrs(attrs, xmlMode);
     if (tagName === "script") {
       if (attrs.src) {
         resourceUrls.push({ url: attrs.src, source: "script[src]" });
         initialRefs.scripts.push(attrs.src);
       }
-      if (attrs.href) resourceUrls.push({ url: attrs.href, source: "script[href]" });
-      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: "script[xlink:href]" });
+      for (const h of hrefAttrs) resourceUrls.push({ url: h.val, source: `script[${h.name}]` });
     } else if (tagName === "link" && (attrs.href || attrs.imagesrcset)) {
       const relTokens = asciiLower(String(attrs.rel ?? ""))
         .split(/[\t\n\f\r ]+/)
@@ -1891,11 +1968,9 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       resourceUrls.push({ url: attrs.formaction, source: "button[formaction]" });
     } else if (tagName === "image" || tagName === "feimage" || tagName === "use") {
       if (tagName === "image" && attrs.src) resourceUrls.push({ url: attrs.src, source: "image[src]" });
-      if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
-      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
+      for (const h of hrefAttrs) resourceUrls.push({ url: h.val, source: `${tagName}[${h.name}]` });
     } else if (tagName === "a" || tagName === "area") {
-      if (attrs.href) anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
-      if (attrs["xlink:href"]) anchorUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
+      for (const h of hrefAttrs) anchorUrls.push({ url: h.val, source: `${tagName}[${h.name}]` });
       if (attrs.ping) {
         for (const pingUrl of attrs.ping.split(/[\t\n\f\r ]+/).filter(Boolean)) {
           resourceUrls.push({ url: pingUrl, source: `${tagName}[ping]` });
@@ -1907,10 +1982,14 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     } else if (HTML_BACKGROUND_ATTR_TAGS.has(tagName) && attrs.background) {
       resourceUrls.push({ url: attrs.background, source: `${tagName}[background]` });
     } else if (tagName === "animate" || tagName === "set") {
-      if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
-      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
+      for (const h of hrefAttrs) resourceUrls.push({ url: h.val, source: `${tagName}[${h.name}]` });
       const targetAttr = asciiLower(String(attrs.attributename ?? "").trim());
-      if (targetAttr === "href" || targetAttr === "xlink:href" || targetAttr === "src" || SVG_URL_PRESENTATION_ATTRS.has(targetAttr)) {
+      if (
+        targetAttr === "href" ||
+        targetAttr.endsWith(":href") ||
+        targetAttr === "src" ||
+        SVG_URL_PRESENTATION_ATTRS.has(targetAttr)
+      ) {
         const candidates = [];
         for (const key of ["to", "from", "by"]) {
           if (attrs[key]) candidates.push(attrs[key]);
@@ -1930,14 +2009,13 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
         }
       }
     } else if (
-      (tagName === "svg" || (topMode()?.mode === "foreign" && topMode().ns === "svg")) &&
-      (attrs.href || attrs["xlink:href"])
+      (xmlMode || tagName === "svg" || (topMode()?.mode === "foreign" && topMode().ns === "svg")) &&
+      hrefAttrs.length > 0
     ) {
-      if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
-      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
+      for (const h of hrefAttrs) resourceUrls.push({ url: h.val, source: `${tagName}[${h.name}]` });
     }
 
-    // WHATWG HTML5 §13.2.6.5 foreign content mode transitions:
+    // WHATWG HTML5 §13.2.6.5 foreign content mode transitions (disabled in XML mode for standalone .svg):
     // - Breakout start tags (plus <font> with color/face/size) pop foreign mode back to HTML.
     // - <svg>/<math> push namespace-tagged foreign mode.
     // - Namespace-specific HTML integration points re-enter HTML mode until their closing tag:
@@ -1945,7 +2023,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     //   MathML: <mi>, <mo>, <mn>, <ms>, <mtext>, plus <annotation-xml> with HTML/XHTML encoding.
     const isFontBreakout =
       tagName === "font" && ("color" in attrs || "face" in attrs || "size" in attrs);
-    if (isForeignMode() && (FOREIGN_BREAKOUT_TAGS.has(tagName) || isFontBreakout)) {
+    if (!xmlMode && isForeignMode() && (FOREIGN_BREAKOUT_TAGS.has(tagName) || isFontBreakout)) {
       while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
         modeStack.pop();
       }
@@ -1954,30 +2032,33 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     const curMode = topMode();
     const inForeign = curMode?.mode === "foreign";
     const isMathTextForeignChild =
+      !xmlMode &&
       curMode?.mode === "html" &&
       curMode.kind === "math-text" &&
       curMode.htmlOpenTags.length === 0 &&
       (tagName === "mglyph" || tagName === "malignmark");
     let pushedModeFrame = false;
     const isSvgInMathAnnotationXml =
+      !xmlMode &&
       inForeign &&
       curMode.ns === "math" &&
       tagName === "svg" &&
       curMode.openTags.length > 0 &&
       curMode.openTags[curMode.openTags.length - 1] === "annotation-xml";
-    if (isMathTextForeignChild) {
+    if (!xmlMode && isMathTextForeignChild) {
       if (!selfClosing) {
         modeStack.push({ mode: "foreign", ns: "math", tag: tagName, openTags: [] });
         pushedModeFrame = true;
       }
     } else if (
+      !xmlMode &&
       FOREIGN_ROOT_TAGS.has(tagName) &&
       !selfClosing &&
       (!inForeign || curMode.ns === tagName || isSvgInMathAnnotationXml)
     ) {
       modeStack.push({ mode: "foreign", ns: tagName, tag: tagName, openTags: [] });
       pushedModeFrame = true;
-    } else if (inForeign && !selfClosing) {
+    } else if (!xmlMode && inForeign && !selfClosing) {
       const isMathTextIntegration = curMode.ns === "math" && MATH_TEXT_INTEGRATION_TAGS.has(tagName);
       const entersHtml =
         (curMode.ns === "svg" && SVG_HTML_INTEGRATION_TAGS.has(tagName)) ||
@@ -2076,15 +2157,17 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     }
 
     if (
+      !xmlMode &&
       !inForeign &&
       curMode?.mode === "html" &&
       !isMathTextForeignChild &&
       !FOREIGN_ROOT_TAGS.has(tagName) &&
       !HTML_VOID_TAGS.has(tagName) &&
-      !HTML_NON_PUSHING_IN_BODY_TAGS.has(tagName)
+      !HTML_NON_PUSHING_IN_BODY_TAGS.has(tagName) &&
+      (!HTML_TABLE_ONLY_TAGS.has(tagName) || curMode.htmlOpenTags.includes("table"))
     ) {
       curMode.htmlOpenTags.push(tagName);
-    } else if (inForeign && !selfClosing && !pushedModeFrame) {
+    } else if (!xmlMode && inForeign && !selfClosing && !pushedModeFrame) {
       curMode.openTags.push(tagName);
     }
 
@@ -2736,6 +2819,37 @@ export function runBuildBudget({
     }
   };
 
+  const inspectFontAndStylesheetRefs = (parsedDoc, fileRel) => {
+    for (const fontHref of parsedDoc.fontLinkRefs) {
+      const refFile = resolveLocalAssetRef(fontHref, fileRel, fileByRel);
+      if (refFile && refFile.category === "font") referencedFontRels.add(refFile.relPath);
+      const normFontHref = normalizeWhatwgExternalUrl(fontHref);
+      if (validated.fonts?.forbidExternalFonts && /^(?:https?:)?\/\//i.test(normFontHref)) {
+        violations.push({
+          kind: "font",
+          scope: "fonts",
+          metric: "forbidExternalFonts",
+          file: fileRel,
+          url: normFontHref.slice(0, 200),
+        });
+      }
+    }
+    if (validated.fonts?.forbidExternalFonts) {
+      for (const cssHref of parsedDoc.stylesheetLinkRefs) {
+        const extFontUrl = checkExternalFontStylesheetUrl(cssHref);
+        if (extFontUrl) {
+          violations.push({
+            kind: "font",
+            scope: "fonts",
+            metric: "forbidExternalFonts",
+            file: fileRel,
+            url: extFontUrl,
+          });
+        }
+      }
+    }
+  };
+
   for (const file of files) {
     const isHtml = file.category === "html";
     const isCss = file.category === "css";
@@ -2760,36 +2874,7 @@ export function runBuildBudget({
       const parsed = scanHtmlDocument(text);
 
       // Font preloads count as referenced local fonts; check external fonts including srcdoc links
-      for (const fontHref of parsed.fontLinkRefs) {
-        const refFile = resolveLocalAssetRef(fontHref, file.relPath, fileByRel);
-        if (refFile && refFile.category === "font") referencedFontRels.add(refFile.relPath);
-        const normFontHref = normalizeWhatwgExternalUrl(fontHref);
-        if (validated.fonts?.forbidExternalFonts && /^(?:https?:)?\/\//i.test(normFontHref)) {
-          violations.push({
-            kind: "font",
-            scope: "fonts",
-            metric: "forbidExternalFonts",
-            file: file.relPath,
-            url: normFontHref.slice(0, 200),
-          });
-        }
-      }
-
-      // Check stylesheet links (including iframe[srcdoc]) pointing to Google Fonts / Typekit when forbidExternalFonts is true
-      if (validated.fonts?.forbidExternalFonts) {
-        for (const cssHref of parsed.stylesheetLinkRefs) {
-          const extFontUrl = checkExternalFontStylesheetUrl(cssHref);
-          if (extFontUrl) {
-            violations.push({
-              kind: "font",
-              scope: "fonts",
-              metric: "forbidExternalFonts",
-              file: file.relPath,
-              url: extFontUrl,
-            });
-          }
-        }
-      }
+      inspectFontAndStylesheetRefs(parsed, file.relPath);
 
       for (const styleBlock of parsed.inlineStyles) {
         inspectCssBlock(styleBlock, file.relPath, "html:style");
@@ -2902,7 +2987,8 @@ export function runBuildBudget({
     } else if (isCss) {
       inspectCssBlock(text, file.relPath, "css");
     } else if (isSvg) {
-      const parsedSvg = scanHtmlDocument(text);
+      const parsedSvg = scanHtmlDocument(text, 0, { xmlMode: true });
+      inspectFontAndStylesheetRefs(parsedSvg, file.relPath);
       for (const styleBlock of parsedSvg.inlineStyles) {
         inspectCssBlock(styleBlock, file.relPath, "svg:style");
       }
