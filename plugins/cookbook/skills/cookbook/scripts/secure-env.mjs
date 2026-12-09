@@ -1238,9 +1238,10 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
       if (scrubbed.changed) {
         for (const secret of scrubbed.found) {
           const stored = await readStoredKey(secret.key, deps);
-          const matchesStore = stored.exists && stored.key === secret.value;
-          const matchesPrimaryPlan = plannedValuesByKey.get(secret.key) === secret.value;
-          if (!matchesStore && !matchesPrimaryPlan) {
+          const matchesExpected = plannedValuesByKey.has(secret.key)
+            ? plannedValuesByKey.get(secret.key) === secret.value
+            : stored.exists && stored.key === secret.value;
+          if (!matchesExpected) {
             throw new SecureEnvError(
               `${checked.relPosix}: "${secret.variable}" differs from the key store; no keyring entries or files were modified`
             );

@@ -946,6 +946,26 @@ test("review regressions: deleteCaches in --check, symlinked --root, duplicate s
         execute: true,
       }, readinessStore.deps);
       assert.equal(strReqRes.ok, true);
+
+      // 13. --overwrite with stale derivedFile (holding V_OLD while primary holds V_NEW) aborts
+      // in Phase 2 BEFORE overwriting keyring or modifying disk.
+      writeFileSync(join(cleanDir, ".env.local"), `API_SECRET=${SYNTH_SECRET_B}\n`);
+      mkdirSync(join(cleanDir, "dist", "server"), { recursive: true });
+      writeFileSync(join(cleanDir, "dist", "server", ".dev.vars"), `API_SECRET=${SYNTH_SECRET_A}\n`);
+      const overwriteStore = makeFakeKeyring({ "app-first-secret": SYNTH_SECRET_A });
+      await assert.rejects(
+        migrateWorkspace({
+          root: cleanDir,
+          files: [".env.local"],
+          derivedFiles: ["dist/server/.dev.vars"],
+          secrets: [{ variable: "API_SECRET", key: "app-first-secret", standIn: DEFAULT_STAND_IN }],
+          overwrite: true,
+          execute: true,
+        }, overwriteStore.deps),
+        /differs from the key store/
+      );
+      assert.equal(overwriteStore.storeCalls.length, 0, "keyring must not be overwritten when derivedFile diverges");
+      assert.equal(overwriteStore.items.get("app-first-secret"), SYNTH_SECRET_A);
     } finally {
       rmSync(cleanDir, { recursive: true, force: true });
     }
