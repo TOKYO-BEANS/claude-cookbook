@@ -1,6 +1,6 @@
 # Unified never-repeat-yourself learning loop across Claude Code, Gemini (Antigravity), and Codex
 
-**Owner decision (9 December 2026, thread `60a04645-e5e5-4da5-ab77-1894db052c26`).** Owner approved building a permanent, unified "never repeat yourself" learning loop covering all AI teammates (Claude Code, Gemini/Antigravity, and Codex) so standing preferences and corrections are promoted immediately to shared checks/rules rather than left as one-time chat notes.
+**Owner decision (9 December 2026).** Owner approved building a permanent, unified "never repeat yourself" learning loop covering all AI teammates (Claude Code, Gemini/Antigravity, and Codex) so standing preferences and corrections are promoted immediately to shared checks/rules rather than left as one-time chat notes.
 
 **What changed.**
 - `plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs`:
@@ -20,7 +20,7 @@
 
 **Local backfill audit (private on disk, not committed).**
 - Ran live `archive.mjs` (`195` newly archived transcripts, `217` unchanged, all credential shapes masked) and 14-day `digest.mjs` (`316` sessions unified across providers) and scanned recent repo handoffs.
-- Wrote the full private report to `~/.local/share/agent-log/reviews/2026-12-09-owner-directives-backfill.md` (`0600`), identifying 5 unpromoted or partially promoted directives (multi-lane thread chaining, Gemini proactive parallelism without `/swarm`, automated check-wait fallback without asking the owner, cross-machine `ops` delegation recipe, and a proposed 1-line global `CLAUDE.md` rule addition).
+- Wrote the full private report to `~/.local/share/agent-log/reviews/2026-12-09-owner-directives-backfill.md` (`0600`), recording `5` unpromoted or partially promoted directives (counts only here per Public Cookbook rule; details stay strictly in the private report on disk).
 
 **Verification.**
 - Independent Spec v2 semantic audit and code review (`research` subagent): identified 1 HIGH (Codex `rollout-` session ID truncation collapsing recurring errors), 3 MEDIUM (Codex exit-0 plain-text/JSON error false positives, `ensurePrivateDir` containment guard, and `learning-loop.md` Spec v2 wording/privacy/tier-3 alignment), and 2 LOW groups — all fixed and re-tested.
@@ -28,7 +28,7 @@
 
 **Outstanding.**
 - After merge: refresh installed Cookbook plugin (`claude plugin marketplace update claude-cookbook && claude plugin update cookbook@claude-cookbook`) so `~/.local/bin/agent-log-nightly.mjs` picks up the merged `archive.mjs`, and run release maintenance.
-- Follow-up items from the private backfill audit (proposed 1-line global `CLAUDE.md` addition requiring owner approval; follow-up recipe updates once sibling Cookbook PRs merge).
+- Follow-up items from the private backfill audit (`5` unpromoted or partially promoted directives tracked in `~/.local/share/agent-log/reviews/2026-12-09-owner-directives-backfill.md`).
 
 **Dead ends.** None.
 

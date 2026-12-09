@@ -48,7 +48,8 @@ export function signature(tool, text) {
   return `${tool}: ${clip(t, 140)}`;
 }
 
-const HARNESS_PREFIX = /^(<|\[Request interrupted|\[T3 Code:|\[User attached |Caveat:|This session is being continued|The following is a <SYSTEM_MESSAGE>|# AGENTS\.md instructions|Update on pull request #\d+|Pull request #\d+ \(|Delegated task node:|Note: the T3 server restarted,|Continue where you left off\. Your last turn was cut short,|The user linked .+ Pass environmentId |Tool loaded\.$)/;
+const HARNESS_PREFIX = /^(<|\[Request interrupted|\[T3 Code:|Caveat:|This session is being continued|The following is a <SYSTEM_MESSAGE>|# AGENTS\.md instructions|Update on pull request #\d+|Pull request #\d+ \(|Delegated task node:|Note: the T3 server restarted,|Continue where you left off\. Your last turn was cut short,|The user linked .+ Pass environmentId |Tool loaded\.$)/;
+const stripAttachmentPrefix = (s) => s.replace(/^\[User attached [^\]]*\]\s*/i, "").trim();
 
 function stripTag(s, tag) {
   const open = `<${tag}>`, close = `</${tag}>`;
@@ -153,7 +154,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
         if (text) codexResponseReplies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
       } else if (item.role === "user") {
         const cleaned = stripTag(stripTag(codexTextOf(item.content), "environment_context"), "INSTRUCTIONS");
-        const typed = oneLine(cleaned);
+        const typed = stripAttachmentPrefix(oneLine(cleaned));
         if (typed && !HARNESS_PREFIX.test(typed)) codexResponseUsers.push(clip(typed, 400));
       }
     }
@@ -182,7 +183,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
       if (!inferredProvider) inferredProvider = "codex";
       const p = r.payload;
       if (p?.type === "user_message" && typeof p.message === "string") {
-        const typed = oneLine(p.message);
+        const typed = stripAttachmentPrefix(oneLine(p.message));
         if (typed && !HARNESS_PREFIX.test(typed)) codexEventUsers.push(clip(typed, 400));
       } else if (p?.type === "agent_message" && typeof p.message === "string" && p.phase !== "commentary") {
         const text = p.message.trim();
@@ -223,7 +224,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
     if (r.type === "USER_INPUT") {
       if (!inferredProvider) inferredProvider = "antigravity";
       if (r.source === "SYSTEM") continue;
-      const typed = oneLine(extractAntigravityUserText(r.content));
+      const typed = stripAttachmentPrefix(oneLine(extractAntigravityUserText(r.content)));
       if (!typed || HARNESS_PREFIX.test(typed)) continue;
       out.owner.push(clip(typed, 400));
       continue;
@@ -261,7 +262,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
       }
       continue;
     }
-    const typed = oneLine(textOf(content));
+    const typed = stripAttachmentPrefix(oneLine(textOf(content)));
     // Harness text, slash-command wrappers and system notes are not the owner's words.
     if (!typed || HARNESS_PREFIX.test(typed)) continue;
     out.owner.push(clip(typed, 400));

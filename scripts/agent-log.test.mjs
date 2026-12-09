@@ -388,10 +388,15 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
       assistant([{ type: "tool_use", id: "t1", name: "edit_file", input: {} }], { id: "cm1" }),
       user([{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "Target not found in /tmp/demo/a.mjs at line 10" }]),
       user("please fix the build and make sure tests always run"),
+      user("[User attached one or more files without typing text.]"),
+      user("[User attached 1 file.] Always verify phone layout"),
       user("[T3 Code: the agent in T3 thread \"abc\" sent this message, not the user.] Never ignore this automated brief"),
       user("Update on pull request #99 (https://github.com/org/repo/pull/99), which T3 Code is watching for you: always check"),
       user("Pull request #99 (https://github.com/org/repo/pull/99) was merged into main by user as abc1234, so T3 Code stopped watching it."),
       user("Delegated task node:delegated-task:123 (Run check) [completed]: Always clean up"),
+      user("Note: the T3 server restarted, and this background work was cancelled before it finished. Always restart"),
+      user("Continue where you left off. Your last turn was cut short, so never repeat a mutating step"),
+      user("The user linked host-a with full-access access. Pass environmentId 1111-2222 to act there. Always delegate"),
       user("Tool loaded."),
       assistant([{ type: "text", text: "Fixed and verified." }], { id: "cm2" }),
     ].join("\n"));
@@ -486,8 +491,8 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
     const cl = sessions.find((s) => s.session === "claudes1");
     assert.ok(cl);
     assert.equal(cl.provider, "claude");
-    assert.deepEqual(cl.owner, ["please fix the build and make sure tests always run"]);
-    assert.deepEqual(cl.directives.map((d) => d.triggers), [["make sure", "always"]]);
+    assert.deepEqual(cl.owner, ["please fix the build and make sure tests always run", "Always verify phone layout"]);
+    assert.deepEqual(cl.directives.map((d) => d.triggers), [["make sure", "always"], ["always"]]);
 
     const cx = sessions.find((s) => s.session === "codex01-uuid");
     assert.ok(cx);
@@ -532,8 +537,9 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
     assert.match(md, /4 owner-facing replies:/);
     assert.match(md, /`antigravity\/abc12345 agconv01` \[antigravity\]/);
     assert.match(md, /## Owner standing directives \(never-repeat-yourself check\)/);
-    assert.match(md, /4 candidate standing directives across 4 sessions/);
+    assert.match(md, /5 candidate standing directives across 4 sessions/);
     assert.match(md, /\[claude\] `demo-proj claudes1` \(make sure, always\): please fix the build and make sure tests always run/);
+    assert.match(md, /\[claude\] `demo-proj claudes1` \(always\): Always verify phone layout/);
     assert.match(md, /\[codex\] `demo-codex codex01-` \(remember, never\): Remember to never skip CI checks/);
     assert.match(md, /\[codex\] `codex codex02-` \(always\): Always verify rollout ids/);
     assert.match(md, /\[antigravity\] `antigravity\/abc12345 agconv01` \(from now on, don't repeat\): Update parser tests/);
@@ -544,6 +550,10 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
     assert.doesNotMatch(md, /automated brief/);
     assert.doesNotMatch(md, /Always do X/);
     assert.doesNotMatch(md, /Never show subagent prompt/);
+    assert.doesNotMatch(md, /Always restart/);
+    assert.doesNotMatch(md, /never repeat a mutating step/);
+    assert.doesNotMatch(md, /Always delegate/);
+    assert.doesNotMatch(md, /without typing text/);
     assert.doesNotMatch(md, /rollout-/);
 
     // Recurring error across 2 Codex sessions sharing a prefix still clusters when full session IDs differ.
