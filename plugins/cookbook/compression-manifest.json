@@ -490,11 +490,11 @@
       "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/learning-loop.md": {
-      "compressed_sha": "8a17e9d4e7309a3c",
-      "bytes": 4012,
-      "est_tokens": 1003,
+      "compressed_sha": "5e96329265cce27b",
+      "bytes": 6274,
+      "est_tokens": 1569,
       "audited": true,
-      "updated_at": "2026-12-08"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/model-budget-resets.md": {
       "compressed_sha": "f5d5f06af4db873d",
