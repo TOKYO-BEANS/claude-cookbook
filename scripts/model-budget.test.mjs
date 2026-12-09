@@ -1329,6 +1329,17 @@ test("bidirectional failover: Claude drained -> Gemini, Gemini drained -> Claude
   assert.equal(heldWithReset.redeem.kind, "fable");
   assert.equal(heldWithReset.claude.available, false);
   assert.equal(heldWithReset.failover, null);
+
+  // 6. Partial Gemini snapshot (missing 5h or weekly window) never assumes Gemini capacity, but still flags drained if present window >= 99%
+  const missingWeek = parseAntigravity(ag({ session: 10, week: null }), NOW).usage;
+  const missingSession = parseAntigravity(ag({ session: null, week: 20 }), NOW).usage;
+  assert.equal(geminiStatus(missingWeek, NOW).available, null);
+  assert.equal(geminiStatus(missingSession, NOW).available, null);
+  assert.equal(decide(usage({ week: 99, fable: 100 }), NOW, { gemini: missingWeek }).model, "wait");
+  assert.equal(decide(usage({ week: 99, fable: 100 }), NOW, { gemini: missingSession }).model, "wait");
+  const partialDrained = parseAntigravity(ag({ session: 100, week: null }), NOW).usage;
+  assert.equal(geminiStatus(partialDrained, NOW).drained, true);
+  assert.equal(decide(usage({ week: 70, fable: 20 }), NOW, { gemini: partialDrained }).failover.to, "claudeAgent");
 });
 
 test("readUsage + hook + CLI read antigravity.json safely, reject stale/untrusted files, and emit failover immediately", async (t) => {

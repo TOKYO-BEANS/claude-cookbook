@@ -143,6 +143,10 @@ export function geminiStatus(g, now, models = DEFAULT_MODELS) {
     const why = weekSpent ? "Gemini weekly limit is spent" : "Gemini 5-hour limit is spent";
     return { available: false, drained: true, why, wait: until !== null ? { until } : null, target: null };
   }
+  // Never assume Gemini has capacity when either quota window (5-hour or weekly) is missing.
+  if (g.session === null || g.week === null) {
+    return { available: null, drained: null, why: "Gemini usage incomplete", wait: null, target: models.gemini };
+  }
   return { available: true, drained: false, why: "Gemini has capacity", wait: null, target: models.gemini };
 }
 

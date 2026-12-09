@@ -1145,10 +1145,18 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     '[remote.origin]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n',
     '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/pull/999/head:refs/remotes/origin/main\n',
     '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tmirror = true\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[extensions]\n\tworktreeConfig = true\n',
     '[remote "origin"]\n\turl = "https://github.com/TOKYO-BEANS/claude-cookbook.git"\n',
     '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git \\\n\tmore\n',
   ];
   for (const cfg of bypassConfigs) assert.equal(writeCfg(cfg), null, cfg);
+  // config.worktree in common gitDir or linked worktree's gitDir causes fail-closed refusal
+  writeCfg('[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n');
+  const wtGitDir = tmp(t, "git-wtdir-");
+  writeFileSync(join(wtGitDir, "config.worktree"), '[remote "origin"]\n\turl = https://evil.invalid/repo.git\n');
+  assert.equal(readOriginUrl(cfgDir, wtGitDir), null);
+  writeFileSync(join(cfgDir, "config.worktree"), '[remote "origin"]\n\turl = https://evil.invalid/repo.git\n');
+  assert.equal(readOriginUrl(cfgDir), null);
   // Symlinked .git/config is refused
   const symCfgDir = tmp(t, "git-symcfg-");
   const realCfg = join(cfgDir, "real-config");
@@ -1191,4 +1199,35 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     { CLAUDE_PROJECT_DIR: wt },
   );
   denied(dirtyRoot.out, `${DENIALS.refused} ${REASONS.differs}.`);
+
+  // Shared time budget when checking root + worktree sequentially: passes remaining maxMs to second check and fails closed when budget is exhausted
+  let tick = 1000;
+  const slowSpy = spy(() => {
+    tick += 50_000;
+    return passing();
+  });
+  const sharedBudget = decide({
+    input: hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel }),
+    env: { CLAUDE_PROJECT_DIR: wt },
+    check: slowSpy,
+    now: () => tick,
+    maxBudgetMs: 120_000,
+  });
+  assert.equal(sharedBudget, null);
+  assert.deepEqual(slowSpy.calls, [
+    { repo: "claude-cookbook", checkout: s.checkout },
+    { repo: "claude-cookbook", checkout: wt, maxMs: 70_000 },
+  ]);
+  let tickOver = 1000;
+  const exhausted = decide({
+    input: hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel }),
+    env: { CLAUDE_PROJECT_DIR: wt },
+    check: spy(() => {
+      tickOver += 130_000;
+      return passing();
+    }),
+    now: () => tickOver,
+    maxBudgetMs: 120_000,
+  });
+  denied(exhausted, `${DENIALS.refused} ${REASONS.failed}.`);
 });
