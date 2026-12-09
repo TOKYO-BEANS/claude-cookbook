@@ -210,11 +210,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/ai-review-fallback.md": {
-      "compressed_sha": "fe160a722ef499a8",
-      "bytes": 2432,
-      "est_tokens": 608,
+      "compressed_sha": "f5788e2338c98b98",
+      "bytes": 3058,
+      "est_tokens": 765,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/ai-review.md": {
       "compressed_sha": "904aac74c2c04119",
@@ -427,18 +427,18 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/gemini-teaming.md": {
-      "compressed_sha": "9f2d0e7516d2693d",
-      "bytes": 4697,
-      "est_tokens": 1175,
+      "compressed_sha": "699d3b492b4e7002",
+      "bytes": 6004,
+      "est_tokens": 1501,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "b8b85511ba4d5249",
-      "bytes": 5843,
-      "est_tokens": 1461,
+      "compressed_sha": "84e13ebdb2802519",
+      "bytes": 6710,
+      "est_tokens": 1678,
       "audited": true,
-      "updated_at": "2026-12-08"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/goal-runs.md": {
       "compressed_sha": "35f5643367d3c6f2",
