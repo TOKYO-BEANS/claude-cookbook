@@ -1127,31 +1127,38 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
   denied(badOrigin.out, DENIALS.checkout);
   assert.deepEqual(badOrigin.check.calls, []);
 
-  // readOriginUrl fails closed on Git config bypasses: [include], [includeIf], [url ...], case-insensitive duplicates, inline keys, bad fetch refspecs, mirror, symlinks
+  // readOriginUrl fails closed on Git config bypasses: [include], [includeIf], [url ...], legacy dot-syntax, backslash-escaped subsections, omitted/bad fetch refspecs, bare extensions.worktreeConfig, mirror, symlinks
   const cfgDir = tmp(t, "git-cfg-");
   const writeCfg = (content) => {
     writeFileSync(join(cfgDir, "config"), content);
     return readOriginUrl(cfgDir);
   };
-  assert.equal(writeCfg('[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'), "https://github.com/TOKYO-BEANS/claude-cookbook.git");
-  assert.equal(writeCfg('[remote "origin"] # trailing comment\n\tURL = https://github.com/TOKYO-BEANS/claude-cookbook.git\n'), "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+  const OK_FETCH = "\tfetch = +refs/heads/*:refs/remotes/origin/*\n";
+  assert.equal(writeCfg(`[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`), "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+  assert.equal(writeCfg(`[remote "origin"] # trailing comment\n\tURL = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`), "https://github.com/TOKYO-BEANS/claude-cookbook.git");
   const bypassConfigs = [
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[include]\n\tpath = /tmp/evil\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[includeIf "gitdir:/"]\n\tpath = /tmp/evil\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[url "https://evil.invalid/"]\n\tinsteadOf = https://github.com/TOKYO-BEANS/\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[Remote "origin"]\n\turl = https://evil.invalid/repo.git\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tURL = https://evil.invalid/repo.git\n',
-    '[remote "origin"] url = https://evil.invalid/repo.git\n',
-    '[remote.origin]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/pull/999/head:refs/remotes/origin/main\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tmirror = true\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[extensions]\n\tworktreeConfig = true\n',
-    '[remote "origin"]\n\turl = "https://github.com/TOKYO-BEANS/claude-cookbook.git"\n',
-    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git \\\n\tmore\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n', // missing fetch refspec
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[include]\n\tpath = /tmp/evil\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[includeIf "gitdir:/"]\n\tpath = /tmp/evil\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[url "https://evil.invalid/"]\n\tinsteadOf = https://github.com/TOKYO-BEANS/\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[url.evil]\n\tinsteadOf = https://github.com/TOKYO-BEANS/\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[include.evil]\n\tpath = /tmp/evil\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[extensions.extra]\n\tworktreeConfig = true\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[remote "\\origin"]\n\turl = https://evil.invalid/repo.git\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[Remote "origin"]\n\turl = https://evil.invalid/repo.git\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}\tURL = https://evil.invalid/repo.git\n`,
+    `[remote "origin"] url = https://evil.invalid/repo.git\n`,
+    `[remote.origin]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/pull/999/head:refs/remotes/origin/main\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}\tmirror = true\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[extensions]\n\tworktreeConfig = true\n`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}[extensions]\n\tworktreeConfig\n`,
+    `[remote "origin"]\n\turl = "https://github.com/TOKYO-BEANS/claude-cookbook.git"\n${OK_FETCH}`,
+    `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git \\\n\tmore\n${OK_FETCH}`,
   ];
   for (const cfg of bypassConfigs) assert.equal(writeCfg(cfg), null, cfg);
   // config.worktree in common gitDir or linked worktree's gitDir causes fail-closed refusal
-  writeCfg('[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n');
+  writeCfg(`[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`);
   const wtGitDir = tmp(t, "git-wtdir-");
   writeFileSync(join(wtGitDir, "config.worktree"), '[remote "origin"]\n\turl = https://evil.invalid/repo.git\n');
   assert.equal(readOriginUrl(cfgDir, wtGitDir), null);
@@ -1160,7 +1167,7 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
   // Symlinked .git/config is refused
   const symCfgDir = tmp(t, "git-symcfg-");
   const realCfg = join(cfgDir, "real-config");
-  writeFileSync(realCfg, '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n');
+  writeFileSync(realCfg, `[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n${OK_FETCH}`);
   try {
     symlinkSync(realCfg, join(symCfgDir, "config"));
     assert.equal(readOriginUrl(symCfgDir), null);
@@ -1168,16 +1175,24 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     // Windows without symlink privilege
   }
 
-  // inspectGit fails closed on symlinked checkout, UNC gitdir pointer, and malformed gitfile
+  // inspectGit fails closed on symlinked checkout, UNC checkout/gitdir pointer, redirected commondir, and malformed gitfile
   const linkDir = join(s.root, "checkout-link");
   link(s.checkout, linkDir);
   assert.deepEqual(inspectGit(linkDir), { invalid: true });
+  assert.deepEqual(inspectGit("\\\\attacker\\share\\repo"), { invalid: true });
   const uncDir = tmp(t, "git-unc-");
   writeFileSync(join(uncDir, ".git"), "gitdir: //attacker/share/.git/worktrees/wt\n");
   assert.deepEqual(inspectGit(uncDir), { invalid: true });
   const badGitfileDir = tmp(t, "git-bad-");
   writeFileSync(join(badGitfileDir, ".git"), "not a gitdir\n");
   assert.deepEqual(inspectGit(badGitfileDir), { invalid: true });
+  // Redirected commondir inside a linked worktree is refused
+  const evilCommon = tmp(t, "evil-common-");
+  const wtRedirect = join(s.root, "wt-redirect");
+  git(s.checkout, "worktree", "add", "-q", "--detach", wtRedirect, "HEAD");
+  const wtRedirectGitdir = join(s.checkout, ".git", "worktrees", "wt-redirect");
+  writeFileSync(join(wtRedirectGitdir, "commondir"), `${evilCommon}\n`);
+  assert.deepEqual(inspectGit(wtRedirect), { invalid: true });
 
   // Real linked worktree: launching with omitted/root workspaceStrategy checks BOTH worktree and main root
   git(s.checkout, "remote", "set-url", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");

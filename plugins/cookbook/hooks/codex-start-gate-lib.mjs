@@ -95,6 +95,7 @@ function allowedAntigravityWorkspace(ws, checkout) {
 // the main checkout root of a linked worktree and its common gitDir. Fails closed ({ invalid: true })
 // on missing paths, symlinks, UNC pointers, or malformed gitfiles.
 export function inspectGit(checkout) {
+  if (typeof checkout !== "string" || !checkout || /^[\\/]{2}/.test(checkout)) return { invalid: true };
   const rootSt = lstatSync(checkout, { throwIfNoEntry: false });
   if (!rootSt || !rootSt.isDirectory()) return { invalid: true };
   let dir;
@@ -122,6 +123,16 @@ export function inspectGit(checkout) {
       const wst = lstatSync(worktreesDir, { throwIfNoEntry: false });
       const cst = lstatSync(commonDir, { throwIfNoEntry: false });
       if (!gst?.isDirectory() || !wst?.isDirectory() || !cst?.isDirectory()) return { invalid: true };
+      // Verify commondir (if present) points strictly to commonDir (no redirection to another .git).
+      const commonFile = join(gitdir, "commondir");
+      const cfSt = lstatSync(commonFile, { throwIfNoEntry: false });
+      if (cfSt !== undefined) {
+        if (!cfSt.isFile() || cfSt.size > 4096) return { invalid: true };
+        const cfRaw = readFileSync(commonFile, "utf8").trim();
+        if (!cfRaw || /^[\\/]{2}/.test(cfRaw)) return { invalid: true };
+        const resolvedCommon = isAbsolute(cfRaw) ? resolve(cfRaw) : resolve(gitdir, cfRaw);
+        if (normPath(resolvedCommon) !== normPath(commonDir)) return { invalid: true };
+      }
       return { gitDir: commonDir, worktreeGitDir: gitdir, mainRoot: dirname(commonDir) };
     }
     const parent = dirname(dir);
@@ -131,12 +142,14 @@ export function inspectGit(checkout) {
 }
 
 const STANDARD_ORIGIN_FETCH = "+refs/heads/*:refs/remotes/origin/*";
+const FORBIDDEN_SEC_PREFIX = /^(?:include|includeif|url|remote|extensions)\./;
 
 // Read the [remote "origin"] url from gitDir/config without running git. Fails closed (null)
-// on non-plain files, worktree-local config (config.worktree or extensions.worktreeConfig),
-// [include]/[includeIf]/[url ...] sections, malformed or inline section headers, legacy
-// [remote.*] sections, backslash continuations, case-insensitive duplicate URLs,
-// quoted/commented URLs, mirror=true, or non-standard fetch refspecs.
+// on non-plain files, worktree-local config (config.worktree or extensions.worktreeConfig,
+// incl. bare boolean form), [include]/[includeIf]/[url ...] sections (incl. legacy dot syntax),
+// backslash escapes in section headers, malformed/inline section headers, legacy [remote.*]
+// sections, backslash continuations, case-insensitive duplicate URLs, quoted/commented URLs,
+// mirror=true, or missing/non-standard fetch refspecs.
 export function readOriginUrl(gitDir, worktreeGitDir = null) {
   if (lstatSync(join(gitDir, "config.worktree"), { throwIfNoEntry: false }) !== undefined) return null;
   if (worktreeGitDir && worktreeGitDir !== gitDir && lstatSync(join(worktreeGitDir, "config.worktree"), { throwIfNoEntry: false }) !== undefined) return null;
@@ -145,6 +158,7 @@ export function readOriginUrl(gitDir, worktreeGitDir = null) {
   if (!st || !st.isFile() || st.size > 262144) return null;
   let section = null; // "origin" | "extensions" | null
   const urls = [];
+  let fetches = 0;
   for (const raw of readFileSync(cfg, "utf8").split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#") || line.startsWith(";")) continue;
@@ -152,8 +166,9 @@ export function readOriginUrl(gitDir, worktreeGitDir = null) {
       const sec = /^\[([^\]]+)\](?:\s*[#;].*)?$/.exec(line);
       if (!sec) return null; // inline key or malformed section header
       const hdr = sec[1].trim();
+      if (hdr.includes("\\")) return null; // backslash escapes in subsection headers (e.g. [remote "\origin"])
       const secName = hdr.split(/\s+/)[0].toLowerCase();
-      if (secName === "include" || secName === "includeif" || secName === "url" || secName.startsWith("remote.")) return null;
+      if (secName === "include" || secName === "includeif" || secName === "url" || FORBIDDEN_SEC_PREFIX.test(secName)) return null;
       const remoteSub = /^remote\s+"([^"]+)"$/i.exec(hdr);
       if (secName === "remote" && !remoteSub) return null; // malformed or unquoted remote subsection
       section = remoteSub && remoteSub[1] === "origin" ? "origin" : secName === "extensions" ? "extensions" : null;
@@ -161,7 +176,7 @@ export function readOriginUrl(gitDir, worktreeGitDir = null) {
     }
     if (section === "extensions") {
       if (raw.trimEnd().endsWith("\\")) return null;
-      const kv = /^([A-Za-z0-9-]+)\s*=/.exec(line);
+      const kv = /^([A-Za-z0-9-]+)(?:\s*=|\s*(?:[#;].*)?$)/.exec(line);
       if (kv && kv[1].toLowerCase() === "worktreeconfig") return null;
     } else if (section === "origin") {
       if (raw.trimEnd().endsWith("\\")) return null;
@@ -174,12 +189,13 @@ export function readOriginUrl(gitDir, worktreeGitDir = null) {
         urls.push(val);
       } else if (key === "fetch") {
         if (val !== STANDARD_ORIGIN_FETCH) return null;
+        fetches += 1;
       } else if (key === "mirror" || key === "insteadof" || key === "pushinsteadof") {
         return null;
       }
     }
   }
-  return urls.length === 1 ? urls[0] : null;
+  return urls.length === 1 && fetches >= 1 ? urls[0] : null;
 }
 
 const originMatchesRepo = (url, repo) => {
