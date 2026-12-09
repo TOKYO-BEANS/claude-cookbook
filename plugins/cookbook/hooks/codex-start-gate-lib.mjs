@@ -70,10 +70,12 @@ function normPath(p) {
 // linked-worktree gitfile), guaranteeing T3's `root` workspaceStrategy opens this exact
 // checkout rather than a different parent repo root. Fails closed on missing paths/symlinks.
 export function isRootCheckout(checkout) {
-  if (typeof checkout !== "string" || !checkout || /^[\\/]{2}/.test(checkout)) return false;
-  const st = lstatSync(checkout, { throwIfNoEntry: false });
+  if (typeof checkout !== "string" || !checkout || /[\0\r\n]/.test(checkout) || /^[\\/]{2}/.test(checkout)) return false;
+  const trimmed = checkout.replace(/[\\/]+$/, "");
+  const target = trimmed === "" || /^[A-Za-z]:$/.test(trimmed) ? checkout : trimmed;
+  const st = lstatSync(target, { throwIfNoEntry: false });
   if (!st || !st.isDirectory()) return false;
-  const dotGit = join(checkout, ".git");
+  const dotGit = join(target, ".git");
   const gst = lstatSync(dotGit, { throwIfNoEntry: false });
   return Boolean(gst && gst.isDirectory());
 }

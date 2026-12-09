@@ -1113,9 +1113,11 @@ test("t3_thread_launch to Antigravity is allowed ONLY on this thread's own check
   const s = scene(t);
   assert.equal(isRootCheckout(s.checkout), true);
   assert.equal(isRootCheckout("\\\\attacker\\share\\repo"), false);
+  assert.equal(isRootCheckout(`${s.checkout}\0`), false);
   const linkDir = join(s.root, "checkout-link");
   link(s.checkout, linkDir);
   assert.equal(isRootCheckout(linkDir), false);
+  assert.equal(isRootCheckout(`${linkDir}/`), false);
   // Root checkout allows omitted/root workspaceStrategy
   const rootOk = gate(
     hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel }),
