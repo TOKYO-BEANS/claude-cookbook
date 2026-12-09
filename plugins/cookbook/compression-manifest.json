@@ -49,11 +49,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "8ff36f94f4fa39b9",
-      "bytes": 13481,
-      "est_tokens": 3371,
+      "compressed_sha": "307ecd27f7d22330",
+      "bytes": 13529,
+      "est_tokens": 3383,
       "audited": true,
-      "updated_at": "2026-12-08"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/connector-register.md": {
       "compressed_sha": "fa6abc39c4017a44",
@@ -434,9 +434,9 @@
       "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "d26ab6cb7b2e7184",
-      "bytes": 6827,
-      "est_tokens": 1707,
+      "compressed_sha": "10f4ecc4527e7aec",
+      "bytes": 7064,
+      "est_tokens": 1766,
       "audited": true,
       "updated_at": "2026-12-09"
     },
@@ -468,13 +468,6 @@
       "audited": true,
       "updated_at": "2026-12-05"
     },
-    "skills/cookbook/recipes/lean.md": {
-      "compressed_sha": "935d780b636ded20",
-      "bytes": 8023,
-      "est_tokens": 2006,
-      "audited": true,
-      "updated_at": "2026-12-08"
-    },
     "skills/cookbook/recipes/judgement.md": {
       "compressed_sha": "3283706d8f383bfb",
       "bytes": 1929,
@@ -488,6 +481,13 @@
       "est_tokens": 909,
       "audited": true,
       "updated_at": "2026-12-04"
+    },
+    "skills/cookbook/recipes/lean.md": {
+      "compressed_sha": "935d780b636ded20",
+      "bytes": 8023,
+      "est_tokens": 2006,
+      "audited": true,
+      "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/learning-loop.md": {
       "compressed_sha": "8a17e9d4e7309a3c",
@@ -532,11 +532,11 @@
       "updated_at": "2026-12-08"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
-      "compressed_sha": "d53ece3e4f770044",
-      "bytes": 6616,
-      "est_tokens": 1654,
+      "compressed_sha": "5776d0762aeccee1",
+      "bytes": 7019,
+      "est_tokens": 1755,
       "audited": true,
-      "updated_at": "2026-12-08"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/photos.md": {
       "compressed_sha": "02f788aa87bf2fd6",
@@ -644,11 +644,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/sandboxes-boat-chat.md": {
-      "compressed_sha": "b6673016dadb41cb",
-      "bytes": 6278,
-      "est_tokens": 1570,
+      "compressed_sha": "16e7eda635802206",
+      "bytes": 6548,
+      "est_tokens": 1637,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/sandboxes-claude.md": {
       "compressed_sha": "bfa5c23578e896b0",
@@ -733,6 +733,13 @@
       "est_tokens": 838,
       "audited": true,
       "updated_at": "2026-12-03"
+    },
+    "skills/cookbook/recipes/spine-roundtrip.md": {
+      "compressed_sha": "0fe9a5288f7310e6",
+      "bytes": 6092,
+      "est_tokens": 1523,
+      "audited": true,
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/stagehand-rules.md": {
       "compressed_sha": "1dfb5d373d8e8303",

@@ -2,8 +2,8 @@
 // this PC, outside every repository and outside ~/.claude. It holds notes that a dialog was
 // shown (ids and times), never a question or an answer.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { laptopLoad } from "./laptop-load-lib.mjs";
 import { CLOCK_SLACK_MS, WINDOW_MS, parseLedger, repoLabel } from "./owner-answers-lib.mjs";
@@ -108,6 +108,23 @@ function ownFolder(path) {
   } catch {
     // not ours to change: the files inside are still created for the owner alone
   }
+}
+
+// Whether this host is the laptop (not spine and not a fresh sandbox/container).
+// Reads ~/.local/share/stack-updates/machine.json when present; without it, treats non-spine
+// hosts holding ~/.local/share/stack-updates or ~/.local/share/boat-chat/state.json as laptop.
+export function isLaptopHost({ home = homedir(), host = hostname(), readFile = readFileSync, exists = existsSync } = {}) {
+  const machineFile = join(home, ".local", "share", "stack-updates", "machine.json");
+  if (exists(machineFile)) {
+    try {
+      const parsed = JSON.parse(readFile(machineFile, "utf8"));
+      return parsed?.machine === "laptop";
+    } catch {
+      return false;
+    }
+  }
+  if (String(host ?? "").toLowerCase() === "spine") return false;
+  return exists(join(home, ".local", "share", "stack-updates")) || exists(join(home, ".local", "share", "boat-chat", "state.json"));
 }
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -255,6 +272,8 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
     },
     // How close this laptop is to its limits (laptop-load-lib.mjs); read before a launch here.
     laptopLoad: () => laptopLoad(),
+    // Whether this host is the laptop (for spine-return reminders, recipes/spine-roundtrip.md).
+    onLaptop: () => isLaptopHost({ home: env.COOKBOOK_HOME || homedir() }),
     log(line) {
       ownFolder(dir);
       appendFileSync(join(dir, "log.jsonl"), `${JSON.stringify(line)}\n`, { mode: OWNER_FILE });

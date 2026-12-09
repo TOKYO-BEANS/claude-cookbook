@@ -29,11 +29,13 @@ export const WINDOW_MS = 72 * 3_600_000; // a note points other chats at a chat 
 export const OPEN_MS = 12 * 3_600_000; // a dialog with no answer counts as open this long
 export const LAUNCH_PASS_MS = 10 * 60_000;
 export const EDIT_PASS_MS = 4 * 3_600_000; // a chat that runs longer looks again
+export const SPINE_RETURN_MS = 60 * 60_000; // remind laptop chats to return to spine at most once an hour
 export const MAX_SHOWN = 15; // chats named in one denial
 const ASK = "AskUserQuestion";
 const LAUNCH = /^mcp__.+__(create_threads|t3_thread_launch)$/;
 const EDIT = /^(Edit|Write|NotebookEdit)$/;
 const ORGANIZE = /^mcp__.+__t3_thread_organize$/;
+const HANDOFF = /^mcp__.+__t3_thread_handoff$/;
 
 const str = (v) => (typeof v === "string" ? v : "");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -196,6 +198,7 @@ export function recordAnswers({ input, env = {}, now, repo = "" }) {
 // The board (recipes/parallel-chats.md): every chat's claim, on the laptop and the Spine
 // server alike. Its path is this plugin's own file, so nothing a chat wrote is in the texts.
 export const BOARD = fileURLToPath(new URL("../skills/cookbook/scripts/board.mjs", import.meta.url));
+export const WORKTREE_ROUNDTRIP = fileURLToPath(new URL("../skills/cookbook/scripts/worktree-roundtrip.mjs", import.meta.url));
 const boardLook = `3. \`node "${BOARD}" look\`: the board, where each chat on either machine claims its repository, areas and files with what, why, ETA and what it waits on; OVERLAP marks a claim that shares an area or files with yours.`;
 
 const ASK_BOARD_REASON = [
@@ -213,10 +216,36 @@ const START_NOTE = [
   `As soon as this chat's job and areas are known, before investigating further, post its claim: \`node "${BOARD}" claim --repo <owner/name> --area <a,b> --what <job> --why <reason> --eta <when>\` (\`--files\` once known); update it on any change, \`node "${BOARD}" done\` at close.`,
 ].join("\n");
 
-// A chat's first message: { output, state }. Once per chat; never for a delegate child.
-export function decidePrompt({ input, env = {}, now, state = {} }) {
-  if (input?.agent_id || isDelegate(env) || typeof state.startNoteAt === "number") return { output: null, state };
-  return { output: { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: START_NOTE } }, state: { ...state, startNoteAt: now } };
+const SPINE_RETURN_NOTE = [
+  "Spine return (the Cookbook, recipes/spine-roundtrip.md): this T3 chat is on the laptop. Once laptop-only steps (pass-cli, agent-browser, ~/.wix, google, Proton Mail Bridge, T3 built-in browser, desktop apps) finish and remaining work can run on spine, hand the thread back to spine automatically via `t3_thread_handoff` (check `t3_environment_links` for spine `reachable`).",
+  `In a worktree returning to spine, run \`node "${WORKTREE_ROUNDTRIP}" prepare-return\` first to avoid Git branch-in-use collisions, and include its \`reclaim\` command in \`continuationPrompt\`. Skip returning if spine is unreachable, the very next turn still needs laptop tools, or the job is already ready to settle here.`,
+].join("\n");
+
+// A chat's message: { output, state }. Board look once at first message; on the laptop, a
+// spine-return reminder at most once per hour. Never for subagents or delegate children.
+export function decidePrompt({ input, env = {}, now, state = {}, onLaptop = false }) {
+  if (input?.agent_id || isDelegate(env)) return { output: null, state };
+  const needBoard = typeof state.startNoteAt !== "number";
+  const needSpine = onLaptop === true && Boolean(str(env.T3CODE_THREAD_ID)) && !passed(state.spineReturnAt, now, SPINE_RETURN_MS);
+  if (!needBoard && !needSpine) return { output: null, state };
+  const note = [needBoard ? START_NOTE : null, needSpine ? SPINE_RETURN_NOTE : null].filter(Boolean).join("\n\n");
+  const next = { ...state, ...(needBoard ? { startNoteAt: now } : {}), ...(needSpine ? { spineReturnAt: now } : {}) };
+  return { output: { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } }, state: next };
+}
+
+const HANDOFF_REASON = [
+  "Round-trip handoff check (the Cookbook, recipes/spine-roundtrip.md): before moving this thread with `t3_thread_handoff`:",
+  "- Leaving spine for a bounded laptop step that needs no live session context: prefer `t3_thread_launch` on the laptop with an explicit handback instruction (`recipes/parallel-chats.md`) to avoid worktree round-trips.",
+  "- Moving this thread spine -> laptop: commit WIP if safe so spine's worktree stays clean, and include spine's `environmentId`, current branch, worktree path (`t3_worktree_status`), and an explicit return-to-spine instruction in `continuationPrompt`.",
+  `- Returning laptop -> spine in a worktree (or any repeat handoff to a machine that may still hold this branch): run \`node "${WORKTREE_ROUNDTRIP}" prepare-return\` first so Git does not reject \`branch already used by worktree\`, and include its printed \`reclaim\` command in \`continuationPrompt\`.`,
+  "Then call `t3_thread_handoff` again: it passes for ten minutes.",
+].join("\n");
+
+// Before t3_thread_handoff: { output, state }. Stopped once per LAUNCH_PASS_MS so round-trips
+// prepare a collision-free branch and carry return/reclaim instructions.
+export function decideHandoff({ input, env = {}, now, state = {} }) {
+  if (input?.agent_id || isDelegate(env) || passed(state.handoffCheckedAt, now, LAUNCH_PASS_MS)) return { output: null, state };
+  return { output: deny(HANDOFF_REASON), state: { ...state, handoffCheckedAt: now } };
 }
 
 const LAUNCH_REASON = [
@@ -326,7 +355,8 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     // the same moment then see each other's dialog.
     const turn = (fn) => (typeof io.locked === "function" ? io.locked(fn) : fn());
     if (event === "UserPromptSubmit") {
-      const r = decidePrompt({ input, env, now, state: io.readState(session) });
+      const onLaptop = typeof io.onLaptop === "function" ? io.onLaptop() === true : false;
+      const r = decidePrompt({ input, env, now, state: io.readState(session), onLaptop });
       if (r.output) io.writeState(session, r.state);
       return r.output;
     }
@@ -352,6 +382,11 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     }
     if (ORGANIZE.test(tool) && event === "PreToolUse") {
       const r = decideSettle({ input, env, now, ledgerText: io.readLedger(), state: io.readState(session) });
+      if (r.output) io.writeState(session, r.state);
+      return r.output;
+    }
+    if (HANDOFF.test(tool) && event === "PreToolUse") {
+      const r = decideHandoff({ input, env, now, state: io.readState(session) });
       if (r.output) io.writeState(session, r.state);
       return r.output;
     }
