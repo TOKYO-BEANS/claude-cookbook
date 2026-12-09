@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -298,20 +298,42 @@ test("prune removes only clean merged .t3/worktrees worktrees and keeps dirty, u
   assert.equal(freshDry.removed.length, 0);
   assert.ok(freshDry.kept.some((k) => k.path === mergedClean && k.reasons.some((r) => /recently active/.test(r))));
 
-  // With minAgeHours: 0 (or after 24h), only clean merged .t3/worktrees worktree is eligible.
-  const dry = prune({ repo: current, minAgeHours: 0, dryRun: true });
-  assert.equal(dry.removed.length, 1);
-  assert.equal(dry.removed[0].path, mergedClean);
-  assert.equal(dry.kept.length, 4);
-  assert.equal(existsSync(mergedClean), true);
+  // With default 24h min-age and an aged clock (+25h), worktreeAgeMs proves an old clean merged worktree is removed
+  // while one touched < 24h before `now` stays protected.
+  const recentWt = join(t3Root, "merged-recent");
+  runGit(mainRepo, ["worktree", "add", "-b", "done/recent", recentWt, "main"]);
+  const futureNow = Date.now() + 25 * 3_600_000;
+  const recentTouchMs = futureNow - 2 * 3_600_000; // only 2h old relative to futureNow
+  const agedDry = prune({
+    repo: current,
+    dryRun: true,
+    now: futureNow,
+    stat: (p) => (p.startsWith(recentWt) ? { mtimeMs: recentTouchMs } : statSync(p)),
+  });
+  assert.equal(agedDry.removed.length, 1);
+  assert.equal(agedDry.removed[0].path, mergedClean);
+  assert.ok(agedDry.kept.some((k) => k.path === recentWt && k.reasons.some((r) => /recently active/.test(r))));
 
-  const run = prune({ repo: current, minAgeHours: 0 });
-  assert.equal(run.removed.length, 1);
+  // Real default-min-age prune at futureNow removes mergedClean (aged >= 24h) and keeps recentWt (< 24h).
+  const agedRun = prune({
+    repo: current,
+    now: futureNow,
+    stat: (p) => (p.startsWith(recentWt) ? { mtimeMs: recentTouchMs } : statSync(p)),
+  });
+  assert.equal(agedRun.removed.length, 1);
+  assert.equal(agedRun.removed[0].path, mergedClean);
   assert.equal(existsSync(mergedClean), false);
+  assert.equal(existsSync(recentWt), true);
   assert.equal(existsSync(mergedDirty), true);
   assert.equal(existsSync(unmerged), true);
   assert.equal(existsSync(outside), true);
   assert.equal(existsSync(current), true);
+
+  // Explicit minAgeHours: 0 also removes the remaining clean merged worktree.
+  const zeroRun = prune({ repo: current, minAgeHours: 0 });
+  assert.equal(zeroRun.removed.length, 1);
+  assert.equal(zeroRun.removed[0].path, recentWt);
+  assert.equal(existsSync(recentWt), false);
 });
 
 test("CLI exit codes and JSON output work end-to-end via node", (t) => {
