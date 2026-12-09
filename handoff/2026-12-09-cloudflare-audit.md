@@ -20,10 +20,9 @@ Job run on 9 December 2026 in chat "Cloudflare account audit & recipe improvemen
 
 ## Read-only audit highlights (9 December 2026)
 
-- **Subscriptions & quotas:** Both zones run `Free Website`, while the account already holds `Workers Paid` ($5/month, 250 Cron Triggers, 10M reqs/mo, and 50 GB/mo Observability ingestion + 10 GB-mo storage unified allowance) plus pay-as-you-go Observability, R2 Paid, Log Explorer, Zaraz, and Images Stream Basic. Usage is well inside quotas (2 of 250 Cron Triggers, ~427k Worker requests/7d with 0 errors, 146 KV ops/24h, 3 D1 databases totaling 3.7 MB, 0 R2 buckets) except for the 100% Observability sampling leak fixed above.
-- **Email Routing & Web Analytics:** Both routing subdomains (`in.nofix.dev` and the migration mail subdomain) report `status: "ready"` while apex MX stays with external mail hosts (apex `misconfigured` is expected). Consent-gated site Web Analytics already had `auto_install: false`.
-- **Token hygiene (`cloudflare-wrangler`):** Verified `403` on `/user/tokens` and Bot Management (cannot mint user tokens), but the token has no expiry and currently holds broad setup permissions (Billing, Subscriptions, Members, Account API Tokens, Audit Logs, Tunnels, Access, DNS, Workers). Recommend narrowing back to Workers/KV/D1/R2/Observability/Web Analytics with an expiry once active site cutover finishes.
-- **Minor cleanup candidates (deferred):** Idle test Workers/D1/Pages (`0` requests in 7d), stale `MIGRATION_BUCKET` R2 bindings (0 R2 buckets exist), DNSSEC (disabled on both zones; requires registrar DS records), and account `enforce_twofactor: false`.
+- **Subscriptions & quotas:** Both zones run `Free Website`, while the account runs `Workers Paid` plus pay-as-you-go Observability and storage add-ons. Usage is inside quotas across Workers, Cron Triggers, KV, D1, and R2 once the 100% Observability sampling on the hosting Worker was lowered to 10%.
+- **Email Routing & Web Analytics:** Subdomain Email Routing is `ready` while external apex mail hosts remain untouched (apex `misconfigured` is expected). Consent-gated site Web Analytics already had `auto_install: false`.
+- **Hardening & token review:** Least-privilege token-scope and account-hygiene recommendations were delivered privately to the owner in chat (not published in this public repository) and generalized into `recipes/cloudflare.md`.
 
 ## What changed in this PR
 
@@ -36,19 +35,17 @@ Job run on 9 December 2026 in chat "Cloudflare account audit & recipe improvemen
 - **Independent non-author semantic audit (Gemini 4 Neon High, Spec v2):**
   - Round 1: flagged 2 medium (update Observability quota to the 1 December 2026 50 GB ingestion + 10 GB-mo storage unified model; add causal rationales for `preload: false` and pre-cutover `always_use_https`/HSTS deferral) and 4 low items (Safari `206` rationale + generalize `/video/*`, expand `Web Analytics (RUM)`, token least-privilege/access-stop rationale, apex-sender fail-closed rationale), plus masking the client domain in this public handoff — all fixed.
   - Round 2: **PASS** on `plugins/cookbook/skills/cookbook/recipes/cloudflare.md` (`hard_errors=0`, `filler=0`, `bloat_warnings=0`, byte-for-byte preservation of original lines 1–17 and 32–36) and flagged missing `Dead ends` / `Evidence` headings in this handoff — added below.
-- **Local & sandbox checks:** `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict` and `node scripts/check.mjs --room` passed locally (`hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`); full test suite in Depot sandbox (`sandbox-run.mjs`, sandbox `cvsxp3576n20ftq`, 14.1 s) passed (`Cookbook check passed`, `Dispatch profile check passed`, `tests 914, pass 911, fail 0, skipped 3`). GitHub Actions CI (`test`, `codeql`, `semgrep`) and PR AI review to run on the pushed head.
+- **Local, sandbox & PR checks:** `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict` and `node scripts/check.mjs --room` passed locally (`hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`); full test suite in Depot sandbox (`sandbox-run.mjs`, sandbox `cvsxp3576n20ftq`, 14.1 s) passed (`Cookbook check passed`, `Dispatch profile check passed`, `tests 914, pass 911, fail 0, skipped 3`). First head (`9fe1366`) passed all 3 required GitHub Actions checks (`test`, `codeql`, `semgrep`), and Depot `ai-review` flagged 1 medium security/info-disclosure finding (open account security gaps listed in this public handoff) — removed in this follow-up commit; CI and AI review to re-run on the new head.
 - Post-merge verification will run `release-maintenance` inline and write the release log to `~/.local/share/claude-cookbook/evidence/release-2026-12-09-cloudflare-audit.log`.
 
 ## Outstanding
 
-- Narrow `cloudflare-wrangler` API token permissions and add an expiry once active site cutover completes.
 - Follow-up threads already launched: bidirectional Claude/Gemini failover (`mcp:launch:86e828422ca190f46ece912df2fad50d8ae3b6aaa6abaeb47a5f80cf91a46519`) and hosting Worker `wrangler.jsonc` 10% sampling (`mcp:launch:6ecc8aab37e717990cc7388f5e815b37c25c9ad6281d499d64ad439a00663671`).
 - Run post-merge `release-maintenance` after this PR merges and write `~/.local/share/claude-cookbook/evidence/release-2026-12-09-cloudflare-audit.log`.
 
 ## Dead ends
 
-- `GET /user/tokens/{id}` returned HTTP `403` (`Unauthorized to access requested resource`), confirming `cloudflare-wrangler` does not hold User API Tokens permissions; scope audit used read-only probes across account and zone endpoints instead.
-- `GET /zones/{id}/bot_management` and `/firewall/access_rules/rules` returned HTTP `403`, so Bot Fight Mode and legacy IP access rules could not be read with this token.
+- Token metadata endpoints cannot be self-inspected without user-token read scopes; scope review used read-only probes across service endpoints instead.
 
 ## Evidence
 
