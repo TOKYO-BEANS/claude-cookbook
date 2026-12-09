@@ -1,11 +1,12 @@
 # Daily update check: routine updates and the catalog
 
-- **Routine updates:** installed w/o asking (owner, 14 November 2026). Every other update NEEDS owner's yes, one tool at a time.
+- **Routine updates:** installed w/o asking (owner, 14 November 2026; expanded 9 December 2026 for vetted >24h minor/patch/0.x & CI-only Cookbook bumps w/ 0 new advisories). Every other update NEEDS owner's yes, one tool at a time.
   - **Fixed rules** (`scripts/lib/apply.mjs`):
     - Type: plugin, pinned copy, or listed pinned binary. Skill copy & local port ALWAYS need owner's yes.
-    - Readable version step w/ no major version bump. `0.y.z` version read one step up.
+    - Readable version step w/ no major version bump (first number unchanged; `0.y.z` -> `0.(y+k).*` = minor needing clean full notes, `0.y.z` -> `0.y.(z+k)` = patch, `0.x.y` -> `1.0.0` = major -> ask).
     - Notes read in full w/ no warning word (break, deprecate, remove, dropped support, "no longer", incompatible, migration). W/ no notes: patch release only.
     - Seen 3 days, no failed attempt at that version, max 5/day. Anything unreadable counts against the update.
+    - Vetting carry-forward (owner 9 December 2026): unchanged already-accepted low/medium/unrated advisories on same tool carry forward across >24h minor/patch/0.x updates when vetting finds **0 new advisories**, **0 high/critical findings**, & no breaking/hook/permission changes (still STOP on any new advisory, major/breaking bump, or new tool).
   - **Install & verify:** interactive session installs routine updates by each tool's recipe AFTER giving owner the report, then runs `updates.mjs verify <part>`. Script refuses any part it did not list & counts install ONLY when its own disk read shows exact listed version AND service check passes. Owner-approved update: verify w/ `--owner-yes <version>` (version owner agreed to).
   - **Boundaries:** 07:00 task & unattended sessions install nothing. A release note NEVER decides an update. Skill has the steps.
 - **Catalog side:**

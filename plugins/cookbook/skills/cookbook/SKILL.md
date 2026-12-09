@@ -98,15 +98,15 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 
 ## Ground rules (every recipe)
 
-- Owner sets outcome; Claude plans, builds, merges, deploys, verifies without asking approval. Checks decide (merge condition: `recipes/ci-releases.md`).
+- Owner sets outcome; Claude plans, builds, merges, deploys, verifies w/o asking. Checks decide ([ci-releases](recipes/ci-releases.md)).
 - Stop and ask owner for:
-  - Spending money (new paid service, plan change, paid batch over stated limit); deleting unrecoverable data.
-  - Customer-visible live site change (Wix, Shopify, any host) that has not passed site visual check. ALWAYS ask until check is recorded in project `CLAUDE.md` and owner approved once.
-  - Access only owner can grant or any access change; first publication; message to others; uninstall; major-version update.
-  - Manual edit to CI or secret-bearing files (`.depot/**`, `.github/workflows/**`); any change loosening stops or weakening a check, ruleset, or CI job.
-- Security findings must be fixed. Dismissing, accepting, or suppressing goes to owner. Model judgement NEVER clears one.
-- Recipes may add stricter job stops (live write, publish, upload); those also hold (this list is min, not max).
-- NEVER put literal credentials in chat, files, or commands. Programs fetch keys at runtime from encrypted store.
-- Paid calls: before batch of ~10+ items, run and check one with exact settings (not needed for capped unattended job). Batch keeps own caps and asks. Around calls reporting no cost, read balance before and after, counting diff only if nothing else spent. Unchanged balance is unsettled (NOT zero) until dashboard settles it.
-- Keep bulk out of chat: scripts write large output to file and print short summary. Pass images and media by path unless inspecting them is the check.
-- Report actual outcomes: include output for failed checks, name skipped steps, NEVER show "unknown" as healthy.
+  - Spend (new paid service, plan change, paid batch over limit); unrecoverable data deletion (strictly disposable regenerable scratch >1h in `/tmp`, `~/.cache/*-tmp`, or known test/rehearsal temp prefixes exempted; never `rm -rf` or real data/repos/DBs/creds/backups).
+  - Customer-visible live site change (Wix, Shopify, any host) w/o passing visual check (ALWAYS ask until in project `CLAUDE.md` & owner approved once).
+  - Owner-only access or access change; first publication; message to others; uninstall; new tool, new advisory, or major/breaking update (vetted >24h minor/patch/0.x & CI-only bumps w/ 0 new advisories, 0 high/critical & no breaking/hook/perm change are routine in interactive sessions).
+  - Manual CI/secret edits (`.depot/**`, `.github/workflows/**`) EXCEPT strictly CI-tightening PRs (add checks/scans, raise flaky timeouts, 0 weakening, 0 secret-scope change, 0 Stack Atlas-managed file edits); any stop/rule/check/ruleset/CI weakening.
+- Fix security findings; dismissing/accepting/suppressing goes to owner (sole exception: skipping CodeQL-exclusion re-ask for new synthetic vulnerable fixtures in benchmark dirs pre-approved in repo `CLAUDE.md`; real code ALWAYS stops). Model judgement NEVER clears one.
+- Recipes may add stricter job stops (live write, publish, upload); those also hold (min, not max).
+- NEVER put literal creds in chat, files, or cmds; programs fetch keys at runtime from encrypted store.
+- Paid calls: before batch of ~10+, check 1 w/ exact settings (skip capped unattended jobs). Batch keeps caps & asks. On calls reporting no cost, read balance before/after (count diff only if nothing else spent; unchanged = unsettled, NOT zero).
+- Keep bulk out of chat: scripts write large output to file & print short summary; pass media by path unless inspecting it is the check.
+- Report actual outcomes: include failed check output, name skipped steps, NEVER show "unknown" as healthy.

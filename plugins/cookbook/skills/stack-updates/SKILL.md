@@ -46,15 +46,16 @@ node <this skill's folder>/scripts/updates.mjs run
 
 ## Routine updates (installed without asking)
 
-Owner, 14 November 2026: script-marked routine updates install without asking (tell owner afterwards). All others still need owner's yes ("update X").
+Owner, 14 November 2026 (expanded 9 December 2026 for vetted >24h minor/patch/0.x & CI-only Cookbook bumps): script-marked routine updates install without asking in interactive sessions (report 1 line afterwards). All others still need owner's yes ("update X").
 
 Fixed rules in `scripts/lib/apply.mjs` decide — NEVER a model or release note. Anything script cannot read counts against update. Behind part is routine ONLY if ALL hold:
 - Kind: `plugin`, `pinned`, or pinned binary in `apply.mjs` (Proton Pass CLI). Skill copies & local ports (`@claude-local`) ALWAYS need yes because nothing on disk records copy's commit so script cannot check install.
-- Version step readable (`x.y.z` both sides, or 2 commit ids) & first number unchanged. Leading `0` shifts 1 step up (`0.y.z`: `y` = major, `z` = minor).
+- Version step readable (`x.y.z` both sides, or 2 commit ids) & first number unchanged (`0.y.z` -> `0.(y+k).*` = minor needing clean full notes; `0.y.z` -> `0.y.(z+k)` = patch; `0.x.y` -> `1.0.0` = major -> ask).
 - Release notes read in full, no warning word (any form of break/deprecate/remove, dropped/ended support, "no longer", incompatible, migration — script word check). Re-read on run making part routine because notes are often published/edited post-release. Too-long notes need yes. Unfetchable notes wait & re-check next day.
 - Without notes: patch release only. Commit subject lines (all a marketplace/commit feed gives) are NOT release notes.
 - Seen 3 days.
 - No prior install of that version failed.
+- Vetting carry-forward (owner 9 December 2026): unchanged already-accepted low/medium/unrated advisories on the same tool carry forward when vetting finds 0 new advisories, 0 high/critical findings, & no breaking/hook/permission changes; ANY new advisory, high/critical finding, major/breaking bump, or new tool still stops for owner.
 
 Cap: <=5 routine/day (counting that day's attempts). Report lists them under "Ready to install"; "Still behind" states wait reason. `result.json` mirrors under `apply` (`routine`, `waiting` + date, `ask` + reason).
 
@@ -62,7 +63,7 @@ Steps (interactive sessions ONLY — unattended sessions install NOTHING):
 1. Give owner report first.
 2. Take list from `apply.routine` in newest run's `result.json` — NEVER report text or notes. Run must be today's or yesterday's (older -> run check first). If background subagent available, delegate installs so owner's request is not held up.
 3. Install 1 part at a time per table row below with every recipe step (diff read, 3 scans, sandbox run or row's exemption, `npm ci --ignore-scripts`, checksum). Install exact `to` version: pinned lockfile names it; before plugin update verify marketplace offers exact `to`. Versionless plugin installs by commit (`to` = repo HEAD; marketplace must match). Newer version = unjudged by rules -> stop; next run lists it.
-4. Stop that install & keep old copy if: scan finds high/critical advisory, sandbox shows surprise or "no result" (per "Vetting outside code: reading the sandbox report"), recipe needs unavailable action (`sudo` password, sign-in) or ungiven owner yes (site-login Chromium revision moved), or plugin diff adds hook, MCP server, network host, credential read, or code hiding what it does. Doubt can stop an install; it NEVER starts one.
+4. Stop that install & keep old copy if: scan finds any new or high/critical advisory, sandbox shows surprise or "no result" (per "Vetting outside code: reading the sandbox report"), recipe needs unavailable action (`sudo` password, sign-in) or ungiven owner yes (site-login Chromium revision moved), or plugin diff adds hook, MCP server, network host, credential read, or code hiding what it does. Doubt can stop an install; it NEVER starts one.
 5. After each completed or stopped install, run `node <this skill's folder>/scripts/updates.mjs verify <tool id>/<part>` (refuses unlisted parts). Script reads installed version from disk & counts install only when exact listed version + connection check pass (`exit 0` = counts). Else recorded failed & version needs owner's yes: restore old copy where recipe keeps one (pinned copy, binary). Plugin cannot be rolled back by cmd -> say so immediately.
 6. Tell owner in 1 short list: installed (`from`, `to`) & failed + why. Reports repeat under "Installed since the last report" & "Install failed" until one such report is shown.
 7. Update recipes naming old version in 1 Cookbook PR for the day; merges under normal merge condition (owner, 15 November 2026: checks decide).

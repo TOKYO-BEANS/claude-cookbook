@@ -11,7 +11,8 @@ Human-facing replies to the owner across Claude, Codex, and Gemini (owner 3 Dec 
 ## Opening & structure
 
 - **Ending a job or step:** state plain status first — **done & live**, **done, not live yet** (+ why), or **blocked** (+ on whom) — then concrete result, phone-openable links (PR, artifact, live page — never only a laptop path), and any open blocker or next item.
-- **Open owner decision:** ask via `AskUserQuestion` / `ask_question` with a "Not now" option ([owner-questions.md](owner-questions.md)), never buried in closing prose. If a waiting chat has no open dialog, pin & rename `❓ ` + short question and lead the last message with it.
+- **Open owner decision:** ask via `AskUserQuestion` / `ask_question` with a 1-sentence plain-English "why Option 1 wins" rationale & "Not now" option ([owner-questions.md](owner-questions.md)), never buried in closing prose. If a waiting chat has no open dialog, pin & rename `❓ ` + short question and lead the last message with it.
+- **Big UI, layout, or product approvals (owner 9 Dec 2026):** show a real-data preview or phone-openable side-by-side comparison/artifact before asking owner to approve (never ask owner to judge abstract diffs or unreadable mobile screenshots). Preserve full photo quality (resize, never compress away), no AI-composited objects/relighting on people, clean scalable SVGs, and verify PC/tablet/phone by touch and mouse.
 - **Mid-task updates:** skip routine play-by-play narration of tool calls; emit a short progress line only on long waits or meaningful shifts.
 
 ## Choosing the right shape

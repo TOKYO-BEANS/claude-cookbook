@@ -52,19 +52,17 @@ const core = (v) => /^v?(\d+)\.(\d+)\.(\d+)/.exec(typeof v === "string" ? v : ""
 
 /**
  * "major", "minor" or "patch" for two x.y.z versions where `to` is higher; null when
- * they cannot be compared that way. The level is how much may break, so a version
- * that starts with 0 is read one step up, as its makers mean it: for 0.y.z a change of
- * y is "major" and a change of z is "minor"; for 0.0.z any change is "major".
+ * they cannot be compared that way. Per owner's 9 Dec 2026 rule, 0.y.z bumps are NOT
+ * shifted up: 0.x.y -> 1.0.0 is "major" (always asks), 0.y.z -> 0.(y+k).* is "minor"
+ * (routine only with clean full release notes), and 0.y.z -> 0.y.(z+k) is "patch".
  */
 export function levelOf(from, to) {
   const a = core(from), b = core(to);
   if (!a || !b) return null;
   const names = ["major", "minor", "patch"];
-  // How many leading numbers of the installed version are 0: each shifts the names up.
-  const shift = compareNumeric(a[0], "0") !== 0 ? 0 : compareNumeric(a[1], "0") !== 0 ? 1 : 2;
   for (let i = 0; i < 3; i++) {
     const c = compareNumeric(a[i], b[i]);
-    if (c < 0) return names[Math.max(0, i - shift)];
+    if (c < 0) return names[i];
     if (c > 0) return null; // `to` is lower: not an update
   }
   return null;
