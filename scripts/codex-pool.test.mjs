@@ -3,11 +3,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KEY_VARIABLE, OVERRIDES, codexArgs, codexEnv, refused } from "../plugins/cookbook/skills/cookbook/scripts/codex-pool.mjs";
+import { KEY_VARIABLE, OVERRIDES, codexArgs, codexEnv, main as codexPoolMain, refused, startCodex } from "../plugins/cookbook/skills/cookbook/scripts/codex-pool.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/codex-pool.mjs", import.meta.url));
 const notLinux = process.platform !== "linux" && "needs Linux";
@@ -45,39 +45,82 @@ test("refused: global options and their values before the subcommand are skipped
   }
 });
 
-function fakeHome(t, secretTool) {
+test("codex-pool: Codex gets the overrides, the stored key in its variable and the caller's home", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "codex-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const bin = join(home, ".local", "bin");
-  const tools = join(home, "tools");
-  mkdirSync(bin, { recursive: true });
-  mkdirSync(tools);
-  writeFileSync(join(tools, "secret-tool"), secretTool, { mode: 0o755 });
-  // A stand-in Codex that prints what it got.
-  writeFileSync(join(bin, "codex"), `#!/bin/sh\necho "key=$${KEY_VARIABLE} openai=\${OPENAI_API_KEY:-none} home=\${CODEX_HOME:-none} args=$*"\nexit 7\n`, { mode: 0o755 });
-  return { home, tools };
-}
-
-test("codex-pool as a process: Codex gets the overrides, the stored key in its variable and the caller's home", { skip: notLinux }, (t) => {
-  const { home, tools } = fakeHome(t, '#!/bin/sh\n[ "$*" = "lookup service claude-keys name cliproxyapi-client" ] && printf %s synthetic-client-key && exit 0\nexit 1\n');
-  const env = { PATH: `${tools}:${process.env.PATH}`, HOME: home, OPENAI_API_KEY: "must-not-pass", CODEX_HOME: "/elsewhere" };
-  const r = spawnSync(process.execPath, [SCRIPT, "exec", "hi"], { env, encoding: "utf8", timeout: 30_000 });
-  assert.equal(r.stderr, "");
-  assert.equal(r.stdout, `key=synthetic-client-key openai=none home=/elsewhere args=${codexArgs(["exec", "hi"]).join(" ")}\n`);
-  assert.equal(r.status, 7, "Codex's own exit code");
+  const expectedCodex = join(home, ".local", "bin", "codex");
+  const err = [];
+  let child = null;
+  const env = { PATH: process.env.PATH, HOME: home, OPENAI_API_KEY: "must-not-pass", CODEX_HOME: "/elsewhere" };
+  const probe = `const e = process.env; process.stdout.write(\`key=\${e[${JSON.stringify(KEY_VARIABLE)}] ?? ""} openai=\${e.OPENAI_API_KEY || "none"} home=\${e.CODEX_HOME || "none"} args=\${process.argv.slice(1).join(" ")}\\n\`); process.exit(7);`;
+  const status = await codexPoolMain(["exec", "hi"], {
+    home,
+    env,
+    credStoreDir: null,
+    runSecretTool: (args) => {
+      assert.deepEqual(args, ["lookup", "service", "claude-keys", "name", "cliproxyapi-client"]);
+      return "synthetic-client-key\n";
+    },
+    say: (line) => err.push(line),
+    start: (codex, args, childEnv) => {
+      assert.equal(codex, expectedCodex);
+      child = spawnSync(process.execPath, ["-e", probe, "--", ...args], { env: childEnv, encoding: "utf8", timeout: 30_000 });
+      return child.status;
+    },
+  });
+  assert.equal(err.join("") + (child?.stderr ?? ""), "");
+  assert.equal(child?.stdout, `key=synthetic-client-key openai=none home=/elsewhere args=${codexArgs(["exec", "hi"]).join(" ")}\n`);
+  assert.equal(status, 7, "Codex's own exit code");
 });
 
-test("codex-pool as a process: without a stored client key it says so and starts nothing", { skip: notLinux }, (t) => {
-  const { home, tools } = fakeHome(t, "#!/bin/sh\nexit 1\n");
-  const r = spawnSync(process.execPath, [SCRIPT], { env: { PATH: `${tools}:${process.env.PATH}`, HOME: home }, encoding: "utf8", timeout: 30_000 });
-  assert.equal(r.status, 1);
-  assert.equal(r.stdout, "");
-  assert.match(r.stderr, /^codex-pool: no client key \(no key is saved as "cliproxyapi-client"\); is the proxy running\? `systemctl --user status cliproxyapi`\n$/);
+test("codex-pool: without a stored client key it says so and starts nothing, and default startCodex forwards exit code and reports ENOENT as 127", { skip: notLinux }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "codex-pool-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const err = [];
+  let started = false;
+  const status = await codexPoolMain([], {
+    home,
+    env: { PATH: "", HOME: home },
+    credStoreDir: null,
+    runSecretTool: () => { throw Object.assign(new Error("no such item"), { status: 1 }); },
+    say: (line) => err.push(line),
+    start: () => { started = true; return 0; },
+  });
+  assert.equal(status, 1);
+  assert.equal(started, false);
+  assert.match(err.join(""), /^codex-pool: no client key \(no key is saved as "cliproxyapi-client"\); is the proxy running\? `systemctl --user status cliproxyapi`\n$/);
+  // Default startCodex spawns a real process, forwards env and exit code, and maps ENOENT to 127.
+  const spawnErr = [];
+  const childCode = await startCodex(process.execPath, ["-e", `process.exit(process.env[${JSON.stringify(KEY_VARIABLE)}] === 'synthetic-client-key' ? 7 : 9)`], { [KEY_VARIABLE]: "synthetic-client-key" }, (line) => spawnErr.push(line));
+  assert.equal(childCode, 7);
+  assert.equal(spawnErr.join(""), "");
+  const missingErr = [];
+  const missingCode = await codexPoolMain([], {
+    home,
+    env: { PATH: "", HOME: home },
+    credStoreDir: null,
+    runSecretTool: () => "synthetic-client-key\n",
+    say: (line) => missingErr.push(line),
+  });
+  assert.equal(missingCode, 127);
+  assert.equal(missingErr.join(""), "codex-pool: could not start Codex (ENOENT)\n");
 });
 
-test("codex-pool as a process: a sign-in is refused before the key is read", { skip: notLinux }, (t) => {
-  const { home, tools } = fakeHome(t, "#!/bin/sh\necho read >&2\nexit 1\n");
-  const r = spawnSync(process.execPath, [SCRIPT, "logout"], { env: { PATH: `${tools}:${process.env.PATH}`, HOME: home }, encoding: "utf8", timeout: 30_000 });
+test("codex-pool: a sign-in is refused before the key is read", { skip: notLinux }, async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "codex-pool-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const err = [];
+  const status = await codexPoolMain(["logout"], {
+    home,
+    env: { PATH: "", HOME: home },
+    credStoreDir: null,
+    runSecretTool: () => { throw new Error("key must not be read"); },
+    say: (line) => err.push(line),
+    start: () => { throw new Error("Codex must not start"); },
+  });
+  assert.equal(status, 2);
+  assert.match(err.join(""), /^codex-pool: sign-ins belong to the plain `codex`/);
+  const r = spawnSync(process.execPath, [SCRIPT, "logout"], { env: { PATH: "", HOME: home }, encoding: "utf8", timeout: 30_000 });
   assert.equal(r.status, 2);
   assert.equal(r.stdout, "");
   assert.match(r.stderr, /^codex-pool: sign-ins belong to the plain `codex`/);

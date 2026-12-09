@@ -3,7 +3,7 @@
 // against a stand-in for the sandbox runner (sandbox-run.mjs). No sandbox is started and nothing is installed.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -160,11 +160,10 @@ function step({ log, exit = 0, lockfile = true, runner = true }) {
   }
   writeFileSync(path.join(root, "run.log"), log ?? "");
   if (runner) {
-    const stub = path.join(root, "stub", "sandbox-run");
+    const stub = path.join(root, "stub", "sandbox-run.sh");
     writeFileSync(
       stub,
       [
-        "#!/usr/bin/env bash",
         `ls sandbox | sort | tr '\\n' ' ' > "$STUB_ROOT/pushed.txt"`,
         `echo "$*" > "$STUB_ROOT/args.txt"`,
         `cat "$STUB_ROOT/run.log"`,
@@ -172,14 +171,13 @@ function step({ log, exit = 0, lockfile = true, runner = true }) {
         "",
       ].join("\n"),
     );
-    chmodSync(stub, 0o755);
   }
   // PATH and the share folder are set inside the shell, so they are POSIX paths on Windows too.
   const r = spawnSync(
     bash,
     [
       "-c",
-      'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run" PATH="$PWD/stub:/usr/bin:/bin"; exec bash "$@"',
+      'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="/usr/bin:/bin"; exec bash "$@"',
       "step",
       `${vetting}/pinned-sandbox.sh`,
       "tool",
@@ -284,18 +282,24 @@ function shareWith(files) {
 }
 
 function stub(root, name, lines) {
-  const file = path.join(root, "stub", name);
-  writeFileSync(file, ["#!/usr/bin/env bash", ...lines, ""].join("\n"));
-  chmodSync(file, 0o755);
+  const file = path.join(root, "stub", `${name}.sh`);
+  writeFileSync(file, [...lines, ""].join("\n"));
 }
 
+// Export each stub/*.sh (except sandbox-run, which pinned-sandbox.sh invokes via bash) as a
+// bash function calling `bash "$STUB_ROOT/stub/<name>.sh"`, so no temp file needs execve.
+const STUB_ENV =
+  'N="$(dirname "$(command -v node)")"; ' +
+  'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="$N:/usr/bin:/bin"; ' +
+  'for s in "$PWD"/stub/*.sh; do [ -f "$s" ] || continue; n=$(basename "$s" .sh); [ "$n" = sandbox-run ] && continue; eval "$n() { bash \\"$STUB_ROOT/stub/$n.sh\\" \\"\\$@\\"; }; export -f $n"; done';
+
 function runIn(root, script, args, env = {}) {
-  // node stays on the path (the scripts use it); the stand-ins come first.
+  // node stays on the path (the scripts use it); the stand-ins override commands via bash functions.
   const r = spawnSync(
     bash,
     [
       "-c",
-      'N="$(dirname "$(command -v node)")"; export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run" PATH="$PWD/stub:$N:/usr/bin:/bin"; exec bash "$@"',
+      `${STUB_ENV}; exec bash "$@"`,
       "run",
       `${vetting}/${script}`,
       ...args,
@@ -521,7 +525,7 @@ test("a vetting run started by a relative path still reaches its sandbox step", 
   // The script changes folder while it works: its own folder is found before that.
   const r = spawnSync(
     bash,
-    ["-c", 'N="$(dirname "$(command -v node)")"; export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run" PATH="$PWD/stub:$N:/usr/bin:/bin"; cd "$1" && exec bash ./pinned-vet.sh tool some-cli 2.0.0', "run", vetting],
+    ["-c", `${STUB_ENV}; cd "$1" && exec bash ./pinned-vet.sh tool some-cli 2.0.0`, "run", vetting],
     { cwd: root, encoding: "utf8" },
   );
   assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -894,7 +898,7 @@ test("two downloads that hold the same file stop the run; a bare binary is stage
 
   const bare = binShare();
   writeFileSync(path.join(bare.v, "dl", "jj"), ELF, { mode: 0o644 });
-  stub(bare.root, "sandbox-run", ['test -x sandbox/jj && echo runnable > "$STUB_ROOT/mode.txt"', 'cat "$STUB_ROOT/run.log"']);
+  stub(bare.root, "sandbox-run", ['node -e \'process.exit((require("node:fs").statSync("sandbox/jj").mode & 0o100) ? 0 : 1)\' && echo runnable > "$STUB_ROOT/mode.txt"', 'cat "$STUB_ROOT/run.log"']);
   const b = runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"]);
   assert.equal(bare.read("mode.txt"), "runnable\n", b.out);
 });
@@ -906,7 +910,7 @@ test("a second run of the same release stops while the first holds the lock", { 
     bash,
     [
       "-c",
-      'N="$(dirname "$(command -v node)")"; export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run" PATH="$PWD/stub:$N:/usr/bin:/bin"; exec 9> "$2/.run.lock"; flock 9; bash "$1" tool 2.0.0 ./tool; exit $?',
+      `${STUB_ENV}; exec 9> "$2/.run.lock"; flock 9; bash "$1" tool 2.0.0 ./tool; exit $?`,
       "run",
       `${vetting}/binary-vet.sh`,
       v,

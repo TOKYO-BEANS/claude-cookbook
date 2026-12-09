@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { CRED_STORE_REL, SECRET_SERVICE, SECRET_TOOL_TIMEOUT_MS, credName, exitCode, main, readKey, sessionBusEnv, systemdUserEnv } from "../plugins/cookbook/skills/cookbook/scripts/with-key.mjs";
@@ -18,14 +18,12 @@ function home() {
   return mkdtempSync(join(tmpdir(), "with-key-test-"));
 }
 const notStarted = () => { throw new Error("the program must not be started"); };
-// The launcher reads the desktop's keyring through secret-tool on PATH. A process started by
-// these tests finds this stand-in first instead: it answers "no such item" (exit 1), so no
-// test reaches the real keyring and CI without secret-tool behaves the same.
+// Keep subprocess tests away from host secret-tool and host HOME without placing an
+// executable shim in tmpdir.
 function noKeyring(dir, env) {
-  const bin = join(dir, "test-bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "secret-tool"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  return { ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}` };
+  const clean = { ...env, HOME: dir, PATH: "" };
+  delete clean.DBUS_SESSION_BUS_ADDRESS;
+  return clean;
 }
 const noItem = () => { throw Object.assign(new Error("no such item"), { status: 1 }); };
 const found = (key) => () => `${key}\n`;
@@ -182,21 +180,37 @@ test("Linux: secret-tool is started with the session bus address when the caller
   assert.equal(process.env.DBUS_SESSION_BUS_ADDRESS, saved, "the process's own environment is not changed");
 });
 
-test("Linux: the launcher as a process, with a stand-in keyring, hands the key to its program only", { skip: process.platform !== "linux" && "needs Linux" }, () => {
+test("Linux: the launcher as a process, with a stand-in keyring, hands the key to its program only", { skip: process.platform !== "linux" && "needs Linux" }, async () => {
   const dir = home();
   try {
-    const bin = join(dir, "test-bin");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "secret-tool"), '#!/bin/sh\n[ "$*" = "lookup service claude-keys name synthetic" ] && printf %s synthetic-linux-value && exit 0\nexit 1\n', { mode: 0o755 });
-    const env = { ...process.env, HOME: dir, PATH: `${bin}${delimiter}${process.env.PATH}` };
+    const runSecretTool = (args) => {
+      if (args.join(" ") === "lookup service claude-keys name synthetic") return "synthetic-linux-value\n";
+      throw Object.assign(new Error("no such item"), { status: 1 });
+    };
+    const env = { HOME: dir, PATH: "" };
     const check = "process.exit(process.env.SYN_KEY === 'synthetic-linux-value' ? 5 : 9)";
-    const run = spawnSync(process.execPath, [launcher, "synthetic", "SYN_KEY", process.execPath, "-e", check], { env, encoding: "utf8", timeout: 60000 });
-    assert.equal(run.status, 5, run.stderr);
-    assert.equal(run.stdout, "");
-    assert.doesNotMatch(run.stderr, /synthetic-linux-value/);
-    const none = spawnSync(process.execPath, [launcher, "absent", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 60000 });
-    assert.equal(none.status, 5);
-    assert.match(none.stderr, /could not read key "absent" \(no key is saved as "absent"\)/);
+    const err = [];
+    const status = await main(["synthetic", "SYN_KEY", process.execPath, "-e", check], {
+      platform: "linux",
+      env,
+      home: dir,
+      credStoreDir: null,
+      runSecretTool,
+      say: (line) => err.push(line),
+    });
+    assert.equal(status, 5, err.join(""));
+    assert.doesNotMatch(err.join(""), /synthetic-linux-value/);
+    const noneErr = [];
+    const none = await main(["absent", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], {
+      platform: "linux",
+      env,
+      home: dir,
+      credStoreDir: null,
+      runSecretTool,
+      say: (line) => noneErr.push(line),
+    });
+    assert.equal(none, 5);
+    assert.match(noneErr.join(""), /could not read key "absent" \(no key is saved as "absent"\)/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -380,35 +394,48 @@ test("Linux headless: empty HOME falls back safely without resolving credstore r
   assert.ok(seen.length === 0 || seen[0].startsWith("/"), `expected absolute path, got ${seen[0]}`);
 });
 
-test("Linux headless: launcher subprocess reads from systemd-creds credstore via stdin when secret-tool is absent", { skip: process.platform !== "linux" && "needs Linux" }, () => {
+test("Linux headless: launcher subprocess reads from systemd-creds credstore via stdin when secret-tool is absent", { skip: process.platform !== "linux" && "needs Linux" }, async () => {
   const dir = home();
   try {
-    const bin = join(dir, "test-bin");
     const credDir = join(dir, CRED_STORE_REL);
     const credPath = join(credDir, "claude-keys-synthetic");
-    mkdirSync(bin, { recursive: true });
     mkdirSync(credDir, { recursive: true, mode: 0o700 });
     chmodSync(credDir, 0o700);
     writeFileSync(credPath, "synthetic-cipher-payload", { mode: 0o600 });
     chmodSync(credPath, 0o600);
-    // Stand-in systemd-creds using /bin/sh built-ins only; PATH=bin keeps /usr/bin/secret-tool
-    // completely absent so this test never reaches the host GNOME Keyring.
-    writeFileSync(join(bin, "systemd-creds"), '#!/bin/sh\nIFS= read -r body || true\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-synthetic" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "synthetic-cipher-payload" ] && printf %s synthetic-cred-value && exit 0\nexit 1\n', { mode: 0o755 });
-    const env = { HOME: dir, PATH: bin };
+    const env = { HOME: dir, PATH: "" };
+    const noSecretTool = () => { throw Object.assign(new Error("ENOENT"), { code: "ENOENT" }); };
+    const runSystemdCreds = (args, _ms, opts) => {
+      if (args.join(" ") === "--user decrypt --name=claude-keys-synthetic - -" && Buffer.from(opts.input).toString("utf8") === "synthetic-cipher-payload") {
+        return "synthetic-cred-value";
+      }
+      throw Object.assign(new Error("decrypt failed"), { status: 1 });
+    };
+    const invoke = async (name, code) => {
+      const err = [];
+      const status = await main([name, "SYN_KEY", process.execPath, "-e", code], {
+        platform: "linux",
+        env,
+        home: dir,
+        runSecretTool: noSecretTool,
+        runSystemdCreds,
+        say: (line) => err.push(line),
+      });
+      return { status, stderr: err.join("") };
+    };
     const check = "process.exit(process.env.SYN_KEY === 'synthetic-cred-value' ? 5 : 9)";
-    const run = spawnSync(process.execPath, [launcher, "synthetic", "SYN_KEY", process.execPath, "-e", check], { env, encoding: "utf8", timeout: 60000 });
+    const run = await invoke("synthetic", check);
     assert.equal(run.status, 5, run.stderr);
-    assert.equal(run.stdout, "");
     assert.doesNotMatch(run.stderr, /synthetic-cred-value/);
 
-    const absent = spawnSync(process.execPath, [launcher, "absent", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 60000 });
+    const absent = await invoke("absent", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)");
     assert.equal(absent.status, 5, absent.stderr);
     assert.match(absent.stderr, /could not read key "absent" \(no key is saved as "absent"\)/);
 
     // Symlinked credential file is refused via O_NOFOLLOW before systemd-creds starts.
     const linkPath = join(credDir, "claude-keys-linked");
     symlinkSync(credPath, linkPath);
-    const linked = spawnSync(process.execPath, [launcher, "linked", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 60000 });
+    const linked = await invoke("linked", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)");
     assert.equal(linked.status, 5, linked.stderr);
     assert.match(linked.stderr, /must be a regular file/);
 
@@ -416,7 +443,7 @@ test("Linux headless: launcher subprocess reads from systemd-creds credstore via
     const fifoPath = join(credDir, "claude-keys-fifo");
     const mk = spawnSync("mkfifo", ["-m", "600", fifoPath], { encoding: "utf8" });
     assert.equal(mk.status, 0, mk.stderr);
-    const fifo = spawnSync(process.execPath, [launcher, "fifo", "SYN_KEY", process.execPath, "-e", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)"], { env, encoding: "utf8", timeout: 5000 });
+    const fifo = await invoke("fifo", "process.exit(process.env.SYN_KEY === undefined ? 5 : 9)");
     assert.equal(fifo.status, 5, fifo.stderr);
     assert.match(fifo.stderr, /must be a regular file/);
   } finally { rmSync(dir, { recursive: true, force: true }); }

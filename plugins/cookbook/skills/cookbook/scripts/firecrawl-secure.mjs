@@ -13,9 +13,8 @@
 // `--help` again. A command or option that is new there gets no key until it is listed.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dropVariable, main, startProgram } from "./with-key.mjs";
+import { dropVariable, isMain, main, startProgram } from "./with-key.mjs";
 
-const CLI = join(homedir(), ".local", "share", "firecrawl-cli", "node_modules", "firecrawl-cli", "dist", "index.js");
 const HOSTED = "https://api.firecrawl.dev";
 
 // The stored key is for Firecrawl's own API, over HTTPS, and for no other host. The CLI
@@ -62,10 +61,10 @@ const QUIET_OPTIONS = new Set(["-h", "--help", "-V", "--version"]);
 // an install this PC does not have. Both switches are set on every start, with the key or
 // without, over whatever the caller had under those names.
 const UPDATES_OFF = ["FIRECRAWL_NO_AUTO_UPDATE", "FIRECRAWL_NO_UPDATE_CHECK"];
-function pinned(source) {
+function pinned(source, platform = process.platform) {
   const env = { ...source };
   for (const name of UPDATES_OFF) {
-    dropVariable(env, name, process.platform);
+    dropVariable(env, name, platform);
     env[name] = "1";
   }
   return env;
@@ -94,14 +93,19 @@ function decide(env, argv) {
   return { keyed: false, why: /^[a-z][a-z-]{0,30}$/.test(first) ? `the command ${first} is not one that gets the key` : "the first argument is not a command that gets the key" };
 }
 
-const own = process.argv.slice(2);
-const args = [CLI, ...own];
-const { keyed, why } = decide(process.env, own);
-if (why) process.stderr.write(`firecrawl-secure: no stored key for this call (${why})\n`);
-const env = pinned(process.env);
-if (!keyed) process.exit(await startProgram(process.execPath, args, env));
+export async function run(own = process.argv.slice(2), deps = {}) {
+  const { env: base = process.env, platform = process.platform, home = homedir(), say = (line) => process.stderr.write(line), start = startProgram } = deps;
+  const cli = join(home, ".local", "share", "firecrawl-cli", "node_modules", "firecrawl-cli", "dist", "index.js");
+  const args = [cli, ...own];
+  const { keyed, why } = decide(base, own);
+  if (why) say(`firecrawl-secure: no stored key for this call (${why})\n`);
+  const env = pinned(base, platform);
+  if (!keyed) return start(process.execPath, args, env, say);
 
-const url = process.env.FIRECRAWL_API_URL || HOSTED;
-dropVariable(env, "FIRECRAWL_API_URL", process.platform);
-env.FIRECRAWL_API_URL = url;
-process.exit(await main(["firecrawl", "FIRECRAWL_API_KEY", process.execPath, ...args], { env }));
+  const url = base.FIRECRAWL_API_URL || HOSTED;
+  dropVariable(env, "FIRECRAWL_API_URL", platform);
+  env.FIRECRAWL_API_URL = url;
+  return main(["firecrawl", "FIRECRAWL_API_KEY", process.execPath, ...args], { ...deps, env, home, platform, say, start });
+}
+
+if (isMain(import.meta.url)) process.exit(await run());

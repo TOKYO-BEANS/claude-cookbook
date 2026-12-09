@@ -235,19 +235,19 @@ export function pack(dir) {
 // be hashed; it lies beside the copy, which holds the same text, and is removed with it.
 export const valueHash = (value) => createHash("sha256").update(String(value), "utf8").digest("hex");
 
-export function scan(dir, tmp, allowed = []) {
+export function scan(dir, tmp, allowed = [], deps = {}) {
   const own = join(dir, ".gitleaksignore");
   const aside = join(tmp, "gitleaksignore-of-the-copy");
   const had = existsSync(own);
   if (had) renameSync(own, aside);
   try {
-    return scanCopy(dir, tmp, allowed);
+    return scanCopy(dir, tmp, allowed, deps);
   } finally {
     if (had) renameSync(aside, own);
   }
 }
 
-function scanCopy(dir, tmp, allowed) {
+function scanCopy(dir, tmp, allowed, { runGitleaks } = {}) {
   const cfg = join(tmp, "gitleaks.toml");
   const none = join(tmp, "gitleaks-ignore");
   const report = join(tmp, "gitleaks.json");
@@ -256,7 +256,8 @@ function scanCopy(dir, tmp, allowed) {
   const env = { ...process.env };
   delete env.GITLEAKS_CONFIG;
   delete env.GITLEAKS_CONFIG_TOML;
-  const r = spawnSync("gitleaks", ["dir", dir, "--config", cfg, "--gitleaks-ignore-path", none, "--ignore-gitleaks-allow", "--no-banner", "--exit-code", "3", "--report-format", "json", "--report-path", report], { encoding: "utf8", env });
+  const args = ["dir", dir, "--config", cfg, "--gitleaks-ignore-path", none, "--ignore-gitleaks-allow", "--no-banner", "--exit-code", "3", "--report-format", "json", "--report-path", report];
+  const r = runGitleaks ? runGitleaks(args, { encoding: "utf8", env }) : spawnSync("gitleaks", args, { encoding: "utf8", env });
   if (r.error) return { ok: false, reason: "no result (gitleaks did not run)" };
   let found;
   try {

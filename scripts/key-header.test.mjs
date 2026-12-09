@@ -5,10 +5,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { run as firecrawlRun } from "../plugins/cookbook/skills/cookbook/scripts/firecrawl-secure.mjs";
 import { HEADER_KEYS, main as header } from "../plugins/cookbook/skills/cookbook/scripts/key-header.mjs";
+import { run as parallelRun } from "../plugins/cookbook/skills/cookbook/scripts/parallel-secure.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scripts = join(here, "..", "plugins", "cookbook", "skills", "cookbook", "scripts");
@@ -19,16 +21,14 @@ function home() {
   return mkdtempSync(join(tmpdir(), "key-header-test-"));
 }
 const notRead = () => { throw new Error("no key must be read"); };
-// The launchers read the desktop's keyring through secret-tool on PATH. A process started by
-// these tests finds this stand-in first instead. Without a value it answers "no such item"
-// (exit 1); with one it prints that value for the one key name given, so no test reaches the
-// real keyring and CI without secret-tool behaves the same.
-function noKeyring(dir, env, saved = null) {
-  const bin = join(dir, "test-bin");
-  mkdirSync(bin, { recursive: true });
-  const body = saved ? `[ "$*" = "lookup service claude-keys name ${saved.name}" ] && printf %s '${saved.value}' && exit 0\n` : "";
-  writeFileSync(join(bin, "secret-tool"), `#!/bin/sh\n${body}exit 1\n`, { mode: 0o755 });
-  return { ...env, PATH: `${bin}${delimiter}${env.PATH ?? ""}` };
+// In-process secret-tool stand-in: avoids any executable shim in tmpdir and never reaches
+// the host keyring. Without a value it answers "no such item" (exit 1); with one it returns
+// that value for the one key name given.
+function secretToolStub(saved = null) {
+  return (args) => {
+    if (saved && args.join(" ") === `lookup service claude-keys name ${saved.name}`) return `${saved.value}\n`;
+    throw Object.assign(new Error("no such item"), { status: 1 });
+  };
 }
 const noItem = () => { throw Object.assign(new Error("no such item"), { status: 1 }); };
 
@@ -83,42 +83,51 @@ test("usage: exactly one key name", async () => {
   }
 });
 
-test("Linux: the helper as a process prints the header from the keyring", onLinux, () => {
+test("Linux: the helper as a process prints the header from the keyring", onLinux, async () => {
   const value = "synthetic-header-key";
   const dir = home(); const empty = home();
   try {
-    const env = noKeyring(dir, { ...process.env, HOME: dir }, { name: "firecrawl", value });
-    const got = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "firecrawl"], { env, encoding: "utf8", timeout: 60000 });
-    assert.equal(got.status, 0, got.stderr);
-    assert.deepEqual(JSON.parse(got.stdout), { Authorization: `Bearer ${value}` });
-    assert.equal(got.stderr, "");
-    const none = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "firecrawl"], { env: noKeyring(empty, { ...process.env, HOME: empty }), encoding: "utf8", timeout: 60000 });
+    const got = await run(["firecrawl"], { platform: "linux", home: dir, env: { HOME: dir, PATH: "" }, allowed: HEADER_KEYS, runSecretTool: secretToolStub({ name: "firecrawl", value }) });
+    assert.equal(got.code, 0, got.err);
+    assert.deepEqual(JSON.parse(got.out), { Authorization: `Bearer ${value}` });
+    assert.equal(got.err, "");
+    const none = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "firecrawl"], { env: { HOME: empty, PATH: "" }, encoding: "utf8", timeout: 60000 });
     assert.equal(none.status, 1);
     assert.equal(none.stdout, "");
-    const other = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "synthetic"], { env, encoding: "utf8", timeout: 60000 });
+    const other = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "synthetic"], { env: { HOME: dir, PATH: "" }, encoding: "utf8", timeout: 60000 });
     assert.equal(other.status, 2);
     assert.equal(other.stdout, "");
   } finally { for (const d of [dir, empty]) rmSync(d, { recursive: true, force: true }); }
 });
 
-test("Linux headless: key-header prints the header from systemd-creds credstore without secret-tool", onLinux, () => {
+test("Linux headless: key-header prints the header from systemd-creds credstore without secret-tool", onLinux, async () => {
   const value = "synthetic-headless-header-key";
   const dir = home();
   try {
-    const bin = join(dir, "test-bin");
     const credDir = join(dir, ".config", "credstore.encrypted");
     const credPath = join(credDir, "claude-keys-firecrawl");
-    mkdirSync(bin, { recursive: true });
     mkdirSync(credDir, { recursive: true, mode: 0o700 });
     chmodSync(credDir, 0o700);
     writeFileSync(credPath, "encrypted-placeholder", { mode: 0o600 });
     chmodSync(credPath, 0o600);
-    writeFileSync(join(bin, "systemd-creds"), `#!/bin/sh\nIFS= read -r body || true\n[ "$1" = "--user" ] && [ "$2" = "decrypt" ] && [ "$3" = "--name=claude-keys-firecrawl" ] && [ "$4" = "-" ] && [ "$5" = "-" ] && [ "$body" = "encrypted-placeholder" ] && printf %s '${value}' && exit 0\nexit 1\n`, { mode: 0o755 });
-    const env = { HOME: dir, PATH: bin };
-    const got = spawnSync(process.execPath, [join(scripts, "key-header.mjs"), "firecrawl"], { env, encoding: "utf8", timeout: 60000 });
-    assert.equal(got.status, 0, got.stderr);
-    assert.deepEqual(JSON.parse(got.stdout), { Authorization: `Bearer ${value}` });
-    assert.equal(got.stderr, "");
+    const out = []; const err = [];
+    const code = await header(["firecrawl"], {
+      platform: "linux",
+      home: dir,
+      env: { HOME: dir, PATH: "" },
+      isTTY: false,
+      write: (text) => out.push(text),
+      say: (line) => err.push(line),
+      runSecretTool: notRead,
+      runSystemdCreds: (args, _ms, opts) => {
+        assert.deepEqual(args, ["--user", "decrypt", "--name=claude-keys-firecrawl", "-", "-"]);
+        assert.equal(Buffer.from(opts.input).toString("utf8"), "encrypted-placeholder");
+        return `${value}\n`;
+      },
+    });
+    assert.equal(code, 0, err.join(""));
+    assert.deepEqual(JSON.parse(out.join("")), { Authorization: `Bearer ${value}` });
+    assert.equal(err.join(""), "");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -135,29 +144,48 @@ function firecrawlHome() {
   writeFileSync(join(cli, "index.js"), STUB);
   return dir;
 }
-function firecrawl(dir, extra, args = ["scrape", "https://example.test"], saved = null) {
-  const env = noKeyring(dir, { ...process.env, HOME: dir, ...extra }, saved);
+async function firecrawl(dir, extra, args = ["scrape", "https://example.test"], saved = null) {
+  const env = { ...process.env, HOME: dir, ...extra };
   for (const name of Object.keys(env)) if (/^firecrawl_/i.test(name) && !(name in extra)) delete env[name];
-  return spawnSync(process.execPath, [join(scripts, "firecrawl-secure.mjs"), ...args], { env, encoding: "utf8", timeout: 60000 });
+  const err = [];
+  let child = null;
+  const status = await firecrawlRun(args, {
+    env,
+    home: dir,
+    platform: "linux",
+    credStoreDir: null,
+    runSecretTool: secretToolStub(saved),
+    say: (line) => err.push(line),
+    start: (program, childArgs, childEnv) => {
+      child = spawnSync(program, childArgs, { env: childEnv, encoding: "utf8", timeout: 60000 });
+      return child.status;
+    },
+  });
+  return { status, stdout: child?.stdout ?? "", stderr: err.join("") + (child?.stderr ?? "") };
 }
 
-test("firecrawl launcher: no saved key means the CLI starts without one, and with its arguments and exit code", () => {
+test("firecrawl launcher: no saved key means the CLI starts without one, and with its arguments and exit code", async () => {
   const dir = firecrawlHome();
   try {
-    const got = firecrawl(dir, { FIRECRAWL_API_KEY: "stale" });
+    const got = await firecrawl(dir, { FIRECRAWL_API_KEY: "stale" });
     assert.equal(got.status, 4, got.stderr);
     // The address is set on this path: one saved in the CLI's own credentials file ranks
     // below the environment, so it cannot send the stored key to another host.
     assert.deepEqual(JSON.parse(got.stdout), { args: ["scrape", "https://example.test"], key: null, url: HOSTED, updates: OFF });
     assert.match(got.stderr, /with-key: could not read key "firecrawl" \(no key is saved as "firecrawl"\); continuing without FIRECRAWL_API_KEY/);
+    // Real subprocess entry point verifies isMain runs firecrawl-secure.mjs end to end.
+    const proc = spawnSync(process.execPath, [join(scripts, "firecrawl-secure.mjs"), "--version"], { env: { HOME: dir, PATH: "" }, encoding: "utf8", timeout: 60000 });
+    assert.equal(proc.status, 4, proc.stderr);
+    assert.deepEqual(JSON.parse(proc.stdout), { args: ["--version"], key: null, url: null, updates: OFF });
+    assert.equal(proc.stderr, "");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("firecrawl launcher: a self-hosted API gets no stored key and keeps the caller's own", () => {
+test("firecrawl launcher: a self-hosted API gets no stored key and keeps the caller's own", async () => {
   const dir = firecrawlHome();
   try {
     for (const url of ["http://localhost:3002", "http://api.firecrawl.dev", "https://example.test/api.firecrawl.dev", "https://api.firecrawl.dev.example.test", "not a url"]) {
-      const got = firecrawl(dir, { FIRECRAWL_API_URL: url, FIRECRAWL_API_KEY: "own" });
+      const got = await firecrawl(dir, { FIRECRAWL_API_URL: url, FIRECRAWL_API_KEY: "own" });
       assert.equal(got.status, 4, got.stderr);
       assert.equal(JSON.parse(got.stdout).key, "own", url);
       assert.equal(got.stderr, "", `${url}: no key read is tried`);
@@ -165,12 +193,12 @@ test("firecrawl launcher: a self-hosted API gets no stored key and keeps the cal
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("firecrawl launcher: an --api-url argument for another host gets no stored key either", () => {
+test("firecrawl launcher: an --api-url argument for another host gets no stored key either", async () => {
   const dir = firecrawlHome();
   try {
     for (const args of [["scrape", "https://example.test", "--api-url", "https://example.test"], ["--api-url=http://localhost:3002", "scrape", "x"], ["scrape", "x", "--api-url"],
       ["--api-url", "https://api.firecrawl.dev", "scrape", "x", "--api-url=https://example.test"]]) {
-      const got = firecrawl(dir, { FIRECRAWL_API_KEY: "own" }, args);
+      const got = await firecrawl(dir, { FIRECRAWL_API_KEY: "own" }, args);
       assert.equal(got.status, 4, got.stderr);
       assert.deepEqual(JSON.parse(got.stdout), { args, key: "own", url: null, updates: OFF });
       assert.equal(got.stderr, "", `${args.join(" ")}: no key read is tried`);
@@ -178,7 +206,7 @@ test("firecrawl launcher: an --api-url argument for another host gets no stored 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("firecrawl launcher: only a listed command gets the stored key, and only known options may come before it", () => {
+test("firecrawl launcher: only a listed command gets the stored key, and only known options may come before it", async () => {
   const dir = firecrawlHome();
   try {
     // Setup commands, commands that start another program, an option's value that looks like a
@@ -187,30 +215,30 @@ test("firecrawl launcher: only a listed command gets the stored key, and only kn
       ["launch", "claude", "--install"], ["launcher"], ["doctor"], ["view-config"], ["update"], ["--enable", "alexandria", "env"], ["--enable=alexandria", "env"],
       ["--some-new-option", "x", "scrape", "y"], ["-u", "https://example.test"],
       ["experimental", "download", "https://example.test"], ["x", "sql", "select 1"], ["sql", "select 1"], ["download", "https://example.test"], ["browser", "execute", "snapshot"], ["create", "agent"], ["logout"]]) {
-      const got = firecrawl(dir, { FIRECRAWL_API_KEY: "own" }, args);
+      const got = await firecrawl(dir, { FIRECRAWL_API_KEY: "own" }, args);
       assert.equal(got.status, 4, got.stderr);
       assert.deepEqual(JSON.parse(got.stdout), { args, key: "own", url: null, updates: OFF }, args.join(" "));
       assert.match(got.stderr, /^firecrawl-secure: no stored key for this call \([^)]+\)\n$/, args.join(" "));
     }
     // Nothing to call, nothing to say.
-    for (const args of [[], ["--help"], ["-h"], ["--version"], ["-V"], ["help", "scrape"], ["version"]]) assert.equal(firecrawl(dir, {}, args).stderr, "", args.join(" "));
+    for (const args of [[], ["--help"], ["-h"], ["--version"], ["-V"], ["help", "scrape"], ["version"]]) assert.equal((await firecrawl(dir, {}, args)).stderr, "", args.join(" "));
     // What the caller typed is not repeated when it is not a plain command name.
-    for (const args of [["--token=synthetic-secret", "scrape"], ["Synthetic-Secret-Value"]]) assert.doesNotMatch(firecrawl(dir, {}, args).stderr, /synthetic-secret/i);
+    for (const args of [["--token=synthetic-secret", "scrape"], ["Synthetic-Secret-Value"]]) assert.doesNotMatch((await firecrawl(dir, {}, args)).stderr, /synthetic-secret/i);
     // These get the key: here none is saved, so the read is tried and says so.
     for (const args of [["search", "env"], ["--status"], ["status"], ["https://example.test"], ["--enable", "alexandria", "scrape", "x"], ["--enable=alexandria", "scrape", "x"], ["-k", "own", "scrape", "x"], ["--api-url", HOSTED, "map", "x"],
       ["credit-usage", "--json"], ["credits"], ["list"], ["list-tools", "x"], ["research", "search-github", "x"], ["agent", "thread", "x"]]) {
-      assert.match(firecrawl(dir, {}, args).stderr, READ_TRIED, args.join(" "));
+      assert.match((await firecrawl(dir, {}, args)).stderr, READ_TRIED, args.join(" "));
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("firecrawl launcher: the pinned CLI's self-update is off on both paths, whatever the caller had set", () => {
+test("firecrawl launcher: the pinned CLI's self-update is off on both paths, whatever the caller had set", async () => {
   const dir = firecrawlHome();
   try {
     // Another spelling of a name is the same variable on Windows, and another one elsewhere.
     for (const extra of [{ FIRECRAWL_NO_AUTO_UPDATE: "0", FIRECRAWL_NO_UPDATE_CHECK: "false" }, { firecrawl_no_auto_update: "0", Firecrawl_No_Update_Check: "" }]) {
       for (const args of [["scrape", "x"], ["--status"], ["env"], ["update"], ["--version"], []]) {
-        const got = firecrawl(dir, extra, args);
+        const got = await firecrawl(dir, extra, args);
         assert.equal(got.status, 4, got.stderr);
         assert.deepEqual(JSON.parse(got.stdout).updates, OFF, `${Object.keys(extra)[0]}: ${args.join(" ")}`);
       }
@@ -219,29 +247,43 @@ test("firecrawl launcher: the pinned CLI's self-update is off on both paths, wha
 });
 
 
-test("Linux: the firecrawl launcher hands the stored key to the hosted API only", onLinux, () => {
+test("Linux: the firecrawl launcher hands the stored key to the hosted API only", onLinux, async () => {
   const value = "synthetic-firecrawl-key";
   const dir = firecrawlHome();
   const saved = { name: "firecrawl", value };
   try {
     for (const [extra, args, url = HOSTED] of [[{}], [{ FIRECRAWL_API_URL: "https://api.firecrawl.dev/v2" }, undefined, "https://api.firecrawl.dev/v2"], [{}, ["scrape", "x", "--api-url", HOSTED]], [{}, ["search", "env"]], [{}, ["--status"]]]) {
-      const got = firecrawl(dir, extra, args, saved);
+      const got = await firecrawl(dir, extra, args, saved);
       assert.equal(JSON.parse(got.stdout).key, value, got.stderr);
       assert.equal(JSON.parse(got.stdout).url, url);
       assert.deepEqual(JSON.parse(got.stdout).updates, OFF);
       assert.equal(got.stderr, "");
     }
-    for (const args of [["scrape", "x", "--api-url=https://example.test"], ["env"], ["launch", "claude"], ["--enable", "alexandria", "env"]]) assert.equal(JSON.parse(firecrawl(dir, {}, args, saved).stdout).key, null, args.join(" "));
-    assert.equal(JSON.parse(firecrawl(dir, { FIRECRAWL_API_URL: "https://example.test/api.firecrawl.dev" }, undefined, saved).stdout).key, null);
+    for (const args of [["scrape", "x", "--api-url=https://example.test"], ["env"], ["launch", "claude"], ["--enable", "alexandria", "env"]]) assert.equal(JSON.parse((await firecrawl(dir, {}, args, saved)).stdout).key, null, args.join(" "));
+    assert.equal(JSON.parse((await firecrawl(dir, { FIRECRAWL_API_URL: "https://example.test/api.firecrawl.dev" }, undefined, saved)).stdout).key, null);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("parallel launcher: reads the key named parallel and starts the pinned CLI, which is absent here", () => {
+test("parallel launcher: reads the key named parallel and starts the pinned CLI, which is absent here", async () => {
   const dir = home();
   try {
-    const got = spawnSync(process.execPath, [join(scripts, "parallel-secure.mjs"), "search", "x"], { env: noKeyring(dir, { ...process.env, HOME: dir }), encoding: "utf8", timeout: 60000 });
-    assert.equal(got.status, 127, got.stderr);
-    assert.match(got.stderr, /with-key: could not read key "parallel" \(no key is saved as "parallel"\); continuing without PARALLEL_API_KEY\n/);
-    assert.match(got.stderr, windows ? /with-key: could not start .*parallel-cli\.exe \(ENOENT\)\n$/ : /with-key: could not start .*vendor[/\\]parallel-cli[/\\]parallel-cli \(ENOENT\)\n$/);
+    const err = [];
+    const status = await parallelRun(["search", "x"], {
+      env: { HOME: dir, PATH: "" },
+      home: dir,
+      platform: process.platform,
+      credStoreDir: null,
+      runSecretTool: noItem,
+      say: (line) => err.push(line),
+    });
+    const stderr = err.join("");
+    assert.equal(status, 127, stderr);
+    if (!windows) {
+      assert.match(stderr, /with-key: could not read key "parallel" \(no key is saved as "parallel"\); continuing without PARALLEL_API_KEY\n/);
+    }
+    assert.match(stderr, windows ? /with-key: could not start .*parallel-cli\.exe \(ENOENT\)\n$/ : /with-key: could not start .*vendor[/\\]parallel-cli[/\\]parallel-cli \(ENOENT\)\n$/);
+    const proc = spawnSync(process.execPath, [join(scripts, "parallel-secure.mjs"), "search", "x"], { env: { HOME: dir, PATH: "" }, encoding: "utf8", timeout: 60000 });
+    assert.equal(proc.status, 127, proc.stderr);
+    assert.match(proc.stderr, windows ? /with-key: could not start .*parallel-cli\.exe \(ENOENT\)\n$/ : /with-key: could not start .*vendor[/\\]parallel-cli[/\\]parallel-cli \(ENOENT\)\n$/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

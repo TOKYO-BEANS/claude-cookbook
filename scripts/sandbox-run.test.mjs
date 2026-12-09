@@ -229,14 +229,12 @@ test("an empty upload still gets a HEAD, and a git step that fails is exit 75 wi
     const ran = spawnSync("bash", wrapped(["git", "rev-parse", "HEAD"]), { cwd: empty, encoding: "utf8", env });
     assert.equal(ran.status, 0, ran.stderr);
     assert.match(ran.stdout.trim(), /^[0-9a-f]{40}$/);
-    // A git that fails: the command never runs and the exit is NOT_STARTED, with the reason.
-    const bin = join(root, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    // A git that fails (a broken .git file stops git init): the command never runs and the exit is NOT_STARTED, with the reason.
     const copy = join(root, "copy");
     mkdirSync(copy);
+    writeFileSync(join(copy, ".git"), "not a gitdir\n");
     const marker = join(root, "ran");
-    const r = spawnSync("bash", wrapped(["node", "-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`]), { cwd: copy, encoding: "utf8", env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
+    const r = spawnSync("bash", wrapped(["node", "-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "")`]), { cwd: copy, encoding: "utf8", env });
     assert.equal(r.status, NOT_STARTED);
     assert.match(r.stderr, /SANDBOX-RUN: not started: the upload could not be made a git checkout/);
     assert.ok(!existsSync(marker), "the command did not run");
@@ -426,40 +424,33 @@ test("an allowed value passes only for its rule and the hash of its exact text, 
   }
 });
 
-test("a report that contradicts gitleaks' exit code is no result, with or without allowed values", { skip: process.platform === "win32" }, async () => {
+test("a report that contradicts gitleaks' exit code is no result, with or without allowed values", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "sandbox-run-scan-"));
-  const saved = { PATH: process.env.PATH, CODE: process.env.FAKE_GITLEAKS_CODE, REPORT: process.env.FAKE_GITLEAKS_REPORT };
   try {
-    const bin = join(tmp, "bin");
-    mkdirSync(bin);
-    // A stand-in that writes the report it is given and exits with the code it is given.
-    writeFileSync(join(bin, "gitleaks"), '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --report-path ] && out="$2"; shift; done\nprintf %s "$FAKE_GITLEAKS_REPORT" > "$out"\nexit "$FAKE_GITLEAKS_CODE"\n', { mode: 0o755 });
-    process.env.PATH = `${bin}:${saved.PATH}`;
     const dir = join(tmp, "shop");
     mkdirSync(dir);
     const value = "kiwi_band_jolt_mesh_v2";
     const finding = JSON.stringify([{ RuleID: "generic-api-key", Secret: value, File: join(dir, "quota.js") }]);
     const allow = [`generic-api-key:${valueHash(value)}`];
+    // A stand-in runner that writes the report it is given and returns the exit code it is given.
+    const fakeGitleaks = (code, report) => (gArgs) => {
+      const out = gArgs[gArgs.indexOf("--report-path") + 1];
+      writeFileSync(out, report);
+      return { status: Number(code) };
+    };
     for (const [code, report, reason] of [["3", "[]", /^no result \(gitleaks exit 3, 0 findings in the report\)$/], ["0", finding, /^no result \(gitleaks exit 0, 1 finding in the report\)$/]]) {
-      process.env.FAKE_GITLEAKS_CODE = code;
-      process.env.FAKE_GITLEAKS_REPORT = report;
+      const runGitleaks = fakeGitleaks(code, report);
       for (const allowed of [[], allow]) {
-        const r = scan(dir, tmp, allowed);
+        const r = scan(dir, tmp, allowed, { runGitleaks });
         assert.equal(r.ok, false, `exit ${code}`);
         assert.match(r.reason, reason);
       }
     }
     // The stand-in itself works: exit 3 with the finding is a finding, and the pair passes it.
-    process.env.FAKE_GITLEAKS_CODE = "3";
-    process.env.FAKE_GITLEAKS_REPORT = finding;
-    assert.match(scan(dir, tmp).reason, /^1 finding \(generic-api-key in shop\/quota\.js\)/);
-    assert.deepEqual(scan(dir, tmp, allow), { ok: true, allowed: 1 });
+    const runFound = fakeGitleaks("3", finding);
+    assert.match(scan(dir, tmp, [], { runGitleaks: runFound }).reason, /^1 finding \(generic-api-key in shop\/quota\.js\)/);
+    assert.deepEqual(scan(dir, tmp, allow, { runGitleaks: runFound }), { ok: true, allowed: 1 });
   } finally {
-    process.env.PATH = saved.PATH;
-    for (const [k, v] of [["FAKE_GITLEAKS_CODE", saved.CODE], ["FAKE_GITLEAKS_REPORT", saved.REPORT]]) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
     rmSync(tmp, { recursive: true, force: true });
   }
 });

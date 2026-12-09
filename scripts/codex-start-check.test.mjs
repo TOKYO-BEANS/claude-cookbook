@@ -5,9 +5,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PHRASES, REASONS, checkStart, exitCode, lines, locate, plainRepoName, run } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
 import { DENIALS, NOTE, decide } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
@@ -154,7 +154,11 @@ test("run passes arguments as they are: no shell reads them", () => {
 
 test("gh is taken from an absolute folder of PATH, never from the checkout or the current folder", (t) => {
   const root = tmp(t);
-  const name = process.platform === "win32" ? "gh.exe" : "gh";
+  // Use Node itself as the real executable outside tmpdir so X_OK works even when /tmp is noexec.
+  const realBin = realpathSync(process.execPath);
+  const good = dirname(realBin);
+  const name = basename(realBin);
+  const cmd = process.platform === "win32" ? name.replace(/\.exe$/i, "") : name;
   const plant = (dir) => {
     put(dir, name, "#!/bin/sh\necho planted\n");
     chmodSync(join(dir, name), 0o755);
@@ -162,12 +166,11 @@ test("gh is taken from an absolute folder of PATH, never from the checkout or th
   };
   const checkout = plant(join(root, "checkout"));
   const inside = plant(join(checkout, "tools", "bin"));
-  const good = plant(join(root, "good"));
   const path = (...dirs) => dirs.join(delimiter);
-  assert.equal(locate("gh", { path: path(checkout, inside, ".", "", "tools/bin", good), avoid: checkout }), join(good, name));
-  assert.equal(locate("gh", { path: path(checkout, inside, ".", ""), avoid: checkout })?.startsWith(root) ?? false, false);
+  assert.equal(locate(cmd, { path: path(checkout, inside, ".", "", "tools/bin", good), avoid: checkout }), realBin);
+  assert.equal(locate(cmd, { path: path(checkout, inside, ".", ""), avoid: checkout })?.startsWith(root) ?? false, false);
   link(inside, join(root, "alias"));
-  assert.equal(locate("gh", { path: path(join(root, "alias"), good), avoid: checkout }), join(good, name), "a folder that leads into the checkout is the checkout");
+  assert.equal(locate(cmd, { path: path(join(root, "alias"), good), avoid: checkout }), realBin, "a folder that leads into the checkout is the checkout");
   assert.equal(locate("no-such-program-codex-start", { path: path(good) }), null);
 });
 

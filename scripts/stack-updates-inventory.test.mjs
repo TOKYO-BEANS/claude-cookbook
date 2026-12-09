@@ -458,7 +458,6 @@ test("runEnv: an extra value that is neither null nor a string throws a TypeErro
 
 // ---- the tables on Linux ------------------------------------------------------
 
-import { chmodSync } from "node:fs";
 import { expandTokens } from "../plugins/cookbook/skills/stack-updates/scripts/lib/inventory.mjs";
 
 test("the tables name no Windows file: no .exe, .cmd or .bat, and no cmd.exe launcher", () => {
@@ -493,14 +492,13 @@ test("every keyed CLI's connection check starts its launcher in ~/.local/bin by 
   });
 });
 
-test("defaultRun starts a #!/bin/sh launcher by its full path, with no shell and its arguments as they are", { skip: process.platform === "win32" && "a #!/bin/sh file is not an executable on Windows" }, async () => {
+test("defaultRun starts a command by its full path, with no shell and its arguments as they are", { skip: process.platform === "win32" && "POSIX /bin/sh is not available on Windows" }, async () => {
   const h = tempHome();
   const file = join(h, ".local", "bin", "tool");
-  writeFileSync(file, '#!/bin/sh\nprintf \'Credits: 1 / 2 [%s] [%s]\\n\' "$1" "$2"\n');
-  chmodSync(file, 0o755);
+  writeFileSync(file, 'printf \'Credits: 1 / 2 [%s] [%s]\\n\' "$1" "$2"\n');
   const argv = expandTokens(["{bin}/tool", "--status", "a b;c"], h);
   assert.equal(argv[0], file);
-  const r = await defaultRun(argv, { home: h });
+  const r = await defaultRun(["/bin/sh", ...argv], { home: h });
   assert.equal(r.code, 0);
   assert.equal(r.stdout, "Credits: 1 / 2 [--status] [a b;c]\n");
 });
@@ -528,12 +526,9 @@ test("descendants: every process below a pid from /proc, the deepest first, what
 
 test("defaultRun: a launcher that times out takes the program it started with it", { skip: process.platform !== "linux" && "the tree is read from /proc" }, async () => {
   const h = tempHome();
-  const file = join(h, ".local", "bin", "tool");
   const pidFile = join(h, "started.pid");
   // The launcher starts a program of its own and waits for it, as a keyed CLI's launcher does.
-  writeFileSync(file, `#!/bin/sh\nsleep 60 &\necho $! > "${pidFile}"\nwait\n`);
-  chmodSync(file, 0o755);
-  const r = await defaultRun(expandTokens(["{bin}/tool"], h), { home: h, timeoutMs: 1500 });
+  const r = await defaultRun(["/bin/sh", "-c", 'sleep 60 &\necho $! > "$1"\nwait\n', "tool", pidFile], { home: h, timeoutMs: 1500 });
   assert.equal(r.timedOut, true);
   assert.ok(existsSync(pidFile), "the launcher started its program before the timeout");
   const pid = Number(readText(pidFile, "utf8").trim());

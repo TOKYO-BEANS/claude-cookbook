@@ -10,7 +10,7 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dropVariable, exitCode, isMain, readKey } from "./with-key.mjs";
+import { dropVariable, exitCode, isMain, readKey as readStored } from "./with-key.mjs";
 
 export const KEY_VARIABLE = "CLIPROXYAPI_CLIENT_KEY";
 export const PROVIDER = "cliproxyapi";
@@ -60,20 +60,30 @@ export function codexEnv(base, key, platform = process.platform) {
   return env;
 }
 
-async function main(args) {
-  if (refused(args)) {
-    process.stderr.write("codex-pool: sign-ins belong to the plain `codex` (or `cliproxyapi login codex` for the proxy)\n");
-    process.exit(2);
-  }
-  let key;
-  try { ({ key } = await readKey("cliproxyapi-client")); }
-  catch (e) { process.stderr.write(`codex-pool: no client key (${e.message ?? e}); is the proxy running? \`systemctl --user status cliproxyapi\`\n`); process.exit(1); }
-  const codex = join(homedir(), ".local", "bin", "codex");
-  const child = spawn(codex, codexArgs(args), { stdio: "inherit", env: codexEnv(process.env, key) });
-  process.on("SIGINT", () => {});
-  process.on("SIGTERM", () => child.kill("SIGTERM"));
-  child.on("error", (e) => { process.stderr.write(`codex-pool: could not start Codex (${e.code ?? e})\n`); process.exit(127); });
-  child.on("exit", (code, signal) => process.exit(exitCode(code, signal)));
+export function startCodex(codex, args, env, say = (line) => process.stderr.write(line)) {
+  const child = spawn(codex, args, { stdio: "inherit", env });
+  const onSigint = () => {};
+  const onSigterm = () => child.kill("SIGTERM");
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
+  const cleanup = () => { process.off("SIGINT", onSigint); process.off("SIGTERM", onSigterm); };
+  return new Promise((done) => {
+    child.on("error", (e) => { cleanup(); say(`codex-pool: could not start Codex (${e.code ?? e})\n`); done(127); });
+    child.on("exit", (code, signal) => { cleanup(); done(exitCode(code, signal)); });
+  });
 }
 
-if (isMain(import.meta.url)) await main(process.argv.slice(2));
+export async function main(args, deps = {}) {
+  const { env = process.env, platform = process.platform, home = homedir(), readKey = readStored, say = (line) => process.stderr.write(line), start = startCodex } = deps;
+  if (refused(args)) {
+    say("codex-pool: sign-ins belong to the plain `codex` (or `cliproxyapi login codex` for the proxy)\n");
+    return 2;
+  }
+  let key;
+  try { ({ key } = await readKey("cliproxyapi-client", deps)); }
+  catch (e) { say(`codex-pool: no client key (${e.message ?? e}); is the proxy running? \`systemctl --user status cliproxyapi\`\n`); return 1; }
+  const codex = join(home, ".local", "bin", "codex");
+  return start(codex, codexArgs(args), codexEnv(env, key, platform), say);
+}
+
+if (isMain(import.meta.url)) process.exit(await main(process.argv.slice(2)));
