@@ -57,10 +57,9 @@
         "scripts/secure-env.test.mjs"
       ],
       "dependsOn": [],
-      "status": "done",
+      "status": "ready",
       "preferredTeammate": "auto",
-      "brief": "Provide one reusable Cookbook helper to migrate plaintext .env* secrets into the OS keyring (GNOME Keyring / secret-tool) and run a fail-closed --check guard that exits non-zero whenever plaintext secret files exist.",
-      "note": "Shipped shared secure-env.mjs guard, unit+adversarial tests, and keys.md documentation."
+      "brief": "Provide one reusable Cookbook helper to migrate plaintext .env* secrets into the OS keyring (GNOME Keyring / secret-tool) and run a fail-closed --check guard that exits non-zero whenever plaintext secret files exist."
     },
     {
       "id": "shared-atomic-io-helper",
