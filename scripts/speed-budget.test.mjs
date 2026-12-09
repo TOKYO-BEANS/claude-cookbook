@@ -679,6 +679,16 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     assert.ok(foreignHtml.resourceUrls.some((r) => r.url === "https://after-abrupt-script.evil.test/a.png"));
     assert.ok(foreignHtml.resourceUrls.some((r) => r.url === "https://ping.evil.test/p"));
     assert.ok(foreignHtml.stylesheetLinkRefs.includes("https://fonts.googleapis.com/css2?family=Srcdoc"));
+
+    // Foreign <svg> literal '<' in JS, breakout tag/parent </svg> inside <style>, Data-state &quot prefix, and foreign <![CDATA[...]]>
+    const foreignMore = scanHtmlDocument(
+      '<svg><![CDATA[a > <script>]]><image href="https://after-cdata.evil.test/i.png"/><script>if (1 < 2) fetch("https://after-lt.evil.test/x.js");</script><style>@import &quothttps://data-quot.evil.test/a.css&quot;<img src="https://breakout-in-style.evil.test/b.png"></style></svg><svg><style></svg><img src="https://after-close-svg.evil.test/c.png">',
+    );
+    assert.ok(foreignMore.resourceUrls.some((r) => r.url === "https://after-cdata.evil.test/i.png"));
+    assert.ok(foreignMore.resourceUrls.some((r) => r.url === "https://breakout-in-style.evil.test/b.png"));
+    assert.ok(foreignMore.resourceUrls.some((r) => r.url === "https://after-close-svg.evil.test/c.png"));
+    assert.ok(foreignMore.inlineScripts.some((s) => s.includes("https://after-lt.evil.test/x.js")));
+    assert.ok(foreignMore.inlineStyles.some((s) => s.includes('@import "https://data-quot.evil.test/a.css"')));
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');
     assert.deepEqual(ipv6Text, [
       { url: "https://[2001:db8::2]/exfil", isNamespaceContext: false },

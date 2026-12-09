@@ -1272,9 +1272,10 @@ const HTML_NAMED_ENTITIES = Object.freeze({
   tilde: "~",
 });
 
-const HTML_LEGACY_NO_SEMI_ENTITIES = new Set(["quot", "amp", "lt", "gt", "nbsp"]);
+const HTML_LEGACY_NO_SEMI_LIST = Object.freeze(["quot", "nbsp", "amp", "lt", "gt"]);
+const HTML_LEGACY_NO_SEMI_ENTITIES = new Set(HTML_LEGACY_NO_SEMI_LIST);
 
-export function decodeHtmlEntities(input) {
+export function decodeHtmlEntities(input, { inAttribute = true } = {}) {
   if (typeof input !== "string" || !input.includes("&")) return input;
   let out = "";
   let i = 0;
@@ -1328,13 +1329,28 @@ export function decodeHtmlEntities(input) {
           i = j + 1;
           continue;
         }
-      } else if (HTML_LEGACY_NO_SEMI_ENTITIES.has(name)) {
+      } else if (inAttribute && HTML_LEGACY_NO_SEMI_ENTITIES.has(name)) {
         // WHATWG HTML §13.2.5.73: legacy named entities decode without ';' in attributes
         // when not immediately followed by '=' or an ASCII alphanumeric character.
         const nextCh = j < len ? input[j] : "";
         if (!nextCh || (nextCh !== "=" && !/[A-Za-z0-9]/.test(nextCh))) {
           out += HTML_NAMED_ENTITIES[name];
           i = j;
+          continue;
+        }
+      }
+      if (!inAttribute) {
+        // WHATWG HTML §13.2.5.73 Data state: legacy named entities decode as a prefix even before letters/'='
+        let matchedLegacy = null;
+        for (const legacy of HTML_LEGACY_NO_SEMI_LIST) {
+          if (name.startsWith(legacy)) {
+            matchedLegacy = legacy;
+            break;
+          }
+        }
+        if (matchedLegacy) {
+          out += HTML_NAMED_ENTITIES[matchedLegacy];
+          i = nameStart + matchedLegacy.length;
           continue;
         }
       }
@@ -1385,19 +1401,19 @@ function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
 
 function readForeignTextElement(html, lowerHtml, tagName, fromPos) {
   // WHATWG HTML §13.2.6.5 & XML SVG: foreign <style>/<script> parse in Data/XML state
-  // (decoding HTML/XML character references outside <![CDATA[...]]>, skipping comments & nested tags).
+  // (decoding Data-state HTML/XML character references outside <![CDATA[...]]>, preserving literal '<',
+  // yielding back on foreign breakout start tags or </svg>/</math>, and skipping comments & nested tags).
   const len = html.length;
-  const closeTag = `</${tagName}`;
   let out = "";
   let i = fromPos;
   while (i < len) {
     const lt = html.indexOf("<", i);
     if (lt === -1) {
-      out += decodeHtmlEntities(html.slice(i));
+      out += decodeHtmlEntities(html.slice(i), { inAttribute: false });
       return { text: out, next: len };
     }
     if (lt > i) {
-      out += decodeHtmlEntities(html.slice(i, lt));
+      out += decodeHtmlEntities(html.slice(i, lt), { inAttribute: false });
     }
     if (html.startsWith("<![CDATA[", lt)) {
       const end = html.indexOf("]]>", lt + 9);
@@ -1425,15 +1441,43 @@ function readForeignTextElement(html, lowerHtml, tagName, fromPos) {
       else i = endStd + 3;
       continue;
     }
-    if (lowerHtml.startsWith(closeTag, lt)) {
-      const after = lt + closeTag.length;
-      if (after >= len || /[\t\n\f\r />]/.test(html[after])) {
-        const gt = html.indexOf(">", after);
+    const nextCh = html[lt + 1];
+    if (!nextCh || !/[A-Za-z/!?]/.test(nextCh)) {
+      // Literal '<' in Data state (e.g. `if (1 < 2)`)
+      out += "<";
+      i = lt + 1;
+      continue;
+    }
+    if (nextCh === "/") {
+      let cPos = lt + 2;
+      while (cPos < len && /[A-Za-z0-9:-]/.test(html[cPos])) cPos += 1;
+      const closeName = html.slice(lt + 2, cPos).toLowerCase();
+      if (closeName === tagName && (cPos >= len || /[\t\n\f\r />]/.test(html[cPos]))) {
+        const gt = html.indexOf(">", cPos);
         return { text: out, next: gt === -1 ? len : gt + 1 };
       }
+      if (FOREIGN_ROOT_TAGS.has(closeName) && (cPos >= len || /[\t\n\f\r />]/.test(html[cPos]))) {
+        // Parent </svg> or </math> closes the foreign element; let scanHtmlDocument process it
+        return { text: out, next: lt };
+      }
+      const gt = html.indexOf(">", lt + 2);
+      i = gt === -1 ? len : gt + 1;
+      continue;
     }
-    // Skip nested tag (respecting quoted attributes so '>' inside attributes does not terminate early)
-    let p = lt + 1;
+    if (nextCh === "!" || nextCh === "?") {
+      const gt = html.indexOf(">", lt + 2);
+      i = gt === -1 ? len : gt + 1;
+      continue;
+    }
+    // Nested start tag `[A-Za-z]`
+    let nPos = lt + 1;
+    while (nPos < len && /[A-Za-z0-9:-]/.test(html[nPos])) nPos += 1;
+    const nestedName = html.slice(lt + 1, nPos).toLowerCase();
+    if (FOREIGN_BREAKOUT_TAGS.has(nestedName) && (nPos >= len || /[\t\n\f\r />]/.test(html[nPos]))) {
+      // HTML5 §13.2.6.5 foreign breakout tag pops foreign mode; let scanHtmlDocument process it
+      return { text: out, next: lt };
+    }
+    let p = nPos;
     let q = null;
     while (p < len) {
       const ch = html[p];
@@ -1595,6 +1639,13 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       } else {
         i = endStd + 3;
       }
+      continue;
+    }
+
+    // WHATWG HTML §13.2.5.42: CDATA sections inside foreign content (<svg>/<math>) end only at `]]>`
+    if (isForeignMode() && html.startsWith("<![CDATA[", lt)) {
+      const endCdata = html.indexOf("]]>", lt + 9);
+      i = endCdata === -1 ? len : endCdata + 3;
       continue;
     }
 
