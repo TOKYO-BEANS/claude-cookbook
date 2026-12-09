@@ -256,13 +256,16 @@ describe("visual-judge.mjs flagship model policy and model-budget routing", () =
     assert.equal(matchesExpectedGeminiModel("gemini-5-neon-low", "gemini-5-neon"), false);
     assert.equal(matchesExpectedGeminiModel("gemini-4-neon", "gemini-5-neon"), false);
 
-    // Non-author family selection and failover independence.
+    // Non-author family selection and failover independence (including resolved newer siblings defaults).
     assert.equal(chooseVisualJudgeModel("claude-opus-5-5"), "claude-fable-5-2");
     assert.equal(chooseVisualJudgeModel("claude-fable-5-2"), "claude-opus-5-5");
     assert.equal(chooseVisualJudgeModel("gemini-4-neon"), "claude-opus-5-5");
     assert.equal(chooseVisualJudgeModel("claude-sonnet-5-5"), "claude-opus-5-5");
+    assert.equal(chooseVisualJudgeModel("claude-opus-5-6", undefined, newerModels), "claude-fable-5-3");
+    assert.equal(chooseVisualJudgeModel("claude-fable-5-3", undefined, newerModels), "claude-opus-5-6");
     assert.equal(modelFamilyOf("Gemini 4 Neon (High)"), "gemini");
     assert.equal(chooseVisualJudgeFailoverModel("claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"), "gemini-4-neon");
+    assert.equal(chooseVisualJudgeFailoverModel("claude-opus-5-6", "claude-fable-5-3", undefined, newerModels), "gemini-5-neon");
     assert.equal(chooseVisualJudgeFailoverModel("gemini-4-neon", "claude-opus-5-5", "gemini-4-neon"), null);
     assert.equal(chooseVisualJudgeFailoverModel("gemini-4-neon", "claude-opus-5-5", "claude-fable-5-2"), "claude-fable-5-2");
 
@@ -569,6 +572,54 @@ describe("visual-judge.mjs live-site stop/approval gate preservation", () => {
     assert.equal(missingOneJudgedRoute.verdict, "partial");
     assert.equal(missingOneJudgedRoute.exitCode, 2);
 
+    // Unchanged routes (`same`) with explicit judge failure or unavailability MUST NOT be silently discarded as skipped.
+    const unchangedJudgeFail = decideVisualCheck({
+      routes: [{ route: "/", status: "same" }],
+      layoutRules: { status: "skipped" },
+      judge: { status: "fail", reasons: ["unexpected banner overlap"] },
+      judgedRoutes: [],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(unchangedJudgeFail.verdict, "fail");
+    assert.equal(unchangedJudgeFail.exitCode, 1);
+    assert.ok(unchangedJudgeFail.reasons.includes("unexpected banner overlap"));
+    assert.equal(evaluateLiveSiteGate(approvedGate, unchangedJudgeFail, { judgeProvider: "claude" }).stopLifted, false);
+
+    const unchangedJudgeUnavailable = decideVisualCheck({
+      routes: [{ route: "/", status: "same" }],
+      layoutRules: { status: "skipped" },
+      judge: { status: "unavailable" },
+      judgedRoutes: [],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(unchangedJudgeUnavailable.verdict, "partial");
+    assert.equal(unchangedJudgeUnavailable.exitCode, 2);
+
+    // Judge failure with missing judgedRoute must preserve fail (exitCode 1) and judge reasons, never downgrade to partial.
+    const judgeFailMissingRoute = decideVisualCheck({
+      routes: [
+        { route: "/", status: "changed-as-declared" },
+        { route: "/pricing", status: "changed-as-declared" },
+      ],
+      layoutRules: { status: "pass" },
+      judge: { status: "fail", reasons: ["broken hero contrast"] },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(judgeFailMissingRoute.verdict, "fail");
+    assert.equal(judgeFailMissingRoute.exitCode, 1);
+    assert.ok(judgeFailMissingRoute.reasons.includes("broken hero contrast"));
+
+    // Malformed uiChecklistVersion in siteGate fails closed instead of bypassing UI checklist v2.
+    assert.equal(
+      evaluateLiveSiteGate({ ...approvedGate, uiChecklistVersion: "v2" }, passingCheck, { judgeProvider: "claude" }).stopLifted,
+      false,
+    );
+    assert.equal(
+      evaluateLiveSiteGate({ ...approvedGate, uiChecklistVersion: Number.NaN }, passingCheck, { judgeProvider: "claude" }).stopLifted,
+      false,
+    );
+
     // Unchanged routes (`same`) may cleanly skip layoutRules and judge when uiRules pass.
     const unchangedPass = decideVisualCheck({
       routes: [{ route: "/", status: "same" }],
@@ -858,6 +909,12 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
     ].join("\n");
     assert.match(parseGeminiVisualJudgeStream(escapeStream, "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:.*outside staged screenshot tiles/);
 
+    // Duplicate init or result events in Gemini stream are refused fail-closed.
+    const dupInitStream = `${makeGeminiSuccessStream(tiles, okVerdict)}\n${JSON.stringify({ event: "init", init: { model: "gemini-4-neon", agent: GEMINI_VISUAL_JUDGE_AGENT, permission_mode: "request-review" } })}`;
+    assert.match(parseGeminiVisualJudgeStream(dupInitStream, "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:.*more than one init/);
+    const dupResultStream = `${makeGeminiSuccessStream(tiles, okVerdict)}\n${JSON.stringify({ event: "result", result: { status: "SUCCESS", response: JSON.stringify(okVerdict) } })}`;
+    assert.match(parseGeminiVisualJudgeStream(dupResultStream, "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:.*more than one result/);
+
     // Preflight settings refusal checks (noexec /tmp safe, pure file reads).
     withTempDir((home) => {
       const cliDir = join(home, ".gemini", "antigravity-cli");
@@ -956,7 +1013,8 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
       claudeBin: "/fake/claude",
       withKeyPath: "/fake/with-key.mjs",
       nodeBin: "/fake/node",
-      env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "secret-should-not-pass", HOME: "/tmp/fakehome" },
+      homeDir: "/tmp/override-home",
+      env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "secret-should-not-pass", HOME: "/tmp/ambient-home" },
       spawn: fakeSpawn,
     });
     const res = await runner({
@@ -972,6 +1030,7 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
     assert.equal(seenArgs[0], "/fake/with-key.mjs");
     assert.equal(seenArgs[1], "claude-plan-review");
     assert.equal("ANTHROPIC_API_KEY" in seenEnv, false);
+    assert.equal(seenEnv.HOME, "/tmp/override-home");
     assert.equal(existsSync(seenWorkDir), false);
     assert.equal(parseClaudeVisualJudgeStream(res.stdout, res.stderr, "claude-opus-5-5").ok, true);
   });
@@ -1173,6 +1232,30 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
       });
       assert.equal(runRes.code, 0, runRes.out);
       assert.equal(JSON.parse(runRes.out).status, "pass");
+
+      // Rejects >90 images BEFORE reading/decoding image files from disk.
+      const tooManyPath = join(dir, "too-many.json");
+      writeFileSync(
+        tooManyPath,
+        JSON.stringify({
+          route: "/",
+          intent: "Too many tiles",
+          profile: TEST_PROFILE,
+          measuredDifference: true,
+          builderModel: "claude-opus-5-5",
+          repo: "TOKYO-BEANS/example-site",
+          screens: [
+            {
+              label: "desktop",
+              before: Array.from({ length: 46 }, () => ({ path: join(dir, "does-not-exist.png") })),
+              after: Array.from({ length: 45 }, () => ({ path: join(dir, "does-not-exist.png") })),
+            },
+          ],
+        }),
+      );
+      const tooManyRes = await runCli(["run", "--input", tooManyPath, "--budget-json", budgetPath]);
+      assert.equal(tooManyRes.code, 1);
+      assert.match(tooManyRes.out, /exceeds maximum of 90 images/);
 
       // Rejects unknown flags, __proto__, and symlinks on input JSON.
       assert.equal((await runCli(["plan", "--builder", "claude-opus-5-5", "--__proto__", "x"])).code, 1);

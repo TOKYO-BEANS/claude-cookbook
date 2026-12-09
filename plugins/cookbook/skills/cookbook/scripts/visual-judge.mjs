@@ -433,18 +433,22 @@ function sanitizeModelsMap(rawModels) {
 /** Pick the first allowed flagship judge model whose family differs from `builderModel`. */
 export function chooseVisualJudgeModel(
   builderModel,
-  preference = DEFAULT_VISUAL_JUDGE_PREFERENCE,
+  preference = undefined,
   resolvedModels = DEFAULT_MODELS,
 ) {
   const builderFamily = modelFamilyOf(builderModel);
   if (!builderFamily) {
     throw new VisualJudgeError(
       "INVALID_INPUT",
-      `builderModel must name a recognized model family (e.g. ${DEFAULT_MODELS.opus.model}, ${DEFAULT_MODELS.fable.model}, ${DEFAULT_MODELS.gemini.model}); got '${String(builderModel ?? "")}'`,
+      `builderModel must name a recognized model family (e.g. ${resolvedModels.opus.model}, ${resolvedModels.fable.model}, ${resolvedModels.gemini.model}); got '${String(builderModel ?? "")}'`,
       { builderModel },
     );
   }
-  const validatedPrefs = preference.map((m) => assertAllowedVisualJudgeModel(m, resolvedModels));
+  const effectivePrefs =
+    preference === undefined
+      ? [resolvedModels.opus.model, resolvedModels.fable.model, resolvedModels.gemini.model]
+      : preference;
+  const validatedPrefs = effectivePrefs.map((m) => assertAllowedVisualJudgeModel(m, resolvedModels));
   const picked = validatedPrefs.find((id) => modelFamilyOf(id) !== builderFamily);
   if (!picked) {
     throw new VisualJudgeError(
@@ -460,12 +464,12 @@ export function chooseVisualJudgeModel(
 export function chooseVisualJudgeFailoverModel(
   builderModel,
   primaryModel,
-  requestedFailover = DEFAULT_MODELS.gemini.model,
+  requestedFailover = undefined,
   resolvedModels = DEFAULT_MODELS,
 ) {
   const builderFamily = modelFamilyOf(builderModel);
   const primaryFamily = modelFamilyOf(primaryModel);
-  const candidate = assertAllowedVisualJudgeModel(requestedFailover, resolvedModels);
+  const candidate = assertAllowedVisualJudgeModel(requestedFailover ?? resolvedModels.gemini.model, resolvedModels);
   const candidateFamily = modelFamilyOf(candidate);
   if (!builderFamily || !primaryFamily || !candidateFamily) return null;
   if (candidateFamily === builderFamily || candidateFamily === primaryFamily) return null;
@@ -1928,19 +1932,28 @@ export function decideVisualCheck(input) {
   const judgedSet = new Set(judgedRoutes);
   const missingJudged = [...declaredRoutes].filter((r) => !judgedSet.has(r));
   const judge = input?.judge;
-  if (declaredRoutes.size === 0 && judgedRoutes.length === 0) {
+  const judgeWasSkipped = declaredRoutes.size === 0 && judgedRoutes.length === 0 && (!judge || judge.status === "skipped");
+  if (judgeWasSkipped) {
     layers.judge = "skipped";
+  } else if (judge?.status === "fail") {
+    layers.judge = "fail";
+    reasons.push(...(judge.reasons?.length ? judge.reasons : ["visual judge layer failed"]));
+    if (missingJudged.length > 0) {
+      reasons.push(`visual judge skipped declared changed route(s): ${missingJudged.join(", ")}`);
+    }
   } else if (missingJudged.length > 0) {
     layers.judge = "partial";
     reasons.push(`visual judge skipped declared changed route(s): ${missingJudged.join(", ")}`);
+    if (judge && judge.status !== "pass") {
+      reasons.push(
+        ...(judge.reasons?.length ? judge.reasons : [`visual judge layer did not pass (status=${String(judge.status ?? "missing")})`]),
+      );
+    }
   } else if (!judge) {
     layers.judge = "not-measured";
     reasons.push("visual judge layer was not measured");
   } else if (judge.status === "pass") {
     layers.judge = "pass";
-  } else if (judge.status === "fail") {
-    layers.judge = "fail";
-    reasons.push(...(judge.reasons?.length ? judge.reasons : ["visual judge layer failed"]));
   } else {
     layers.judge = judge.status === "not-measured" ? "not-measured" : "partial";
     reasons.push(
@@ -2022,7 +2035,13 @@ export function evaluateLiveSiteGate(siteGate, checkResult, runtime = {}) {
   if (!checkResult || checkResult.verdict !== "pass" || checkResult.exitCode !== 0) {
     reasons.push(`visual check did not pass (verdict=${String(checkResult?.verdict ?? "missing")}, exitCode=${String(checkResult?.exitCode ?? "missing")})`);
   }
-  const checklistVer = siteGate.uiChecklistVersion ?? UI_CHECKLIST_VERSION;
+  const rawChecklistVer = siteGate.uiChecklistVersion;
+  const checklistVerValid =
+    rawChecklistVer === undefined || (Number.isInteger(rawChecklistVer) && rawChecklistVer >= 1);
+  const checklistVer = checklistVerValid ? (rawChecklistVer ?? UI_CHECKLIST_VERSION) : UI_CHECKLIST_VERSION;
+  if (!checklistVerValid) {
+    reasons.push(`invalid uiChecklistVersion in siteGate (expected positive integer, got ${String(rawChecklistVer)})`);
+  }
   if (checklistVer >= 2 && checkResult?.layers?.uiRules !== "pass") {
     reasons.push(`UI quality checklist v${checklistVer} layer did not pass (${String(checkResult?.layers?.uiRules ?? "missing")})`);
   }
@@ -2731,7 +2750,7 @@ export function defaultClaudeVisualJudgeRunner(opts = {}) {
         ? [withKeyPath, VISUAL_JUDGE_KEY_NAME, "CLAUDE_CODE_OAUTH_TOKEN", claudeBin, ...claudeArgs]
         : claudeArgs;
       const childEnv = useWithKey
-        ? buildVisualJudgeClaudeEnv(baseEnv, baseEnv.HOME || homedir(), undefined, claudeBin)
+        ? buildVisualJudgeClaudeEnv(baseEnv, homeDir, undefined, claudeBin)
         : buildVisualJudgeClaudeEnv(baseEnv, workDir, explicitToken, claudeBin);
       const input = buildClaudeVisualStreamInput(req.content);
 
@@ -3050,9 +3069,17 @@ export function parseGeminiVisualJudgeStream(stdout, stderr, expectedModel, allo
     }
   }
 
-  const initEv = events.find((e) => e.event === "init");
+  const initEvents = events.filter((e) => e.event === "init");
+  if (initEvents.length > 1) {
+    return { ok: false, unavailableReason: "refused: gemini visual judge emitted more than one init event" };
+  }
+  const initEv = initEvents[0];
   const initObj = initEv && typeof initEv.init === "object" && initEv.init !== null && !Array.isArray(initEv.init) ? initEv.init : null;
-  const resultEv = [...events].reverse().find((e) => e.event === "result");
+  const resultEvents = events.filter((e) => e.event === "result");
+  if (resultEvents.length > 1) {
+    return { ok: false, unavailableReason: "refused: gemini visual judge emitted more than one result event" };
+  }
+  const resultEv = resultEvents[0];
   const resultObj = resultEv && typeof resultEv.result === "object" && resultEv.result !== null && !Array.isArray(resultEv.result) ? resultEv.result : null;
 
   if (!initObj) {
@@ -3223,6 +3250,7 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
           fail(new VisualJudgeError("RUNNER_ERROR", "visual judge aborted"));
         };
 
+        let seenInit = false;
         const inspectLiveLine = (line) => {
           if (settled || !line.trim()) return;
           completedLines.push(line);
@@ -3235,10 +3263,12 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
           if (typeof ev !== "object" || ev === null || Array.isArray(ev)) return;
           if (ev.event === "init") {
             const initObj = typeof ev.init === "object" && ev.init !== null && !Array.isArray(ev.init) ? ev.init : null;
-            if (validateGeminiVisualInit(initObj, req.model)) {
+            if (seenInit || validateGeminiVisualInit(initObj, req.model)) {
               killProcessGroup(child, "SIGKILL");
               finish({ stdout: `${completedLines.join("\n")}\n`, stderr: Buffer.concat(stderrChunks).toString("utf8"), exitCode: null, timedOut: false });
+              return;
             }
+            seenInit = true;
           } else if (ev.event === "step_update") {
             const su = typeof ev.step_update === "object" && ev.step_update !== null && !Array.isArray(ev.step_update) ? ev.step_update : null;
             if (su?.step_type === "tool" && validateGeminiVisualToolStep(su, allowedSet).violation) {
@@ -3661,6 +3691,18 @@ export async function runCli(argv, deps = {}) {
       const flags = parseCliFlags(argv.slice(1), new Set(["input", "budget-json"]), new Set(["json"]));
       if (!flags.input) throw new VisualJudgeError("INVALID_INPUT", "run requires --input <json-file>");
       const job = readBoundedJson(flags.input, "run job");
+      const rawScreens = Array.isArray(job.screens) ? job.screens : [];
+      const rawDesigns = Array.isArray(job.designs) ? job.designs : [];
+      let totalImages = rawDesigns.length;
+      for (const s of rawScreens) {
+        totalImages += (Array.isArray(s?.before) ? s.before.length : 0) + (Array.isArray(s?.after) ? s.after.length : 0);
+      }
+      if (totalImages > VISUAL_MAX_IMAGES_PER_REQUEST) {
+        throw new VisualJudgeError(
+          "INVALID_INPUT",
+          `visual judge image count (${totalImages}) exceeds maximum of ${VISUAL_MAX_IMAGES_PER_REQUEST} images per request`,
+        );
+      }
       const loadTile = (t) => {
         if (typeof t?.path !== "string" || !t.path.trim()) {
           throw new VisualJudgeError("INVALID_INPUT", "each tile in run input must specify a non-empty file path");
@@ -3669,13 +3711,13 @@ export async function runCli(argv, deps = {}) {
         const meta = inspectImageBytes(data);
         return { data, width: t.width ?? meta.width, height: t.height ?? meta.height, mediaType: meta.mediaType };
       };
-      const screens = (job.screens ?? []).map((s) => ({
-        label: s.label,
-        before: (s.before ?? []).map(loadTile),
-        after: (s.after ?? []).map(loadTile),
-        notes: s.notes,
+      const screens = rawScreens.map((s) => ({
+        label: s?.label,
+        before: (Array.isArray(s?.before) ? s.before : []).map(loadTile),
+        after: (Array.isArray(s?.after) ? s.after : []).map(loadTile),
+        notes: s?.notes,
       }));
-      const designs = (job.designs ?? []).map((d) => ({ name: d.name, ...loadTile(d) }));
+      const designs = rawDesigns.map((d) => ({ name: d?.name, ...loadTile(d) }));
       let budget = flags["budget-json"] ? readBoundedJson(flags["budget-json"], "budget JSON") : job.budget ?? null;
       if (budget === null && job.useModelBudget !== false) {
         budget = await (deps.loadBudget ?? loadModelBudgetSnapshot)();
