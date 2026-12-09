@@ -1364,24 +1364,36 @@ export function decodeHtmlEntities(input, { inAttribute = true } = {}) {
 const NON_SCRIPT_MIME_TYPES = new Set(["application/ld+json", "application/json", "text/template", "text/html"]);
 const HTML_RAW_SKIP_TAGS = new Set(["title", "textarea", "xmp", "noembed", "noframes", "iframe"]);
 const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
-const FOREIGN_HTML_INTEGRATION_TAGS = new Set([
-  "foreignobject",
-  "desc",
-  "title",
-  "mi",
-  "mo",
-  "mn",
-  "ms",
-  "mtext",
-  "annotation-xml",
-]);
+const SVG_HTML_INTEGRATION_TAGS = new Set(["foreignobject", "desc", "title"]);
+const MATH_TEXT_INTEGRATION_TAGS = new Set(["mi", "mo", "mn", "ms", "mtext"]);
+const ANNOTATION_XML_HTML_ENCODINGS = new Set(["text/html", "application/xhtml+xml"]);
 const FOREIGN_BREAKOUT_TAGS = new Set([
   "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em",
   "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing",
   "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike",
   "sub", "sup", "table", "tt", "u", "ul", "var",
 ]);
+const FOREIGN_BREAKOUT_END_TAGS = new Set(["p", "br"]);
 const MAX_SRCDOC_DEPTH = 3;
+
+function findTagClose(html, fromPos) {
+  // WHATWG HTML §13.2.5.7/36: skip single/double-quoted attribute values inside ASCII-letter tags
+  const len = html.length;
+  let p = fromPos;
+  let q = null;
+  while (p < len) {
+    const ch = html[p];
+    if (q) {
+      if (ch === q) q = null;
+    } else if (ch === '"' || ch === "'") {
+      q = ch;
+    } else if (ch === ">") {
+      return p;
+    }
+    p += 1;
+  }
+  return -1;
+}
 
 function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
   const closeTag = `</${tagName}`;
@@ -1397,103 +1409,6 @@ function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
     searchFrom = afterPos;
   }
   return -1;
-}
-
-function readForeignTextElement(html, lowerHtml, tagName, fromPos) {
-  // WHATWG HTML §13.2.6.5 & XML SVG: foreign <style>/<script> parse in Data/XML state
-  // (decoding Data-state HTML/XML character references outside <![CDATA[...]]>, preserving literal '<',
-  // yielding back on foreign breakout start tags or </svg>/</math>, and skipping comments & nested tags).
-  const len = html.length;
-  let out = "";
-  let i = fromPos;
-  while (i < len) {
-    const lt = html.indexOf("<", i);
-    if (lt === -1) {
-      out += decodeHtmlEntities(html.slice(i), { inAttribute: false });
-      return { text: out, next: len };
-    }
-    if (lt > i) {
-      out += decodeHtmlEntities(html.slice(i, lt), { inAttribute: false });
-    }
-    if (html.startsWith("<![CDATA[", lt)) {
-      const end = html.indexOf("]]>", lt + 9);
-      if (end === -1) {
-        out += html.slice(lt + 9);
-        return { text: out, next: len };
-      }
-      out += html.slice(lt + 9, end);
-      i = end + 3;
-      continue;
-    }
-    if (html.startsWith("<!--", lt)) {
-      if (html[lt + 4] === ">") {
-        i = lt + 5;
-        continue;
-      }
-      if (html[lt + 4] === "-" && html[lt + 5] === ">") {
-        i = lt + 6;
-        continue;
-      }
-      const endStd = html.indexOf("-->", lt + 4);
-      const endBang = html.indexOf("--!>", lt + 4);
-      if (endStd === -1 && endBang === -1) return { text: out, next: len };
-      if (endBang !== -1 && (endStd === -1 || endBang < endStd)) i = endBang + 4;
-      else i = endStd + 3;
-      continue;
-    }
-    const nextCh = html[lt + 1];
-    if (!nextCh || !/[A-Za-z/!?]/.test(nextCh)) {
-      // Literal '<' in Data state (e.g. `if (1 < 2)`)
-      out += "<";
-      i = lt + 1;
-      continue;
-    }
-    if (nextCh === "/") {
-      let cPos = lt + 2;
-      while (cPos < len && /[A-Za-z0-9:-]/.test(html[cPos])) cPos += 1;
-      const closeName = html.slice(lt + 2, cPos).toLowerCase();
-      if (closeName === tagName && (cPos >= len || /[\t\n\f\r />]/.test(html[cPos]))) {
-        const gt = html.indexOf(">", cPos);
-        return { text: out, next: gt === -1 ? len : gt + 1 };
-      }
-      if (FOREIGN_ROOT_TAGS.has(closeName) && (cPos >= len || /[\t\n\f\r />]/.test(html[cPos]))) {
-        // Parent </svg> or </math> closes the foreign element; let scanHtmlDocument process it
-        return { text: out, next: lt };
-      }
-      const gt = html.indexOf(">", lt + 2);
-      i = gt === -1 ? len : gt + 1;
-      continue;
-    }
-    if (nextCh === "!" || nextCh === "?") {
-      const gt = html.indexOf(">", lt + 2);
-      i = gt === -1 ? len : gt + 1;
-      continue;
-    }
-    // Nested start tag `[A-Za-z]`
-    let nPos = lt + 1;
-    while (nPos < len && /[A-Za-z0-9:-]/.test(html[nPos])) nPos += 1;
-    const nestedName = html.slice(lt + 1, nPos).toLowerCase();
-    if (FOREIGN_BREAKOUT_TAGS.has(nestedName) && (nPos >= len || /[\t\n\f\r />]/.test(html[nPos]))) {
-      // HTML5 §13.2.6.5 foreign breakout tag pops foreign mode; let scanHtmlDocument process it
-      return { text: out, next: lt };
-    }
-    let p = nPos;
-    let q = null;
-    while (p < len) {
-      const ch = html[p];
-      if (q) {
-        if (ch === q) q = null;
-      } else if (ch === '"' || ch === "'") {
-        q = ch;
-      } else if (ch === ">") {
-        p += 1;
-        break;
-      }
-      p += 1;
-    }
-    i = p;
-  }
-  return { text: out, next: len };
 }
 
 function findScriptEndTag(html, lowerHtml, fromPos) {
@@ -1612,13 +1527,39 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
 
   const len = html.length;
   const lowerHtml = html.toLowerCase();
-  const modeStack = []; // entries: { mode: "foreign" | "html", tag: string }
-  const isForeignMode = () => modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign";
+  const modeStack = []; // entries: { mode: "foreign" | "html", ns?: "svg" | "math", tag: string }
+  const foreignTextFrames = []; // active foreign <style>/<script> Data-state buffers: { kind, modeDepth, chunks }
+  const topMode = () => (modeStack.length > 0 ? modeStack[modeStack.length - 1] : null);
+  const isForeignMode = () => topMode()?.mode === "foreign";
+  const appendForeignText = (text, decode) => {
+    if (!text || foreignTextFrames.length === 0) return;
+    const top = foreignTextFrames[foreignTextFrames.length - 1];
+    if (top.modeDepth === modeStack.length) {
+      top.chunks.push(decode ? decodeHtmlEntities(text, { inAttribute: false }) : text);
+    }
+  };
+  const flushForeignFrame = (frame) => {
+    if (!frame) return;
+    const body = frame.chunks.join("");
+    if (frame.kind === "style") inlineStyles.push(body);
+    else if (frame.kind === "script" && frame.shouldScanScript) inlineScripts.push(body);
+  };
+  const flushForeignFramesAbove = (maxDepth) => {
+    while (foreignTextFrames.length > 0 && foreignTextFrames[foreignTextFrames.length - 1].modeDepth > maxDepth) {
+      flushForeignFrame(foreignTextFrames.pop());
+    }
+  };
   let i = 0;
 
   while (i < len) {
     const lt = html.indexOf("<", i);
-    if (lt === -1) break;
+    if (lt === -1) {
+      if (i < len) appendForeignText(html.slice(i), true);
+      break;
+    }
+    if (lt > i) {
+      appendForeignText(html.slice(i, lt), true);
+    }
 
     // HTML5 comment: abrupt-closing `<!-->` / `<!--->` plus `-->` and `--!>`
     if (html.startsWith("<!--", lt)) {
@@ -1645,6 +1586,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     // WHATWG HTML §13.2.5.42: CDATA sections inside foreign content (<svg>/<math>) end only at `]]>`
     if (isForeignMode() && html.startsWith("<![CDATA[", lt)) {
       const endCdata = html.indexOf("]]>", lt + 9);
+      const cdataText = endCdata === -1 ? html.slice(lt + 9) : html.slice(lt + 9, endCdata);
+      appendForeignText(cdataText, false);
       i = endCdata === -1 ? len : endCdata + 3;
       continue;
     }
@@ -1652,16 +1595,35 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     // Doctype / declaration / closing tag
     const nextCh = html[lt + 1];
     if (!nextCh || nextCh === "!" || nextCh === "?" || nextCh === "/") {
-      if (nextCh === "/") {
+      if (nextCh === "/" && lt + 2 < len && /[A-Za-z]/.test(html[lt + 2])) {
         let cPos = lt + 2;
         while (cPos < len && /[A-Za-z0-9:-]/.test(html[cPos])) cPos += 1;
         const closeName = html.slice(lt + 2, cPos).toLowerCase();
-        for (let s = modeStack.length - 1; s >= 0; s -= 1) {
-          if (modeStack[s].tag === closeName) {
-            modeStack.length = s;
+        // Close matching foreign <style>/<script> frame if open at current foreign depth
+        for (let f = foreignTextFrames.length - 1; f >= 0; f -= 1) {
+          if (foreignTextFrames[f].kind === closeName && foreignTextFrames[f].modeDepth === modeStack.length) {
+            while (foreignTextFrames.length > f) flushForeignFrame(foreignTextFrames.pop());
             break;
           }
         }
+        // WHATWG HTML §13.2.6.5: </p> and </br> pop foreign mode back to HTML
+        if (isForeignMode() && FOREIGN_BREAKOUT_END_TAGS.has(closeName)) {
+          while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
+            modeStack.pop();
+          }
+          flushForeignFramesAbove(modeStack.length);
+        } else {
+          for (let s = modeStack.length - 1; s >= 0; s -= 1) {
+            if (modeStack[s].tag === closeName) {
+              modeStack.length = s;
+              flushForeignFramesAbove(modeStack.length);
+              break;
+            }
+          }
+        }
+        const gt = findTagClose(html, cPos);
+        i = gt === -1 ? len : gt + 1;
+        continue;
       }
       const gt = html.indexOf(">", lt + 1);
       i = gt === -1 ? len : gt + 1;
@@ -1670,6 +1632,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
 
     // HTML5 §13.2.5.6: a start tag must begin with an ASCII letter; '<1', '<-', '<:' stay in data state
     if (!/[A-Za-z]/.test(nextCh)) {
+      appendForeignText("<", false);
       i = lt + 1;
       continue;
     }
@@ -1829,33 +1792,45 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     }
 
     // WHATWG HTML5 §13.2.6.5 foreign content mode transitions:
-    // - Breakout start tags inside foreign content pop foreign mode back to HTML.
-    // - <svg>/<math> push foreign mode; HTML integration points (<foreignObject>, <desc>, <title>, ...)
-    //   re-enter HTML mode until their matching closing tag.
-    if (isForeignMode() && FOREIGN_BREAKOUT_TAGS.has(tagName)) {
+    // - Breakout start tags (plus <font> with color/face/size) pop foreign mode back to HTML.
+    // - <svg>/<math> push namespace-tagged foreign mode.
+    // - Namespace-specific HTML integration points re-enter HTML mode until their closing tag:
+    //   SVG: <foreignObject>, <desc>, <title>
+    //   MathML: <mi>, <mo>, <mn>, <ms>, <mtext>, plus <annotation-xml> with HTML/XHTML encoding.
+    const isFontBreakout =
+      tagName === "font" && ("color" in attrs || "face" in attrs || "size" in attrs);
+    if (isForeignMode() && (FOREIGN_BREAKOUT_TAGS.has(tagName) || isFontBreakout)) {
       while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
         modeStack.pop();
       }
+      flushForeignFramesAbove(modeStack.length);
     }
-    const inForeign = isForeignMode();
+    const curMode = topMode();
+    const inForeign = curMode?.mode === "foreign";
     if (FOREIGN_ROOT_TAGS.has(tagName) && !selfClosing) {
-      modeStack.push({ mode: "foreign", tag: tagName });
-    } else if (inForeign && FOREIGN_HTML_INTEGRATION_TAGS.has(tagName) && !selfClosing) {
-      modeStack.push({ mode: "html", tag: tagName });
+      modeStack.push({ mode: "foreign", ns: tagName, tag: tagName });
+    } else if (inForeign && !selfClosing) {
+      const entersHtml =
+        (curMode.ns === "svg" && SVG_HTML_INTEGRATION_TAGS.has(tagName)) ||
+        (curMode.ns === "math" &&
+          (MATH_TEXT_INTEGRATION_TAGS.has(tagName) ||
+            (tagName === "annotation-xml" &&
+              ANNOTATION_XML_HTML_ENCODINGS.has(String(attrs.encoding ?? "").trim().toLowerCase()))));
+      if (entersHtml) {
+        modeStack.push({ mode: "html", tag: tagName });
+      }
     }
 
-    // Raw text content for <style>, <script>, and HTML5 RCDATA/rawtext elements.
-    // Inside foreign content (<svg>/<math>), self-closing tags (e.g. <title/>, <style/>,
-    // <script/>) and SVG <title> do not enter HTML raw-text skipping.
+    // Foreign <style>/<script> parse in Data state: push a frame so text & CDATA are collected
+    // while nested elements (including child <script>, <foreignObject>, <iframe>, breakout tags)
+    // continue through scanHtmlDocument normally.
     const isStyleOrScript = (tagName === "style" || tagName === "script") && !(inForeign && selfClosing);
     const isRawSkip = !inForeign && HTML_RAW_SKIP_TAGS.has(tagName);
     if (isStyleOrScript && inForeign) {
-      const foreignRes = readForeignTextElement(html, lowerHtml, tagName, pos);
       const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
       const shouldScanScript = !attrs.src && !NON_SCRIPT_MIME_TYPES.has(scriptType);
-      if (tagName === "style") inlineStyles.push(foreignRes.text);
-      else if (shouldScanScript) inlineScripts.push(foreignRes.text);
-      i = foreignRes.next;
+      foreignTextFrames.push({ kind: tagName, modeDepth: modeStack.length, shouldScanScript, chunks: [] });
+      i = pos;
       continue;
     }
     if (isStyleOrScript || isRawSkip) {
@@ -1875,13 +1850,15 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
         i = len;
         continue;
       }
-      const gt = html.indexOf(">", closeIdx + closeTagLen);
+      const gt = findTagClose(html, closeIdx + closeTagLen);
       i = gt === -1 ? len : gt + 1;
       continue;
     }
 
     i = pos;
   }
+
+  flushForeignFramesAbove(-1);
 
   return { resourceUrls, anchorUrls, inlineStyles, inlineScripts, initialRefs, fontLinkRefs, stylesheetLinkRefs };
 }
