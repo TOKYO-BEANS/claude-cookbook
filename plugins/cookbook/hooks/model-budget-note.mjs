@@ -31,7 +31,7 @@ try {
   const id = input?.session_id;
   // A subagent's events are not the thread's: only the main session is told, and only it marks the advice as said.
   if (EVENTS.includes(event) && typeof id === "string" && SESSION.test(id) && !input.agent_id) {
-    const { RULES, advice, decide, readUsage } = await import(new URL("../skills/cookbook/scripts/model-budget.mjs", import.meta.url));
+    const { DEFAULT_MODELS, RULES, advice, decide, readUsage } = await import(new URL("../skills/cookbook/scripts/model-budget.mjs", import.meta.url));
     const sessions = join(homedir(), ".local", "share", "model-budget", "sessions");
     const seenFile = join(sessions, `${id}.json`);
     let seen = null;
@@ -48,6 +48,7 @@ try {
     const now = Date.now();
     // Only a session start may read over the network; a prompt or a tool event uses a saved reading.
     const r = await readUsage({ now, cacheOnly: event !== "SessionStart" });
+    const models = r.models ?? DEFAULT_MODELS;
     let text = "";
     // Only the advice goes into the session: no usage figures, times, counts or error text.
     if (!r.usage) {
@@ -58,10 +59,15 @@ try {
         writeFileSync(seenFile, JSON.stringify({ key: "unknown", at: now }));
       }
     } else {
-      const d = decide(r.usage, now);
+      const d = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models });
       // Every input of the advice text is in the key, so a change of advice is always said.
-      const key = [d.model, d.redeem?.id ?? "", d.wait?.until ?? "", d.held ? "held" : ""].join("|");
-      const said = advice(d);
+      // Extra fields are appended only when failover or a non-default newest-sibling slug applies.
+      const base = [d.model, d.redeem?.id ?? "", d.wait?.until ?? "", d.held ? "held" : ""];
+      const defSlug = DEFAULT_MODELS[d.model]?.model;
+      const customSlug = d.target?.model && d.target.model !== defSlug ? d.target.model : "";
+      const extra = [d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "", customSlug, d.model === "wait" && d.gemini?.drained ? "both" : ""].filter(Boolean);
+      const key = [...base, ...extra].join("|");
+      const said = advice(d, models);
       const resets = r.usage.resetsRead === true;
       // T3 Code's file has the list of banked resets only in the minutes its own read of them got
       // through (none for ten minutes and more at times), and the script saves no copy: that file

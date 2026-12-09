@@ -3,12 +3,14 @@
 // plainly Claude, the Codex start check must pass (skills/cookbook/scripts/
 // codex-start-check.mjs, recipes/codex.md). A start it refuses, cannot check or cannot read
 // is denied. Its words are fixed: nothing from the brief, the checkout or GitHub is repeated.
+import { lstatSync, readFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { REASONS, checkStart, plainRepoName } from "../skills/cookbook/scripts/codex-start-check.mjs";
 
 export const DENIALS = {
   refused: "Codex is not started here:",
   brief: "Codex is not started: the brief needs exactly one line of the form Repository: TOKYO-BEANS/<name>, at the start of a line, with the plain repository name from the task.",
-  checkout: "Not started: an agent that is not plainly Claude starts only in this thread's own checkout, where it can be checked first. So no separate worktree, other project or other machine, not through t3_thread_launch, and no call with a field this hook does not know.",
+  checkout: "Not started: an agent that is not plainly Claude starts only in a checked TOKYO-BEANS/* checkout (no other project, other machine, scratch folder, unchecked worktree, or unknown field; t3_thread_launch is allowed only for Antigravity on this checked checkout or origin/main with startFromOrigin: true).",
   unread: "Codex is not started: the start check's hook could not read this call.",
   fallback: "A piece this stops goes to a cookbook:review subagent (recipes/codex.md).",
 };
@@ -30,30 +32,9 @@ const THREAD_KEYS = ["prompt", "target", "title", "runtimeMode", "interactionMod
 const LAUNCH_KEYS = ["title", "message", "attachments", "clientRequestId", "delegatedFrom", "environmentId", "interactionMode", "modelSelection", "projectId", "runtimeMode", "scratch", "workspaceStrategy"];
 const onlyKeys = (object, keys) => Object.keys(object).every((key) => keys.includes(key));
 
-// The agents one call would start: who runs each, its brief, whether the call holds known
-// keys only, and whether it runs in this thread's own checkout.
-function startsOf(tool, toolInput) {
-  if (!isObject(toolInput)) throw new Unread();
-  if (tool === "delegate_task") {
-    const shared = toolInput.isolation === undefined || toolInput.isolation === "shared";
-    return [{ target: toolInput.target, brief: toolInput.task, known: onlyKeys(toolInput, DELEGATE_KEYS), here: shared }];
-  }
-  if (tool === "create_threads") {
-    if (!Array.isArray(toolInput.threads) || !toolInput.threads.every(isObject)) throw new Unread();
-    const known = onlyKeys(toolInput, BATCH_KEYS);
-    return toolInput.threads.map((t) => ({ target: t.target, brief: t.prompt, known: known && onlyKeys(t, THREAD_KEYS), here: true }));
-  }
-  // modelSelection names the same things under its own keys. With any other key in it the
-  // selection is passed on as it is, and plainlyClaude refuses it for that key.
-  const selection = toolInput.modelSelection;
-  const plain = isObject(selection) && Object.keys(selection).every((key) => ["provider", "instanceId", "model", "options"].includes(key));
-  const target = plain ? { providerInstanceId: selection.instanceId, driverKind: selection.provider, model: selection.model } : selection;
-  return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here: false }];
-}
-
 // Only a target that names nothing (it inherits this Claude session) or names Claude and a
-// Claude model is left alone. Everything else is treated as Codex, and so is a target with a
-// key this hook does not know: it may name a provider.
+// Claude model is left alone. Everything else is treated as non-Claude, and so is a target
+// with a key this hook does not know: it may name a provider.
 const TARGET_KEYS = new Set(["providerInstanceId", "driverKind", "model", "options", "environmentId", "projectId"]);
 function plainlyClaude(target) {
   if (!given(target)) return true;
@@ -61,6 +42,138 @@ function plainlyClaude(target) {
   const ids = [target.providerInstanceId, target.driverKind].filter(given);
   if (!ids.every((id) => typeof id === "string" && /^claudeAgent(_[0-9a-f-]{1,64})?$/.test(id))) return false;
   return !given(target.model) || (typeof target.model === "string" && /^claude-[a-z0-9.-]{1,60}$/.test(target.model));
+}
+
+// Antigravity running a Gemini model (for automatic Claude->Gemini failover via t3_thread_launch).
+function plainlyAntigravity(target) {
+  if (!isObject(target) || !Object.keys(target).every((key) => TARGET_KEYS.has(key))) return false;
+  const ids = [target.providerInstanceId, target.driverKind].filter(given);
+  if (!ids.length || !ids.every((id) => typeof id === "string" && /^antigravity(_[0-9a-f-]{1,64})?$/.test(id))) return false;
+  return !given(target.model) || (typeof target.model === "string" && /^gemini-[a-z0-9.-]{1,60}$/.test(target.model));
+}
+
+function normPath(p) {
+  if (typeof p !== "string" || !p) return null;
+  const win = /^[A-Za-z]:[\\/]/.test(p);
+  if (!win && !isAbsolute(p)) return null;
+  const out = [];
+  for (const seg of p.replace(/\\/g, "/").split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return null;
+    out.push(seg);
+  }
+  return win ? out.join("/").toLowerCase() : `/${out.join("/")}`;
+}
+
+const SAFE_ORIGIN_REF = /^origin\/(main|master|HEAD)$/;
+const SAFE_BRANCH = /^[A-Za-z0-9._/-]{1,120}$/;
+
+function allowedAntigravityWorkspace(ws, checkout) {
+  if (ws === undefined) return { ok: true, kind: "root" };
+  if (!isObject(ws)) return { ok: false };
+  if (ws.type === "root") return onlyKeys(ws, ["type"]) ? { ok: true, kind: "root" } : { ok: false };
+  if (ws.type === "existing_worktree") {
+    if (!onlyKeys(ws, ["type", "worktreePath"])) return { ok: false };
+    const a = normPath(ws.worktreePath);
+    const b = normPath(checkout);
+    return a !== null && b !== null && a === b ? { ok: true, kind: "existing" } : { ok: false };
+  }
+  if (ws.type === "worktree") {
+    if (!onlyKeys(ws, ["type", "baseRef", "startFromOrigin", "branch"])) return { ok: false };
+    if (ws.startFromOrigin !== true || typeof ws.baseRef !== "string" || !SAFE_ORIGIN_REF.test(ws.baseRef)) return { ok: false };
+    if (ws.branch !== undefined) {
+      if (typeof ws.branch !== "string" || !SAFE_BRANCH.test(ws.branch) || ws.branch.includes("..") || ws.branch.startsWith("/") || ws.branch.startsWith("-") || ws.branch.endsWith("/")) {
+        return { ok: false };
+      }
+    }
+    return { ok: true, kind: "origin-worktree" };
+  }
+  return { ok: false };
+}
+
+// Inspect .git on disk (walking up from checkout, without executing git) to locate the
+// main checkout root of a linked worktree and its common gitDir. Returns null when checkout
+// does not exist on disk (e.g. unit test synthetic paths); returns { invalid: true } on a
+// symlink, missing .git inside an existing folder, or malformed gitfile.
+export function inspectGit(checkout) {
+  if (!lstatSync(checkout, { throwIfNoEntry: false })) return null;
+  let dir = resolve(checkout);
+  while (true) {
+    const dotGit = join(dir, ".git");
+    const st = lstatSync(dotGit, { throwIfNoEntry: false });
+    if (st) {
+      if (st.isDirectory()) return { gitDir: dotGit, mainRoot: dir };
+      if (!st.isFile() || st.size > 4096) return { invalid: true };
+      const text = readFileSync(dotGit, "utf8");
+      const m = /^gitdir:\s*(.+?)\r?\n?$/.exec(text);
+      if (!m) return { invalid: true };
+      const raw = m[1].trim();
+      const gitdir = isAbsolute(raw) ? resolve(raw) : resolve(dir, raw);
+      const worktreesDir = dirname(gitdir);
+      const commonDir = dirname(worktreesDir);
+      if (basename(worktreesDir) !== "worktrees" || basename(commonDir) !== ".git") return { invalid: true };
+      const cst = lstatSync(commonDir, { throwIfNoEntry: false });
+      if (!cst || !cst.isDirectory()) return { invalid: true };
+      return { gitDir: commonDir, mainRoot: dirname(commonDir) };
+    }
+    const parent = dirname(dir);
+    if (parent === dir) return { invalid: true };
+    dir = parent;
+  }
+}
+
+// Read the [remote "origin"] url from gitDir/config without running git. Returns null on
+// missing/ambiguous config or non-plain file.
+export function readOriginUrl(gitDir) {
+  const cfg = join(gitDir, "config");
+  const st = lstatSync(cfg, { throwIfNoEntry: false });
+  if (!st || !st.isFile() || st.size > 262144) return null;
+  let inOrigin = false;
+  const urls = [];
+  for (const raw of readFileSync(cfg, "utf8").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#") || line.startsWith(";")) continue;
+    const sec = /^\[([^\]]+)\]$/.exec(line);
+    if (sec) {
+      inOrigin = /^remote\s+"origin"$/.test(sec[1].trim());
+      continue;
+    }
+    if (inOrigin) {
+      const m = /^url\s*=\s*(.+)$/.exec(line);
+      if (m) urls.push(m[1].trim());
+    }
+  }
+  return urls.length === 1 ? urls[0] : null;
+}
+
+const originMatchesRepo = (url, repo) => {
+  if (typeof url !== "string") return false;
+  const m = /^(?:https:\/\/github\.com\/|git@github\.com:)TOKYO-BEANS\/([A-Za-z0-9._-]+?)(?:\.git)?$/i.exec(url);
+  return m !== null && m[1] === repo && url.includes(`TOKYO-BEANS/${repo}`);
+};
+
+// The agents one call would start: who runs each, its brief, whether the call holds known
+// keys only, and whether it runs in this thread's own checkout (or an allowed Antigravity
+// t3_thread_launch workspace).
+function startsOf(tool, toolInput, checkout) {
+  if (!isObject(toolInput)) throw new Unread();
+  if (tool === "delegate_task") {
+    const shared = toolInput.isolation === undefined || toolInput.isolation === "shared";
+    return [{ target: toolInput.target, brief: toolInput.task, known: onlyKeys(toolInput, DELEGATE_KEYS), here: shared, launchWs: null }];
+  }
+  if (tool === "create_threads") {
+    if (!Array.isArray(toolInput.threads) || !toolInput.threads.every(isObject)) throw new Unread();
+    const known = onlyKeys(toolInput, BATCH_KEYS);
+    return toolInput.threads.map((t) => ({ target: t.target, brief: t.prompt, known: known && onlyKeys(t, THREAD_KEYS), here: true, launchWs: null }));
+  }
+  // modelSelection names the same things under its own keys. With any other key in it the
+  // selection is passed on as it is, and plainlyClaude/plainlyAntigravity refuse it for that key.
+  const selection = toolInput.modelSelection;
+  const plain = isObject(selection) && Object.keys(selection).every((key) => ["provider", "instanceId", "model", "options"].includes(key));
+  const target = plain ? { providerInstanceId: selection.instanceId, driverKind: selection.provider, model: selection.model } : selection;
+  const launchElsewhere = given(toolInput.environmentId) || given(toolInput.projectId) || (given(toolInput.scratch) && toolInput.scratch !== false);
+  const ws = !launchElsewhere && plainlyAntigravity(target) ? allowedAntigravityWorkspace(toolInput.workspaceStrategy, checkout) : { ok: false };
+  return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here: ws.ok, launchWs: ws.ok ? ws.kind : null }];
 }
 
 function repoOf(brief) {
@@ -85,22 +198,38 @@ function refusal(check, repo, checkout) {
 }
 
 // null: the call goes ahead. Otherwise the hook's output.
-export function decide({ input, env = {}, check = checkStart }) {
+export function decide({ input, env = {}, check = checkStart, readGit = inspectGit, readOrigin = readOriginUrl }) {
   try {
     if (!isObject(input) || typeof input.tool_name !== "string") throw new Unread();
     const tool = STARTERS.exec(input.tool_name)?.[1];
     if (!tool) return null;
+    const checkout = [env.CLAUDE_PROJECT_DIR, input.cwd].find((dir) => typeof dir === "string" && dir !== "");
     let note = false;
-    const answers = new Map(); // one check per repository in a call, however many threads name it
-    for (const start of startsOf(tool, input.tool_input)) {
+    const answers = new Map(); // one check per (repo, checkout) pair
+    const checkDir = (repo, dir) => {
+      const k = `${repo}\0${dir}`;
+      if (!answers.has(k)) answers.set(k, refusal(check, repo, dir));
+      return answers.get(k);
+    };
+    for (const start of startsOf(tool, input.tool_input, checkout)) {
       if (start.known && plainlyClaude(start.target)) continue;
       const elsewhere = isObject(start.target) && (given(start.target.environmentId) || given(start.target.projectId));
-      const checkout = [env.CLAUDE_PROJECT_DIR, input.cwd].find((dir) => typeof dir === "string" && dir !== "");
       if (elsewhere || !start.known || !start.here || !checkout) return deny(DENIALS.checkout);
       const repo = repoOf(start.brief);
       if (repo === null) return deny(DENIALS.brief);
-      if (!answers.has(repo)) answers.set(repo, refusal(check, repo, checkout));
-      const answer = answers.get(repo);
+      if (start.launchWs === "root" || start.launchWs === "origin-worktree") {
+        const gitInfo = readGit(checkout);
+        if (gitInfo?.invalid) return deny(DENIALS.checkout);
+        if (start.launchWs === "origin-worktree" && gitInfo) {
+          if (!originMatchesRepo(readOrigin(gitInfo.gitDir), repo)) return deny(DENIALS.checkout);
+        }
+        if (start.launchWs === "root" && gitInfo && normPath(gitInfo.mainRoot) !== normPath(checkout)) {
+          const rootAns = checkDir(repo, gitInfo.mainRoot);
+          if (!rootAns.ok) return deny(rootAns.why);
+          note ||= rootAns.note === true;
+        }
+      }
+      const answer = checkDir(repo, checkout);
       if (!answer.ok) return deny(answer.why);
       note ||= answer.note === true;
     }

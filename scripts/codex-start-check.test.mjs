@@ -1026,3 +1026,105 @@ test("only registered linked worktrees under top-level .claude/worktrees ignored
     refused(check(s, {}, { sha, origin: s.checkout }), "differs");
   }
 });
+
+test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* checkouts and safe workspace strategies", (t) => {
+  const agModel = { provider: "antigravity", instanceId: "antigravity", model: "gemini-4-neon", options: { thought_level: "high" } };
+  const agNewer = { instanceId: "antigravity", model: "gemini-5-neon", options: { thought_level: "high" } };
+
+  // Allowed workspace strategies on synthetic checkout: omitted, root, existing_worktree (same path), origin/main worktree with startFromOrigin: true
+  const allowed = [
+    { title: "Takeover", message: BRIEF, modelSelection: agModel },
+    { title: "Takeover", message: BRIEF, modelSelection: agNewer, workspaceStrategy: { type: "root" } },
+    { title: "Takeover", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/work/checkout" } },
+    { title: "Takeover", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:\\work\\checkout\\" } },
+    { title: "Takeover", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true, branch: "feat/gemini-takeover" } },
+    { title: "Takeover", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/HEAD", startFromOrigin: true } },
+    { title: "Takeover", message: BRIEF, modelSelection: agModel, scratch: false, runtimeMode: "full-access", interactionMode: "default" },
+  ];
+  for (const toolInput of allowed) {
+    const { out, check } = gate(hookInput("t3_thread_launch", toolInput));
+    assert.equal(out, null, JSON.stringify(toolInput));
+    assert.deepEqual(check.calls, [{ repo: "claude-cookbook", checkout: "C:/work/checkout" }]);
+  }
+
+  // Passes NOTE when Cookbook differs
+  const noteRes = gate(hookInput("t3_thread_launch", { title: "Takeover", message: BRIEF, modelSelection: agModel }), spy(() => ({ start: true, cookbook: "differs" })));
+  assert.deepEqual(noteRes.out, { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: NOTE } });
+
+  // Denied when Repository line is missing or not TOKYO-BEANS/<plain>
+  for (const message of ["Takeover with no repo.", "Repository: OTHER-ORG/foo", "Repository: TOKYO-BEANS/a\nRepository: TOKYO-BEANS/b"]) {
+    const { out, check } = gate(hookInput("t3_thread_launch", { title: "Takeover", message, modelSelection: agModel }));
+    denied(out, DENIALS.brief);
+    assert.deepEqual(check.calls, []);
+  }
+
+  // Denied when codex-start-check refuses
+  const ref = gate(hookInput("t3_thread_launch", { title: "Takeover", message: BRIEF, modelSelection: agModel }), spy(() => ({ start: false, reason: "differs" })));
+  denied(ref.out, `${DENIALS.refused} ${REASONS.differs}.`);
+
+  // Denied on unsafe workspace, other project/machine, scratch, non-Gemini model, missing provider, or unknown fields
+  const blocked = [
+    { title: "t", message: BRIEF, modelSelection: agModel, environmentId: "laptop" },
+    { title: "t", message: BRIEF, modelSelection: agModel, projectId: "other-project" },
+    { title: "t", message: BRIEF, modelSelection: agModel, scratch: true },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/work/other" } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/work/checkout/../other" } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree" } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: false } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "untrusted-fork-branch", startFromOrigin: true } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true, repositories: [{ path: "." }] } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true, branch: "../evil" } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true, unknownField: 1 } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "root", extra: 1 } },
+    { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "claude-opus-5-5" } },
+    { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "gpt-6-astra" } },
+    { title: "t", message: BRIEF, modelSelection: { model: "gemini-4-neon" } },
+    { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "gemini-4-neon", extra: true } },
+    { title: "t", message: BRIEF, modelSelection: agModel, unknownTopLevel: true },
+  ];
+  for (const toolInput of blocked) {
+    const { out, check } = gate(hookInput("t3_thread_launch", toolInput));
+    denied(out, DENIALS.checkout);
+    assert.deepEqual(check.calls, [], JSON.stringify(toolInput));
+  }
+
+  // Real git repo: origin-worktree verifies [remote "origin"] points to TOKYO-BEANS/<repo>
+  const s = scene(t);
+  git(s.checkout, "remote", "add", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+  const okOrigin = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } }),
+    spy(),
+    { CLAUDE_PROJECT_DIR: s.checkout },
+  );
+  assert.equal(okOrigin.out, null);
+
+  git(s.checkout, "remote", "set-url", "origin", "https://github.com/evil-org/claude-cookbook.git");
+  const badOrigin = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } }),
+    spy(),
+    { CLAUDE_PROJECT_DIR: s.checkout },
+  );
+  denied(badOrigin.out, DENIALS.checkout);
+  assert.deepEqual(badOrigin.check.calls, []);
+
+  // Real linked worktree: launching with omitted/root workspaceStrategy checks BOTH worktree and main root
+  git(s.checkout, "remote", "set-url", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+  const wt = join(s.root, "linked-wt");
+  git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+  const bothChecked = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel }),
+    spy(),
+    { CLAUDE_PROJECT_DIR: wt },
+  );
+  assert.equal(bothChecked.out, null);
+  assert.deepEqual(bothChecked.check.calls, [
+    { repo: "claude-cookbook", checkout: s.checkout },
+    { repo: "claude-cookbook", checkout: wt },
+  ]);
+  const dirtyRoot = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel }),
+    spy(({ checkout }) => (checkout === s.checkout ? { start: false, reason: "differs" } : passing())),
+    { CLAUDE_PROJECT_DIR: wt },
+  );
+  denied(dirtyRoot.out, `${DENIALS.refused} ${REASONS.differs}.`);
+});

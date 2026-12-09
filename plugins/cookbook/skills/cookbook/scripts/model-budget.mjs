@@ -42,6 +42,107 @@ const time = (v) => {
 const GRANT_ID = /^[a-z0-9_-]{1,40}$/;
 const KINDS = ["session", "fable", "weekly", "full"]; // smallest first
 
+export const DEFAULT_MODELS = Object.freeze({
+  fable: Object.freeze({ providerInstanceId: "claudeAgent", model: "claude-fable-5-2", label: "Fable 5.2 high", options: Object.freeze({ effort: "high" }) }),
+  opus: Object.freeze({ providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: Object.freeze({ effort: "high" }) }),
+  gemini: Object.freeze({ providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: Object.freeze({ thought_level: "high" }) }),
+});
+
+const BANNED_GEMINI_TIERS = new Set(["carbon", "hydrogen", "flash", "lite", "mini", "nano", "orchestrator"]);
+const parseVer = (raw) => raw.split(/[.-]/).map((n) => Number.parseInt(n, 10));
+const cmpVer = (a, b) => {
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const diff = (a[i] ?? 0) - (b[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+};
+const supportsHigh = (entry, optionId) => {
+  const descriptors = entry?.capabilities?.optionDescriptors;
+  if (descriptors === undefined) return true;
+  if (!Array.isArray(descriptors)) return false;
+  const desc = descriptors.find((d) => d && typeof d === "object" && d.id === optionId);
+  return Boolean(desc && Array.isArray(desc.options) && desc.options.some((o) => o && typeof o === "object" && o.id === "high"));
+};
+
+function pickClaudeFamily(models, family, fallback) {
+  if (!Array.isArray(models)) return fallback;
+  const re = new RegExp(`^claude-${family}-(\\d{1,3}(?:[.-]\\d{1,3}){0,2})$`);
+  const candidates = [];
+  for (const entry of models) {
+    if (!entry || typeof entry !== "object" || entry.isCustom === true || typeof entry.slug !== "string") continue;
+    const m = re.exec(entry.slug);
+    if (!m || !supportsHigh(entry, "effort")) continue;
+    candidates.push({ slug: entry.slug, ver: parseVer(m[1]), legacy: entry.isLegacy === true });
+  }
+  if (!candidates.length) return fallback;
+  candidates.sort((a, b) => (a.legacy === b.legacy ? 0 : a.legacy ? 1 : -1) || cmpVer(b.ver, a.ver));
+  const best = candidates[0];
+  const title = family === "opus" ? "Opus" : "Fable";
+  return Object.freeze({
+    providerInstanceId: "claudeAgent",
+    model: best.slug,
+    label: `${title} ${best.ver.join(".")} high`,
+    options: Object.freeze({ effort: "high" }),
+  });
+}
+
+function pickGeminiFlagship(models, fallback) {
+  if (!Array.isArray(models)) return fallback;
+  const re = /^gemini-(\d{1,3}(?:[.-]\d{1,3}){0,2})-([a-z]{2,20})$/;
+  const candidates = [];
+  for (const entry of models) {
+    if (!entry || typeof entry !== "object" || entry.isCustom === true || typeof entry.slug !== "string") continue;
+    const m = re.exec(entry.slug);
+    if (!m) continue;
+    const tier = m[2];
+    if (BANNED_GEMINI_TIERS.has(tier) || (tier !== "neon" && entry.isDefault !== true)) continue;
+    if (!supportsHigh(entry, "thought_level")) continue;
+    candidates.push({ slug: entry.slug, ver: parseVer(m[1]), tier, legacy: entry.isLegacy === true, isDefault: entry.isDefault === true });
+  }
+  if (!candidates.length) return fallback;
+  candidates.sort(
+    (a, b) =>
+      (a.legacy === b.legacy ? 0 : a.legacy ? 1 : -1) ||
+      cmpVer(b.ver, a.ver) ||
+      (a.isDefault === b.isDefault ? 0 : b.isDefault ? 1 : -1) ||
+      (a.tier === "neon" ? -1 : b.tier === "neon" ? 1 : 0),
+  );
+  const best = candidates[0];
+  const tierLabel = `${best.tier[0].toUpperCase()}${best.tier.slice(1)}`;
+  return Object.freeze({
+    providerInstanceId: "antigravity",
+    model: best.slug,
+    label: `Gemini ${best.ver.join(".")} ${tierLabel} high`,
+    options: Object.freeze({ thought_level: "high" }),
+  });
+}
+
+// Resolve newest flagship sibling in each allowed family from T3 Code's provider caches,
+// falling back safely to DEFAULT_MODELS when a cache is absent or has no valid match.
+// Labels are derived purely from regex-validated slugs: never copied verbatim from JSON.
+export function resolveModels({ claudeJson = null, antigravityJson = null } = {}) {
+  return Object.freeze({
+    fable: pickClaudeFamily(claudeJson?.models, "fable", DEFAULT_MODELS.fable),
+    opus: pickClaudeFamily(claudeJson?.models, "opus", DEFAULT_MODELS.opus),
+    gemini: pickGeminiFlagship(antigravityJson?.models, DEFAULT_MODELS.gemini),
+  });
+}
+
+export function geminiStatus(g, now, models = DEFAULT_MODELS) {
+  if (!g) return { available: null, drained: null, why: "Gemini usage unknown", wait: null, target: models.gemini };
+  const weekSpent = g.week !== null && g.week.used >= RULES.stopAt && (g.week.resetsAt === null || g.week.resetsAt > now);
+  const sessionSpent = g.session !== null && g.session.used >= RULES.stopAt && (g.session.resetsAt === null || g.session.resetsAt > now);
+  if (weekSpent || sessionSpent) {
+    const resets = [weekSpent ? g.week.resetsAt : null, sessionSpent ? g.session.resetsAt : null].filter((v) => v !== null);
+    const until = resets.length ? Math.max(...resets) : null;
+    const why = weekSpent ? "Gemini weekly limit is spent" : "Gemini 5-hour limit is spent";
+    return { available: false, drained: true, why, wait: until !== null ? { until } : null, target: null };
+  }
+  return { available: true, drained: false, why: "Gemini has capacity", wait: null, target: models.gemini };
+}
+
 // A reset that gives weekly usage back is a Fable reset; else its declared type; else what it clears.
 const grantKind = (g) => {
   if (g.gives_back_weekly === true) return "fable";
@@ -85,7 +186,7 @@ export function parseUsage(json) {
   return { week, fable, session, grants, resetsRead: json?.cedar_ember?.eligible === true, credits: json?.extra_usage?.is_enabled === true };
 }
 
-export function decide(u, now) {
+export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) {
   const hoursLeft = (u.week.resetsAt - now) / HOUR;
   const pace = Math.max(0, Math.min(100, (1 - hoursLeft / WEEK_HOURS) * 100));
   const W = u.week.used;
@@ -118,21 +219,88 @@ export function decide(u, now) {
   }
 
   const warn = u.credits ? ["usage credits are on: a limit hit would be billed"] : [];
-  // Whether a limit every model shares is spent now: then nothing runs until a reset is redeemed.
+  // Whether a limit every Claude model shares is spent now: nothing runs on Claude until a reset is redeemed.
   const held = (S ?? 0) >= RULES.stopAt || W >= RULES.stopAt;
-  const out = (model, why, wait = null) => ({ model, why, redeem, wait, pace, warn, held });
-  if (redeem && redeem.kind !== "session") return out("fable", `the ${redeem.kind} reset refills Fable`);
-  if (W >= RULES.stopAt) return out("wait", "the week is spent", { until: u.week.resetsAt });
-  if (S !== null && S >= RULES.stopAt && !redeem) return out("wait", "the session window is spent", { until: u.session.resetsAt });
-  // With a Fable reset banked and time to use it, Fable is spent down to the redeem line.
+  const gem = geminiStatus(gemini, now, models);
+
+  let claudeModel, claudeWhy, claudeWait = null;
   const fableReset = hoursLeft >= RULES.redeemMinHours && grants.some((g) => g.kind === "fable");
-  if (F !== null && F >= RULES.fableSwitch && !fableReset) return out("opus", "the Fable share is nearly spent");
-  if (W > pace + RULES.paceMargin) return out("opus", "the week is ahead of pace");
-  if (F !== null && F > pace + RULES.paceMargin && !fableReset) return out("opus", "Fable is ahead of pace");
-  return out("fable", F === null ? "the week is on pace" : fableReset ? "a Fable reset is banked" : "Fable is on pace");
+  if (redeem && redeem.kind !== "session") {
+    claudeModel = "fable";
+    claudeWhy = `the ${redeem.kind} reset refills Fable`;
+  } else if (W >= RULES.stopAt) {
+    claudeModel = "wait";
+    claudeWhy = "the week is spent";
+    claudeWait = { until: u.week.resetsAt };
+  } else if (S !== null && S >= RULES.stopAt && !redeem) {
+    claudeModel = "wait";
+    claudeWhy = "the session window is spent";
+    claudeWait = { until: u.session.resetsAt };
+  } else if (F !== null && F >= RULES.fableSwitch && !fableReset) {
+    claudeModel = "opus";
+    claudeWhy = "the Fable share is nearly spent";
+  } else if (W > pace + RULES.paceMargin) {
+    claudeModel = "opus";
+    claudeWhy = "the week is ahead of pace";
+  } else if (F !== null && F > pace + RULES.paceMargin && !fableReset) {
+    claudeModel = "opus";
+    claudeWhy = "Fable is ahead of pace";
+  } else {
+    claudeModel = "fable";
+    claudeWhy = F === null ? "the week is on pace" : fableReset ? "a Fable reset is banked" : "Fable is on pace";
+  }
+
+  const claude = {
+    model: claudeModel,
+    available: claudeModel !== "wait" && !held,
+    why: claudeWhy,
+    wait: claudeWait,
+    target: claudeModel === "wait" ? null : models[claudeModel],
+  };
+
+  let model = claudeModel;
+  let why = claudeWhy;
+  let wait = claudeWait;
+  let target = claude.target;
+  let failover = null;
+
+  if (claudeModel === "wait") {
+    if (gem.available === true) {
+      model = "gemini";
+      why = `${claudeWhy}; Gemini has capacity`;
+      wait = null;
+      target = models.gemini;
+      failover = {
+        from: "claudeAgent",
+        to: "antigravity",
+        model: models.gemini.model,
+        label: models.gemini.label,
+        options: models.gemini.options,
+        scope: "tokyo-beans-only",
+        why: `${claudeWhy}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`,
+      };
+    } else if (gem.drained === true) {
+      model = "wait";
+      why = `both Claude and Gemini are spent (${claudeWhy}; ${gem.why})`;
+      const until = gem.wait?.until != null ? Math.min(claudeWait.until, gem.wait.until) : claudeWait.until;
+      wait = { until, claudeUntil: claudeWait.until, geminiUntil: gem.wait?.until ?? null };
+      target = null;
+    }
+  } else if (gem.drained === true && !held) {
+    failover = {
+      from: "antigravity",
+      to: "claudeAgent",
+      model: models[claudeModel].model,
+      label: models[claudeModel].label,
+      options: models[claudeModel].options,
+      scope: "all",
+      why: `${gem.why}; fail over to ${models[claudeModel].label}`,
+    };
+  }
+
+  return { model, why, redeem, wait, pace, warn, held, target, failover, claude, gemini: gem, models };
 }
 
-const NAMES = { fable: "Fable 5.2 high", opus: "Opus 5.5 high" };
 const KIND_LABEL = { session: "session", fable: "Fable", weekly: "weekly", full: "full" };
 // To the nearest minute: a reset the answer gives as 09:59:59.9 is the 10:00 reset.
 const parts = (ms, timeZone) =>
@@ -141,14 +309,30 @@ const day = (ms, tz) => { const p = parts(ms, tz); return `${p.day} ${p.month}`;
 const stamp = (ms, tz) => { const p = parts(ms, tz); return `${p.day} ${p.month} ${p.hour}:${p.minute}`; };
 const weekday = (ms, tz) => `${parts(ms, tz).weekday} ${stamp(ms, tz)}`;
 
+const labelOf = (models, key) => (models?.[key] ?? DEFAULT_MODELS[key])?.label ?? key;
+
 // One line for a session: the reading, what to do, what is banked. Times are local.
-export function line(u, d, now, timeZone) {
+export function line(u, d, now, timeZone, geminiUsage = null) {
+  const M = d.models ?? DEFAULT_MODELS;
   const pct = (n) => `${Math.floor(n)}%`;
-  const reading = [`week ${pct(u.week.used)} used`, u.fable && `Fable ${pct(u.fable.used)} of its share`, u.session && `session ${pct(u.session.used)} used`, `pace ${pct(d.pace)}`].filter(Boolean).join(", ");
-  const use = d.model === "wait" ? `Nothing left: wait for ${weekday(d.wait.until, timeZone)}.` : null;
-  const act = d.redeem
-    ? `Redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset), then ${use ?? `use ${NAMES[d.model]}.`}`
-    : (use ?? `Use ${NAMES[d.model]}: ${d.why}.`);
+  const claudeReading = [`week ${pct(u.week.used)} used`, u.fable && `Fable ${pct(u.fable.used)} of its share`, u.session && `session ${pct(u.session.used)} used`, `pace ${pct(d.pace)}`].filter(Boolean).join(", ");
+  const gemParts = geminiUsage ? [geminiUsage.session && `5h ${pct(geminiUsage.session.used)}`, geminiUsage.week && `weekly ${pct(geminiUsage.week.used)}`].filter(Boolean) : [];
+  const reading = gemParts.length ? `${claudeReading}; Gemini ${gemParts.join(", ")}` : claudeReading;
+  let act;
+  if (d.redeem) {
+    const use = d.model === "wait" ? `Nothing left: wait for ${weekday(d.wait.until, timeZone)}.` : null;
+    act = `Redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset), then ${use ?? `use ${labelOf(M, d.model)}.`}`;
+  } else if (d.model === "gemini") {
+    const until = weekday(d.claude.wait.until, timeZone);
+    act = `Claude is spent (resets ${until}); fail over to ${labelOf(M, "gemini")} on TOKYO-BEANS/* repos (Claude-only/untrusted jobs wait for ${until}).`;
+  } else if (d.model === "wait" && d.gemini?.drained === true) {
+    act = `Both Claude and Gemini are spent: wait for ${weekday(d.wait.until, timeZone)}.`;
+  } else if (d.model === "wait") {
+    act = `Nothing left: wait for ${weekday(d.wait.until, timeZone)}.`;
+  } else {
+    const extra = d.failover?.from === "antigravity" ? ` Gemini is spent: fail over to ${labelOf(M, d.model)}.` : "";
+    act = `Use ${labelOf(M, d.model)}: ${d.why}.${extra}`;
+  }
   const live = u.grants.filter((g) => g.endsAt === null || g.endsAt > now);
   const banked = KINDS.flatMap((kind) => {
     const of = live.filter((g) => g.kind === kind);
@@ -161,15 +345,23 @@ export function line(u, d, now, timeZone) {
 }
 
 // What a hook may put into a session: the action only, with no figures, times or counts.
-export function advice(d) {
-  const then = d.model === "wait" ? "nothing runs until the reset" : `use ${NAMES[d.model]}`;
-  const until = d.held ? "until then nothing runs: stop at a safe point" : `until then use ${NAMES.opus}`;
+export function advice(d, models = null) {
+  const M = models ?? d.models ?? DEFAULT_MODELS;
+  const then = d.model === "wait" ? "nothing runs until the reset" : `use ${labelOf(M, d.model)}`;
+  const until = d.held ? "until then nothing runs: stop at a safe point" : `until then use ${labelOf(M, "opus")}`;
   if (d.redeem) return `Model budget: a banked ${KIND_LABEL[d.redeem.kind]} reset is worth using now: ask the owner to redeem it, and ${until}; after it, ${then}.`;
+  if (d.model === "gemini") return `Model budget: Claude is spent; fail over to ${labelOf(M, "gemini")} on TOKYO-BEANS/* repos via t3_thread_launch (Claude-only/untrusted jobs stop at a safe point).`;
+  if (d.model === "wait" && d.gemini?.drained === true) return "Model budget: both Claude and Gemini are spent until the reset. Stop at a safe point.";
   if (d.model === "wait") return "Model budget: nothing left until the reset. Stop at a safe point.";
-  return `Model budget: use ${NAMES[d.model]}.`;
+  if (d.failover?.from === "antigravity") return `Model budget: use ${labelOf(M, d.model)} (Gemini is spent; keep work on Claude).`;
+  return `Model budget: use ${labelOf(M, d.model)}.`;
 }
 
-export const unknownLine =(error) => `Model budget: unknown (${error}). Keep this thread's model.`;
+export const unknownLine = (error, gemini = null, models = DEFAULT_MODELS) => {
+  const base = `Model budget: unknown (${error}). Keep this thread's model.`;
+  if (gemini && gemini.available === true) return `${base} Gemini available: use ${labelOf(models, "gemini")} on TOKYO-BEANS/* repos.`;
+  return base;
+};
 
 const validUsage = (u) =>
   num(u?.week?.used) !== null && num(u?.week?.resetsAt) !== null && Array.isArray(u?.grants) &&
@@ -295,6 +487,30 @@ export function parseT3(json, now) {
   return { usage: { week, fable, session, grants: [], resetsRead: false, credits: windows.some((w) => w.id === "monthly_spend") }, at, resets, resetsAt };
 }
 
+// T3 Code's saved Antigravity reading (~/.t3/caches/antigravity.json): Gemini 5-hour and weekly
+// windows (`gemini-5h`, `gemini-weekly`), ignoring 3p-* buckets. Unsigned, same validation as
+// parseT3; returns null on any odd/unavailable/disabled/unauthenticated snapshot.
+export function parseAntigravity(json, now) {
+  if (!json || typeof json !== "object" || Array.isArray(json)) return null;
+  if (json.enabled === false || json.installed === false || json.auth?.status === "unauthenticated" || json.status === "error") return null;
+  const limits = json.usageLimits;
+  const at = time(limits?.checkedAt);
+  if (at === null || at > now + T3_AHEAD_MS || limits.unavailable !== undefined || !Array.isArray(limits.windows)) return null;
+  const windows = limits.windows.filter((w) => w && typeof w === "object" && typeof w.id === "string");
+  const parseWin = (w, maxFutureMs) => {
+    if (!w) return null;
+    const used = percent(w.usedPercent);
+    if (used === null) return undefined;
+    const resetsAt = w.resetsAt === undefined ? null : time(w.resetsAt);
+    if (w.resetsAt !== undefined && (resetsAt === null || resetsAt > now + maxFutureMs)) return undefined;
+    return { used, resetsAt };
+  };
+  const session = parseWin(windows.find((w) => w.id === "gemini-5h"), 24 * HOUR);
+  const week = parseWin(windows.find((w) => w.id === "gemini-weekly"), (WEEK_HOURS + 24) * HOUR);
+  if (session === undefined || week === undefined || (session === null && week === null)) return null;
+  return { usage: { session, week }, at };
+}
+
 // Whether a group is this user's alone: the system's own files list it once, with no member but
 // the user, and name no other user who has it as their own group. Ubuntu gives every user such
 // a group and a umask of 002, so T3 Code's file is written 664 there: writable by the group,
@@ -379,12 +595,12 @@ const readOwnFile = (file, accountFiles) => {
   }
 };
 
-const readT3 = (file, now, accountFiles) => {
+const readJsonFile = (file, accountFiles) => {
   // Two tries: a read that lands in the middle of T3 Code's own write finds half a file.
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const text = readOwnFile(file, accountFiles);
-      return text === null ? null : parseT3(JSON.parse(text), now);
+      return text === null ? null : JSON.parse(text);
     } catch (e) {
       if (!(e instanceof SyntaxError) || attempt) return null;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
@@ -399,15 +615,24 @@ const readT3 = (file, now, accountFiles) => {
 // stands and saved nowhere: T3 Code's file is not signed, so nothing it says goes into a file
 // the script signs. In the minutes that file has no list, and when its list is an hour old, the
 // resets are "not read"; the hook keeps a session's advice through those minutes
-// (hooks/model-budget-note.mjs). A failure is { error }; it is never a made-up reading and never
-// the cause's text.
-export async function readUsage({ home = homedir(), stateDir = join(home, ".local", "share", "model-budget"), t3File = join(home, ".t3", "caches", "claudeAgent.json"), accountFiles = ACCOUNT_FILES, now = Date.now(), fetchImpl = fetch, cacheOnly = false } = {}) {
+// (hooks/model-budget-note.mjs). Also reads T3 Code's Antigravity cache (when present, owned by
+// the user, and under an hour old) for Gemini usage limits and newest-sibling family resolution;
+// nothing from either T3 cache is saved to disk. A failure is { error }; it is never a made-up
+// reading and never the cause's text.
+export async function readUsage({ home = homedir(), stateDir = join(home, ".local", "share", "model-budget"), t3File = join(home, ".t3", "caches", "claudeAgent.json"), antigravityFile = join(home, ".t3", "caches", "antigravity.json"), accountFiles = ACCOUNT_FILES, now = Date.now(), fetchImpl = fetch, cacheOnly = false } = {}) {
+  const t3Json = readJsonFile(t3File, accountFiles);
+  const agJson = readJsonFile(antigravityFile, accountFiles);
+  const models = resolveModels({ claudeJson: t3Json, antigravityJson: agJson });
+  const parsedAg = agJson ? parseAntigravity(agJson, now) : null;
+  const gemini = parsedAg && now - parsedAg.at < RULES.staleMs ? parsedAg : null;
+
   const token = readToken(home);
-  if (!token) return { error: "no Claude sign-in found" };
-  const t3 = readT3(t3File, now, accountFiles);
+  if (!token) return { error: "no Claude sign-in found", gemini, models };
+  const t3 = t3Json ? parseT3(t3Json, now) : null;
   const r = await readFigures({ stateDir, token, t3, now, fetchImpl, cacheOnly });
-  if (!r.usage || r.usage.resetsRead === true || !t3 || t3.resets === null || now - t3.resetsAt >= RULES.staleMs) return r;
-  return { ...r, usage: { ...r.usage, grants: t3.resets, resetsRead: true }, resetsSeen: t3.resetsAt };
+  if (!r.usage) return { ...r, gemini, models };
+  if (r.usage.resetsRead === true || !t3 || t3.resets === null || now - t3.resetsAt >= RULES.staleMs) return { ...r, gemini, models };
+  return { ...r, usage: { ...r.usage, grants: t3.resets, resetsRead: true }, resetsSeen: t3.resetsAt, gemini, models };
 }
 
 // The figures: the script's own signed reading while it is under ten minutes old, else a read
@@ -470,13 +695,18 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpath
   const json = process.argv.includes("--json");
   const now = Date.now();
   const r = await readUsage({ now });
+  const models = r.models ?? DEFAULT_MODELS;
+  const gemStatus = geminiStatus(r.gemini?.usage ?? null, now, models);
   if (!r.usage) {
-    console.log(json ? JSON.stringify({ error: r.error }) : unknownLine(r.error));
+    const failover = gemStatus.available === true
+      ? { from: "claudeAgent", to: "antigravity", model: models.gemini.model, label: models.gemini.label, options: models.gemini.options, scope: "tokyo-beans-only", why: `Claude usage unknown; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos` }
+      : null;
+    console.log(json ? JSON.stringify({ error: r.error, gemini: r.gemini ?? null, geminiStatus: gemStatus, models, failover }) : unknownLine(r.error, gemStatus, models));
     process.exitCode = 1;
   } else {
-    const decision = decide(r.usage, now);
+    const decision = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models });
     const from = { t3: " Source: T3 Code's saved reading.", stale: " Source: the script's own reading, over ten minutes old." }[r.source] ?? "";
     const resets = r.resetsSeen === undefined ? "" : " The banked resets are T3 Code's list, as its file shows it now.";
-    console.log(json ? JSON.stringify({ source: r.source, at: r.at, resetsSeen: r.resetsSeen ?? null, usage: r.usage, decision }) : line(r.usage, decision, now) + from + resets);
+    console.log(json ? JSON.stringify({ source: r.source, at: r.at, resetsSeen: r.resetsSeen ?? null, usage: r.usage, gemini: r.gemini ?? null, models, decision }) : line(r.usage, decision, now, undefined, r.gemini?.usage ?? null) + from + resets);
   }
 }
