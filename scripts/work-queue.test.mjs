@@ -637,6 +637,42 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
       assert.equal(nextJson.item.id, "second-slice");
       assert.equal(nextJson.teammate.teammate, "claude");
 
+      // Reject invalid strict CSV values in `add` (never silently drop or rewrite)
+      for (const badAddArgs of [
+        ["--files", "/**"],
+        ["--files", "./"],
+        ["--files", "-"],
+        ["--files", "scripts/ok.mjs,/**"],
+        ["--depends-on", "-"],
+        ["--areas", "cookbook/ok,/"],
+      ]) {
+        const badAdd = runCli(
+          [
+            "add",
+            "--file",
+            queuePath,
+            "--id",
+            "strict-csv-check",
+            "--title",
+            "Strict CSV",
+            "--repo",
+            "TOKYO-BEANS/claude-cookbook",
+            ...(badAddArgs[0] === "--areas" ? [] : ["--areas", "cookbook/strict"]),
+            ...badAddArgs,
+            "--brief",
+            "Must fail validation.",
+          ],
+          { cwd: dir },
+        );
+        assert.equal(badAdd.code, 1, `Expected add with ${badAddArgs.join(" ")} to fail, got: ${badAdd.out}`);
+      }
+
+      // Reject empty path flags instead of silently falling back to defaults
+      assert.equal(runCli(["status", "--file", ""], { cwd: dir }).code, 1);
+      assert.equal(runCli(["status", "--queue", "   "], { cwd: dir }).code, 1);
+      assert.equal(runCli(["next", "--file", queuePath, "--board-json", ""], { cwd: dir }).code, 1);
+      assert.equal(runCli(["next", "--file", queuePath, "--budget-json", ""], { cwd: dir }).code, 1);
+
       // Unknown flag and __proto__ rejected
       const badFlag = runCli(["next", "--file", queuePath, "--bogus-flag", "1"], { cwd: dir });
       assert.equal(badFlag.code, 1);
@@ -771,13 +807,33 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
         assert.throws(() => withQueueLock(queuePath, () => "nope", { timeoutMs: 500 }), /symlink lock file/i);
         rmSync(lockPath, { force: true });
       }
+
+      // Displaced holder must NOT unlink a newer holder's replacement lock (dev/ino check)
+      let replacementContents = "";
+      withQueueLock(queuePath, () => {
+        rmSync(lockPath, { force: true });
+        writeFileSync(lockPath, "replacement-holder\n", "utf8");
+      });
+      replacementContents = readFileSync(lockPath, "utf8");
+      assert.equal(replacementContents, "replacement-holder\n");
+      rmSync(lockPath, { force: true });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it("surfaces a warning when live board.mjs is unreachable (exit 2)", () => {
-    const live = loadLiveBoard("unused", () => ({ status: 2, stdout: "", stderr: "", error: null }));
+  it("strips T3CODE_THREAD_ID when invoking live board.mjs and surfaces exit-2 warnings", () => {
+    let seenEnv = null;
+    const live = loadLiveBoard(
+      "unused",
+      (_script, _args, opts) => {
+        seenEnv = opts?.env;
+        return { status: 2, stdout: "", stderr: "", error: null };
+      },
+      { PATH: "/usr/bin", T3CODE_THREAD_ID: "mcp:launch:self-thread-123" },
+    );
+    assert.equal(Object.hasOwn(seenEnv, "T3CODE_THREAD_ID"), false);
+    assert.equal(seenEnv.PATH, "/usr/bin");
     assert.deepEqual(live.active, []);
     assert.match(live.warning, /board\.mjs unreachable/);
 

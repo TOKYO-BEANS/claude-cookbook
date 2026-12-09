@@ -202,6 +202,7 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
   const dir = dirname(resolved);
   mkdirSync(dir, { recursive: true });
   const lockPath = `${resolved}.lock`;
+  const recoverPath = `${resolved}.lock.recover`;
   const lockFlags =
     fsConstants.O_WRONLY |
     fsConstants.O_CREAT |
@@ -210,11 +211,70 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   const deadline = Date.now() + timeoutMs;
 
+  const tryRecoverStaleLock = () => {
+    let recFd = null;
+    try {
+      recFd = openSync(recoverPath, lockFlags, 0o600);
+    } catch (recErr) {
+      if (recErr?.code === "EEXIST") {
+        try {
+          const rst = lstatSync(recoverPath);
+          if (rst.isFile() && Date.now() - rst.mtimeMs >= staleMs) {
+            try {
+              unlinkSync(recoverPath);
+            } catch {
+              // another waiter handled it
+            }
+          }
+        } catch {
+          // ignore
+        }
+        return false;
+      }
+      return false;
+    }
+    try {
+      closeSync(recFd);
+      recFd = null;
+      const st = lstatSync(lockPath);
+      if (st.isSymbolicLink()) {
+        throw new Error(`refusing symlink lock file: ${lockPath}`);
+      }
+      if (st.isFile() && Date.now() - st.mtimeMs >= staleMs) {
+        unlinkSync(lockPath);
+        return true;
+      }
+      return false;
+    } catch (err) {
+      if (err?.code === "ENOENT") return true;
+      if (err instanceof Error && err.message.startsWith("refusing symlink lock file:")) throw err;
+      return false;
+    } finally {
+      if (recFd !== null) {
+        try {
+          closeSync(recFd);
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        unlinkSync(recoverPath);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   let acquired = false;
+  let lockDev = null;
+  let lockIno = null;
   while (!acquired) {
     try {
       const fd = openSync(lockPath, lockFlags, 0o600);
       try {
+        const st = fstatSync(fd);
+        lockDev = st.dev;
+        lockIno = st.ino;
         const meta = Buffer.from(`${process.pid}\n${Date.now()}\n`, "utf8");
         writeSync(fd, meta, 0, meta.length);
       } finally {
@@ -223,19 +283,15 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
       acquired = true;
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
-      // Recover genuinely stale lock files from crashed processes; reject symlink lock paths immediately.
+      // Recover genuinely stale lock files safely under a serialized recover lock;
+      // reject symlink lock paths immediately.
       try {
         const st = lstatSync(lockPath);
         if (st.isSymbolicLink()) {
           throw new Error(`refusing symlink lock file: ${lockPath}`);
         }
         if (st.isFile() && Date.now() - st.mtimeMs >= staleMs) {
-          try {
-            unlinkSync(lockPath);
-            continue;
-          } catch {
-            // another waiter removed or replaced it
-          }
+          if (tryRecoverStaleLock()) continue;
         }
       } catch (statErr) {
         if (statErr?.code !== "ENOENT") throw statErr;
@@ -253,10 +309,15 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
   try {
     return fn();
   } finally {
+    // Only unlink if the lock file still has our exact (dev, ino) so a slow holder
+    // that was displaced after staleMs never deletes a newer holder's active lock.
     try {
-      unlinkSync(lockPath);
+      const cur = lstatSync(lockPath);
+      if (cur.isFile() && cur.dev === lockDev && cur.ino === lockIno) {
+        unlinkSync(lockPath);
+      }
     } catch {
-      // ignore cleanup failure
+      // ignore cleanup failure or ENOENT
     }
   }
 }
@@ -424,7 +485,7 @@ export function validateQueue(queue) {
           continue;
         }
         const norm = normalizeFilePath(f);
-        if (hasPathTraversalOrAbsolute(f) || hasPathTraversalOrAbsolute(norm) || norm.length === 0) {
+        if (hasPathTraversalOrAbsolute(f) || hasPathTraversalOrAbsolute(norm) || norm.length === 0 || norm === "-") {
           errors.push(`${idLabel}.ownedFiles contains invalid path: ${JSON.stringify(f)}`);
           continue;
         }
@@ -1273,13 +1334,14 @@ export function addItem(queue, rawItem) {
 
 // --- Live helpers (board.mjs & model-budget.mjs) ---
 
-function runNodeScript(scriptPath, args, { timeoutMs = 25_000 } = {}) {
+function runNodeScript(scriptPath, args, { timeoutMs = 25_000, env } = {}) {
   const res = spawnSync(process.execPath, [scriptPath, ...args], {
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
     timeout: timeoutMs,
     maxBuffer: 4 * 1024 * 1024,
+    ...(env ? { env } : {}),
   });
   return {
     status: res.status,
@@ -1289,8 +1351,13 @@ function runNodeScript(scriptPath, args, { timeoutMs = 25_000 } = {}) {
   };
 }
 
-export function loadLiveBoard(boardScript = DEFAULT_BOARD_SCRIPT, runScript = runNodeScript) {
-  const res = runScript(boardScript, ["look"]);
+export function loadLiveBoard(boardScript = DEFAULT_BOARD_SCRIPT, runScript = runNodeScript, baseEnv = process.env) {
+  // Strip T3CODE_THREAD_ID so board.mjs look returns ALL active claims, including this
+  // thread's own claim if called before `board.mjs done` (avoids undercounting activeLanes
+  // or missing self-overlap).
+  const env = { ...baseEnv };
+  delete env.T3CODE_THREAD_ID;
+  const res = runScript(boardScript, ["look"], { env });
   if (res.error || res.status === null || res.status === 2) {
     return {
       active: [],
@@ -1477,6 +1544,18 @@ function checkAllowedFlags(cmd, flags) {
   }
 }
 
+function parseNonEmptyPathFlag(raw, name) {
+  if (typeof raw !== "string" || raw.trim().length === 0) {
+    throw new Error(`--${name} must be a non-empty path`);
+  }
+  return raw;
+}
+
+function splitStrictCsv(raw) {
+  if (raw === undefined || raw === "") return [];
+  return String(raw).split(",");
+}
+
 export function runCli(
   argv,
   {
@@ -1509,8 +1588,18 @@ export function runCli(
     return { code: 1, out: `${err.message}\n${USAGE}` };
   }
 
-  const rawFile = flags.file ?? flags.queue;
-  const filePath = rawFile ? resolve(cwd, rawFile) : resolve(cwd, "docs", "work-queue.json");
+  let filePath;
+  try {
+    if (flags.file !== undefined) {
+      filePath = resolve(cwd, parseNonEmptyPathFlag(flags.file, "file"));
+    } else if (flags.queue !== undefined) {
+      filePath = resolve(cwd, parseNonEmptyPathFlag(flags.queue, "queue"));
+    } else {
+      filePath = resolve(cwd, "docs", "work-queue.json");
+    }
+  } catch (err) {
+    return { code: 1, out: `${err.message}\n${USAGE}` };
+  }
 
   const emit = (code, payload, text) => ({
     code,
@@ -1567,8 +1656,9 @@ export function runCli(
       let boardClaims = [];
       let staleBoardClaims = [];
       let boardWarning = null;
-      if (flags["board-json"]) {
-        const rawBoard = loadJsonFile(resolve(cwd, flags["board-json"]), "board JSON");
+      if (flags["board-json"] !== undefined) {
+        const boardPath = resolve(cwd, parseNonEmptyPathFlag(flags["board-json"], "board-json"));
+        const rawBoard = loadJsonFile(boardPath, "board JSON");
         const norm = normalizeBoardClaims(rawBoard, now);
         boardClaims = norm.active;
         staleBoardClaims = norm.stale;
@@ -1580,8 +1670,9 @@ export function runCli(
       }
 
       let budget;
-      if (flags["budget-json"]) {
-        const rawBudget = loadJsonFile(resolve(cwd, flags["budget-json"]), "budget JSON");
+      if (flags["budget-json"] !== undefined) {
+        const budgetPath = resolve(cwd, parseNonEmptyPathFlag(flags["budget-json"], "budget-json"));
+        const rawBudget = loadJsonFile(budgetPath, "budget JSON");
         budget = interpretBudget(rawBudget);
       } else {
         budget = loadLiveBudget(budgetScript, runScript);
@@ -1629,9 +1720,11 @@ export function runCli(
 
     if (cmd === "add") {
       if (rest.length > 0) return { code: 1, out: `add uses flags, not positional arguments\n${USAGE}` };
-      const areas = splitCsvList(flags.areas ?? flags.area ?? "", normalizeTag);
-      const ownedFiles = splitCsvList(flags.files ?? flags["owned-files"] ?? "", normalizeFilePath);
-      const dependsOn = splitCsvList(flags["depends-on"] ?? "", (v) => v.trim());
+      const rawAreas = flags.areas !== undefined ? flags.areas : flags.area;
+      const rawFiles = flags.files !== undefined ? flags.files : flags["owned-files"];
+      const areas = splitStrictCsv(rawAreas);
+      const ownedFiles = splitStrictCsv(rawFiles);
+      const dependsOn = splitStrictCsv(flags["depends-on"]);
       const priority =
         flags.priority !== undefined ? parseIntFlag(flags.priority, "priority", { min: 1, max: 1000 }) : undefined;
 
