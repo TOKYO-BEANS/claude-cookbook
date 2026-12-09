@@ -346,8 +346,9 @@ export function normalizeHostname(raw) {
 export function isValidHostPattern(pattern) {
   if (typeof pattern !== "string") return false;
   const trimmed = pattern.trim().toLowerCase();
-  if (!trimmed || trimmed.length > 253 || /\s|[/\\:?#@]/.test(trimmed)) return false;
+  if (!trimmed || trimmed.length > 253) return false;
   if (trimmed === "localhost" || trimmed === "::1") return true;
+  if (/\s|[/\\:?#@]/.test(trimmed)) return false;
   if (trimmed.startsWith("*.")) {
     const rest = trimmed.slice(2);
     if (!rest || rest.includes("*") || IPV4_RE.test(rest)) return false;
@@ -763,13 +764,18 @@ function stripCssComments(css) {
   while (i < len) {
     const ch = css[i];
     if (quote) {
-      out += ch;
       if (ch === "\\" && i + 1 < len) {
-        out += css[i + 1];
+        if (css[i + 1] === "\r" && css[i + 2] === "\n") {
+          out += "\\\r\n";
+          i += 3;
+          continue;
+        }
+        out += ch + css[i + 1];
         i += 2;
         continue;
       }
-      if (ch === quote) quote = null;
+      out += ch;
+      if (ch === quote || ch === "\n" || ch === "\r" || ch === "\f") quote = null;
       i += 1;
       continue;
     }
@@ -819,6 +825,44 @@ function decodeCssEscape(text, slashIdx) {
   return { ch: nextCh, next: slashIdx + 2 };
 }
 
+function parseCssUrlTokenAt(text, startIdx) {
+  const len = text.length;
+  let j = startIdx + 4;
+  while (j < len && /\s/.test(text[j])) j += 1;
+  if (j >= len) return { url: "", next: len };
+  let val = "";
+  if (text[j] === '"' || text[j] === "'") {
+    const q = text[j];
+    j += 1;
+    while (j < len && text[j] !== q && text[j] !== "\n" && text[j] !== "\r" && text[j] !== "\f") {
+      if (text[j] === "\\") {
+        const dec = decodeCssEscape(text, j);
+        val += dec.ch;
+        j = dec.next;
+        continue;
+      }
+      val += text[j];
+      j += 1;
+    }
+    if (j < len && text[j] === q) j += 1;
+    while (j < len && /\s/.test(text[j])) j += 1;
+    if (j < len && text[j] === ")") j += 1;
+  } else {
+    while (j < len && text[j] !== ")" && text[j] !== "\n" && text[j] !== "\r" && text[j] !== "\f") {
+      if (text[j] === "\\") {
+        const dec = decodeCssEscape(text, j);
+        val += dec.ch;
+        j = dec.next;
+        continue;
+      }
+      val += text[j];
+      j += 1;
+    }
+    if (j < len && text[j] === ")") j += 1;
+  }
+  return { url: val.trim(), next: j };
+}
+
 function extractCssUrlsFromText(text) {
   const urls = [];
   const lower = text.toLowerCase();
@@ -829,10 +873,10 @@ function extractCssUrlsFromText(text) {
     const ch = text[i];
     if (quote) {
       if (ch === "\\" && i + 1 < len) {
-        i += 2;
+        i += text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
         continue;
       }
-      if (ch === quote) quote = null;
+      if (ch === quote || ch === "\n" || ch === "\r" || ch === "\f") quote = null;
       i += 1;
       continue;
     }
@@ -846,39 +890,9 @@ function extractCssUrlsFromText(text) {
       continue;
     }
     if (lower.startsWith("url(", i) && (i === 0 || !/[A-Za-z0-9_-]/.test(text[i - 1]))) {
-      let j = i + 4;
-      while (j < len && /\s/.test(text[j])) j += 1;
-      if (j >= len) break;
-      let val = "";
-      if (text[j] === '"' || text[j] === "'") {
-        const q = text[j];
-        j += 1;
-        while (j < len && text[j] !== q) {
-          if (text[j] === "\\") {
-            const dec = decodeCssEscape(text, j);
-            val += dec.ch;
-            j = dec.next;
-            continue;
-          }
-          val += text[j];
-          j += 1;
-        }
-        if (j < len && text[j] === q) j += 1;
-      } else {
-        while (j < len && text[j] !== ")" && text[j] !== "\n" && text[j] !== "\r") {
-          if (text[j] === "\\") {
-            const dec = decodeCssEscape(text, j);
-            val += dec.ch;
-            j = dec.next;
-            continue;
-          }
-          val += text[j];
-          j += 1;
-        }
-      }
-      const trimmed = val.trim();
-      if (trimmed) urls.push(trimmed);
-      i = j + 1;
+      const parsed = parseCssUrlTokenAt(text, i);
+      if (parsed.url) urls.push(parsed.url);
+      i = Math.max(parsed.next, i + 4);
       continue;
     }
     i += 1;
@@ -889,39 +903,65 @@ function extractCssUrlsFromText(text) {
 function extractCssImports(text) {
   const imports = [];
   const lower = text.toLowerCase();
-  let pos = 0;
-  while (pos < text.length) {
-    const idx = lower.indexOf("@import", pos);
-    if (idx === -1) break;
-    let i = idx + 7;
-    while (i < text.length && /\s/.test(text[i])) i += 1;
-    if (i >= text.length) break;
-    if (text[i] === '"' || text[i] === "'") {
-      const q = text[i];
-      i += 1;
-      let val = "";
-      while (i < text.length && text[i] !== q) {
-        if (text[i] === "\\") {
-          const dec = decodeCssEscape(text, i);
-          val += dec.ch;
-          i = dec.next;
-          continue;
-        }
-        val += text[i];
-        i += 1;
+  const len = text.length;
+  let i = 0;
+  let quote = null;
+  while (i < len) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < len) {
+        i += text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+        continue;
       }
-      if (val.trim()) imports.push(val.trim());
-      pos = i + 1;
+      if (ch === quote || ch === "\n" || ch === "\r" || ch === "\f") quote = null;
+      i += 1;
       continue;
     }
-    if (lower.startsWith("url(", i)) {
-      const end = text.indexOf(")", i + 4);
-      const slice = end === -1 ? text.slice(i) : text.slice(i, end + 1);
-      for (const u of extractCssUrlsFromText(slice)) imports.push(u);
-      pos = end === -1 ? text.length : end + 1;
+    if (ch === "\\" && i + 1 < len) {
+      i += 2;
       continue;
     }
-    pos = i + 1;
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+    if (
+      lower.startsWith("@import", i) &&
+      (i === 0 || !/[A-Za-z0-9_-]/.test(text[i - 1])) &&
+      (i + 7 >= len || !/[A-Za-z0-9_-]/.test(text[i + 7]))
+    ) {
+      let j = i + 7;
+      while (j < len && /\s/.test(text[j])) j += 1;
+      if (j >= len) break;
+      if (text[j] === '"' || text[j] === "'") {
+        const q = text[j];
+        j += 1;
+        let val = "";
+        while (j < len && text[j] !== q && text[j] !== "\n" && text[j] !== "\r" && text[j] !== "\f") {
+          if (text[j] === "\\") {
+            const dec = decodeCssEscape(text, j);
+            val += dec.ch;
+            j = dec.next;
+            continue;
+          }
+          val += text[j];
+          j += 1;
+        }
+        if (val.trim()) imports.push(val.trim());
+        i = j < len && text[j] === q ? j + 1 : j;
+        continue;
+      }
+      if (lower.startsWith("url(", j)) {
+        const parsed = parseCssUrlTokenAt(text, j);
+        if (parsed.url) imports.push(parsed.url);
+        i = Math.max(parsed.next, j + 4);
+        continue;
+      }
+      i = j;
+      continue;
+    }
+    i += 1;
   }
   return imports;
 }
@@ -933,37 +973,58 @@ export function scanCssDocument(rawCss) {
   const imports = extractCssImports(css);
   const fontFaces = [];
 
+  const len = css.length;
   let pos = 0;
-  while (pos < css.length) {
-    const idx = lower.indexOf("@font-face", pos);
-    if (idx === -1) break;
-    // Ensure @font-face is not part of a longer identifier like @font-face-foo
-    const after = css[idx + 10];
-    if (after && /[A-Za-z0-9_-]/.test(after)) {
-      pos = idx + 10;
+  let outerQuote = null;
+  while (pos < len) {
+    const ch = css[pos];
+    if (outerQuote) {
+      if (ch === "\\" && pos + 1 < len) {
+        pos += css[pos + 1] === "\r" && css[pos + 2] === "\n" ? 3 : 2;
+        continue;
+      }
+      if (ch === outerQuote || ch === "\n" || ch === "\r" || ch === "\f") outerQuote = null;
+      pos += 1;
       continue;
     }
-    const braceStart = css.indexOf("{", idx + 10);
+    if (ch === "\\" && pos + 1 < len) {
+      pos += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      outerQuote = ch;
+      pos += 1;
+      continue;
+    }
+    if (
+      !lower.startsWith("@font-face", pos) ||
+      (pos > 0 && /[A-Za-z0-9_-]/.test(css[pos - 1])) ||
+      (pos + 10 < len && /[A-Za-z0-9_-]/.test(css[pos + 10]))
+    ) {
+      pos += 1;
+      continue;
+    }
+    const braceStart = css.indexOf("{", pos + 10);
     if (braceStart === -1) break;
     let i = braceStart + 1;
     let depth = 1;
     let quote = null;
-    while (i < css.length && depth > 0) {
-      const ch = css[i];
+    while (i < len && depth > 0) {
+      const bCh = css[i];
       if (quote) {
-        if (ch === "\\" && i + 1 < css.length) {
-          i += 2;
+        if (bCh === "\\" && i + 1 < len) {
+          i += css[i + 1] === "\r" && css[i + 2] === "\n" ? 3 : 2;
           continue;
         }
-        if (ch === quote) quote = null;
-      } else if (ch === "\\" && i + 1 < css.length) {
+        if (bCh === quote || bCh === "\n" || bCh === "\r" || bCh === "\f") quote = null;
+      } else if (bCh === "\\" && i + 1 < len) {
         i += 2;
         continue;
-      } else if (ch === '"' || ch === "'") {
-        quote = ch;
-      } else if (ch === "{") {
+      } else if (bCh === '"' || bCh === "'") {
+        quote = bCh;
+      } else if (bCh === "{") {
         depth += 1;
-      } else if (ch === "}") {
+      } else if (bCh === "}") {
         depth -= 1;
       }
       i += 1;
@@ -973,29 +1034,29 @@ export function scanCssDocument(rawCss) {
     let fontDisplay = null;
     const srcUrls = [];
 
-    // Split declarations respecting quotes and parentheses
+    // Split declarations respecting quotes, escapes, newlines, and parentheses
     const decls = [];
     let start = 0;
     let dQuote = null;
     let paren = 0;
     for (let k = 0; k <= body.length; k += 1) {
-      const ch = k < body.length ? body[k] : ";";
+      const dCh = k < body.length ? body[k] : ";";
       if (dQuote) {
-        if (ch === "\\" && k + 1 < body.length) {
-          k += 1;
+        if (dCh === "\\" && k + 1 < body.length) {
+          k += body[k + 1] === "\r" && body[k + 2] === "\n" ? 2 : 1;
           continue;
         }
-        if (ch === dQuote) dQuote = null;
-      } else if (ch === "\\" && k + 1 < body.length) {
+        if (dCh === dQuote || dCh === "\n" || dCh === "\r" || dCh === "\f") dQuote = null;
+      } else if (dCh === "\\" && k + 1 < body.length) {
         k += 1;
         continue;
-      } else if (ch === '"' || ch === "'") {
-        dQuote = ch;
-      } else if (ch === "(") {
+      } else if (dCh === '"' || dCh === "'") {
+        dQuote = dCh;
+      } else if (dCh === "(") {
         paren += 1;
-      } else if (ch === ")" && paren > 0) {
+      } else if (dCh === ")" && paren > 0) {
         paren -= 1;
-      } else if (ch === ";" && paren === 0) {
+      } else if (dCh === ";" && paren === 0) {
         decls.push(body.slice(start, k));
         start = k + 1;
       }
@@ -1098,6 +1159,30 @@ const HTML_NAMED_ENTITIES = Object.freeze({
   tab: "\t",
   newline: "\n",
   nbsp: "\u00a0",
+  lsqb: "[",
+  lbrack: "[",
+  rsqb: "]",
+  rbrack: "]",
+  percnt: "%",
+  commat: "@",
+  excl: "!",
+  dollar: "$",
+  lpar: "(",
+  rpar: ")",
+  ast: "*",
+  plus: "+",
+  comma: ",",
+  hyphen: "-",
+  lowbar: "_",
+  lcub: "{",
+  lbrace: "{",
+  rcub: "}",
+  rbrace: "}",
+  verbar: "|",
+  vert: "|",
+  hat: "^",
+  grave: "`",
+  tilde: "~",
 });
 
 export function decodeHtmlEntities(input) {
@@ -1177,10 +1262,25 @@ export function scanHtmlDocument(html) {
     const lt = html.indexOf("<", i);
     if (lt === -1) break;
 
-    // HTML comment
+    // HTML5 comment: abrupt-closing `<!-->` / `<!--->` plus `-->` and `--!>`
     if (html.startsWith("<!--", lt)) {
-      const end = html.indexOf("-->", lt + 4);
-      i = end === -1 ? len : end + 3;
+      if (html[lt + 4] === ">") {
+        i = lt + 5;
+        continue;
+      }
+      if (html[lt + 4] === "-" && html[lt + 5] === ">") {
+        i = lt + 6;
+        continue;
+      }
+      const endStd = html.indexOf("-->", lt + 4);
+      const endBang = html.indexOf("--!>", lt + 4);
+      if (endStd === -1 && endBang === -1) {
+        i = len;
+      } else if (endBang !== -1 && (endStd === -1 || endBang < endStd)) {
+        i = endBang + 4;
+      } else {
+        i = endStd + 3;
+      }
       continue;
     }
 
@@ -1262,7 +1362,7 @@ export function scanHtmlDocument(html) {
       }
       if (attrs.href) resourceUrls.push({ url: attrs.href, source: "script[href]" });
       if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: "script[xlink:href]" });
-    } else if (tagName === "link" && attrs.href) {
+    } else if (tagName === "link" && (attrs.href || attrs.imagesrcset)) {
       const relTokens = String(attrs.rel ?? "")
         .toLowerCase()
         .split(/\s+/)
@@ -1270,16 +1370,25 @@ export function scanHtmlDocument(html) {
       const asVal = String(attrs.as ?? "").toLowerCase();
       const isNonResource = relTokens.length > 0 && relTokens.every((r) => NON_RESOURCE_LINK_RELS.has(r));
       if (!isNonResource) {
-        resourceUrls.push({ url: attrs.href, source: `link[rel=${relTokens.join(" ") || "unknown"}]` });
+        if (attrs.href) {
+          resourceUrls.push({ url: attrs.href, source: `link[rel=${relTokens.join(" ") || "unknown"}]` });
+        }
+        if (attrs.imagesrcset) {
+          for (const u of parseSrcsetUrls(attrs.imagesrcset)) {
+            resourceUrls.push({ url: u, source: "link[imagesrcset]" });
+          }
+        }
       }
-      if (relTokens.includes("stylesheet")) {
-        initialRefs.stylesheets.push(attrs.href);
-      } else if (relTokens.includes("modulepreload")) {
-        initialRefs.scripts.push(attrs.href);
-      } else if (relTokens.includes("preload")) {
-        if (asVal === "script") initialRefs.scripts.push(attrs.href);
-        else if (asVal === "style") initialRefs.stylesheets.push(attrs.href);
-        else if (asVal === "font") initialRefs.fonts.push(attrs.href);
+      if (attrs.href) {
+        if (relTokens.includes("stylesheet")) {
+          initialRefs.stylesheets.push(attrs.href);
+        } else if (relTokens.includes("modulepreload")) {
+          initialRefs.scripts.push(attrs.href);
+        } else if (relTokens.includes("preload")) {
+          if (asVal === "script") initialRefs.scripts.push(attrs.href);
+          else if (asVal === "style") initialRefs.stylesheets.push(attrs.href);
+          else if (asVal === "font") initialRefs.fonts.push(attrs.href);
+        }
       }
     } else if (tagName === "img" || tagName === "source") {
       if (attrs.src) resourceUrls.push({ url: attrs.src, source: `${tagName}[src]` });

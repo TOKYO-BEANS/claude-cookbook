@@ -34,6 +34,7 @@ import {
 import {
   categorizeFile,
   extractExplicitUrlsFromText,
+  isValidHostPattern as isValidBuildHostPattern,
   main as buildMain,
   matchAllowedHost as matchBuildAllowedHost,
   matchGlob,
@@ -224,6 +225,8 @@ describe("speed-budget.mjs config & helper validation", () => {
     assert.equal(joinBaseAndRoute("https://example.com/preview", "/about"), "https://example.com/preview/about");
 
     assert.equal(isValidSpeedHostPattern("*.cdn.example.com"), true);
+    assert.equal(isValidSpeedHostPattern("::1"), true);
+    assert.equal(isValidBuildHostPattern("::1"), true);
     assert.equal(isValidSpeedHostPattern("*.com"), false);
     assert.equal(matchSpeedAllowedHost("cdn.example.com", ["*.example.com"]), true);
     assert.equal(matchSpeedAllowedHost("a.b.example.com.", ["*.example.com"]), true);
@@ -385,6 +388,15 @@ describe("speed-budget.mjs LHR evaluation, failover safety, and allowed hosts", 
     });
     assert.equal(wrongRoute.status, "error");
     assert.match(wrongRoute.error, /does not match expected route "\/about"/);
+
+    // Root route with query/fragment still matches offline LHR for "/"
+    const queryRoot = evaluateLhrRuns({
+      route: { path: "/?tab=1", name: "home-tab" },
+      formFactor: "mobile",
+      lhrs: [makeLhr({ url: "https://example.com/", formFactor: "mobile" })],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(queryRoot.status, "pass");
 
     const missingLhr = makeLhr();
     delete missingLhr.audits["largest-contentful-paint"];
@@ -559,9 +571,13 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     assert.equal(matchBuildAllowedHost("img.example.com", ["*.example.com"]), true);
     assert.equal(matchBuildAllowedHost("example.com", ["*.example.com"]), false);
 
-    // Escaped quotes in CSS selectors must not blind URL/@font-face scanning, and DOCTYPE context must not cross '>'
-    const escCss = scanCssDocument('.a\\"b { color: red; } .c\\\'d { color: blue; } body { background: url("https://after-esc-quote.evil.test/x.png"); }');
+    // Escaped quotes in CSS selectors and unescaped-newline bad-string-tokens must not blind scanning;
+    // quoted '@import' inside CSS content strings must NOT trigger false positives (Graphify P2)
+    const escCss = scanCssDocument(
+      '.a\\"b { color: red; } .c\\\'d { content: \'@import "https://quoted-import.evil/x.css"\'; }\n.bad { content: "\n}\nbody { background: url("https://after-esc-quote.evil.test/x.png"); }',
+    );
     assert.deepEqual(escCss.urls, ["https://after-esc-quote.evil.test/x.png"]);
+    assert.deepEqual(escCss.imports, []);
     const doctypeUrls = extractExplicitUrlsFromText('<!DOCTYPE svg><svg onload="fetch(\'https://www.google.com/track\')">');
     assert.equal(doctypeUrls.length, 1);
     assert.equal(doctypeUrls[0].isNamespaceContext, false);
@@ -687,6 +703,8 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
 <head>
   <base href="https://base-host.evil.test/">
   <link rel="stylesheet" href="ht&#x09;tps://fonts.googleapis.com/css2?family=Inter">
+  <link rel="stylesheet" href="https://fonts&percnt;2egoogleapis.com/css2?family=Encoded">
+  <link rel="preload" as="image" imagesrcset="https://link-imagesrcset.evil.test/hero.webp 1x">
   <link rel="preload" as="font" href="&#1;https:\\\\preload-font.test/p.woff2">
   <link rel="stylesheet" href="/assets/main.css">
   <script src="/assets/vendor-heavy.js"></script>
@@ -695,6 +713,10 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
   <style/>@font-face { font-family: "SelfCloseStyle"; font-display: swap; src: url("https://self-close-style.evil.test/f.woff2"); }</style>
   <script>const s = "</scriptx>"; fetch("https://after-fake-end-script.evil.test/");</script>
   <style>/* </stylex> */ @font-face { font-family: "AfterFakeStyle"; font-display: swap; src: url("https://after-fake-end-style.evil.test/f.woff2"); }</style>
+  <!--><script src="https://after-abrupt-comment.evil.test/a.js"></script>
+  <!---><script src="https://after-abrupt3.evil.test/b.js"></script>
+  <!-- comment --!><script src="https://after-bang-comment.evil.test/c.js"></script>
+  <script src="https://&lsqb;2001:db8::1&rsqb;/ipv6.js"></script>
 </head>
 <body>
   <img src="http://cdn.example.com/insecure.jpg">
@@ -796,6 +818,11 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-use.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-fake-end-script.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-fake-end-style.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-abrupt-comment.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-abrupt3.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-bang-comment.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "link-imagesrcset.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "2001:db8::1"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "protocol-relative-url" && x.host === "proto-bslash.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "srcset-after-data.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "self-close-script.evil.test"));

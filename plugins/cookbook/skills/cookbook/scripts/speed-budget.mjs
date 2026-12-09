@@ -275,8 +275,9 @@ export function isLoopbackHost(raw) {
 export function isValidHostPattern(pattern) {
   if (typeof pattern !== "string") return false;
   const trimmed = pattern.trim().toLowerCase();
-  if (!trimmed || trimmed.length > 253 || /\s|[/\\:?#@]/.test(trimmed)) return false;
+  if (!trimmed || trimmed.length > 253) return false;
   if (trimmed === "localhost" || trimmed === "::1") return true;
+  if (/\s|[/\\:?#@]/.test(trimmed)) return false;
   if (trimmed.startsWith("*.")) {
     const rest = trimmed.slice(2);
     if (!rest || rest.includes("*") || IPV4_RE.test(rest)) return false;
@@ -839,6 +840,11 @@ export function checkLhrAllowedHosts(lhr, { allowedHosts, targetUrl = null, allo
   return { checked: true, requestCount: checkedRequests, violations };
 }
 
+function normalizeRoutePathname(rawPath) {
+  const clean = String(rawPath ?? "").split("?")[0].split("#")[0].replace(/\/+$/, "");
+  return clean || "/";
+}
+
 export function evaluateLhrRuns({
   route,
   formFactor,
@@ -908,8 +914,8 @@ export function evaluateLhrRuns({
       if (actualUrl) {
         try {
           const parsedActual = new URL(actualUrl);
-          const normReq = parsedActual.pathname === "/" ? "/" : parsedActual.pathname.replace(/\/+$/, "");
-          const normRoute = route.path === "/" ? "/" : route.path.split("?")[0].split("#")[0].replace(/\/+$/, "");
+          const normReq = normalizeRoutePathname(parsedActual.pathname);
+          const normRoute = normalizeRoutePathname(route.path);
           if (normReq !== normRoute) {
             return {
               route: route.path,
@@ -1221,9 +1227,7 @@ function matchesLhrByMetadata(file, route, formFactor) {
   if (typeof reqUrl !== "string") return false;
   try {
     const u = new URL(reqUrl);
-    const normReq = u.pathname === "/" ? "/" : u.pathname.replace(/\/+$/, "");
-    const normRoute = route.path === "/" ? "/" : route.path.split("?")[0].replace(/\/+$/, "");
-    return normReq === normRoute;
+    return normalizeRoutePathname(u.pathname) === normalizeRoutePathname(route.path);
   } catch {
     return false;
   }
