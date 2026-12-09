@@ -793,6 +793,22 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     ]) {
       assert.ok(foreignNsHtml.inlineScripts.some((body) => body.includes(s)), `Expected inline script ${s}`);
     }
+
+    // MathML text integration <mglyph>/<malignmark>, non-pushing HTML tags, and implicit-closing rules
+    const mathAndImplicitHtml = scanHtmlDocument(
+      '<math><mi><mglyph><title/><div><script src="https://mglyph-foreign.evil.test/a.js"></script></div></title></mglyph></mi></math>' +
+        '<svg><foreignObject><p><div></div></foreignObject><title/><div><script src="https://p-div-close.evil.test/b.js"></script></div></title></svg>' +
+        '<svg><foreignObject><image><body></foreignObject><title/><div><script src="https://nonpush-tags.evil.test/c.js"></script></div></title></svg>' +
+        '<svg><foreignObject><h1><h2></h2></foreignObject><title/><div><script src="https://heading-close.evil.test/d.js"></script></div></title></svg>',
+    );
+    for (const u of [
+      "https://mglyph-foreign.evil.test/a.js",
+      "https://p-div-close.evil.test/b.js",
+      "https://nonpush-tags.evil.test/c.js",
+      "https://heading-close.evil.test/d.js",
+    ]) {
+      assert.ok(mathAndImplicitHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
+    }
     const unicodeTextUrls = extractExplicitUrlsFromText('const city = "İstanbul"; fetch("https://unicode-js.evil.test/b.js");');
     assert.deepEqual(unicodeTextUrls, [{ url: "https://unicode-js.evil.test/b.js", isNamespaceContext: false }]);
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');
@@ -866,7 +882,7 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       );
       writeFileSync(
         path.join(dist, "assets", "logo.svg"),
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>`,
+        `<!-- Created with https://inkscape.org/ --><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><a xlink:href="https://external-partner.test/svg"><circle cx="5" cy="5" r="4"/></a></svg>`,
       );
       writeFileSync(path.join(dist, "fonts", "body.woff2"), Buffer.alloc(4096, 0x61));
 
@@ -985,7 +1001,7 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       writeFileSync(path.join(dist, "assets", "vendor-heavy.js.map"), `{"version":3}`);
       writeFileSync(
         path.join(dist, "assets", "icon.svg"),
-        `<svg xmlns="http://www.w3.org/2000/svg"><image href="https&#58;//svg-entity.evil.test/p.png"/></svg>`,
+        `<svg xmlns="http://www.w3.org/2000/svg"><image href="https&#58;//svg-entity.evil.test/p.png"/><rect fill="url(https://svg-fill.evil.test/g.svg#p)"/><pattern xlink:href="https://svg-pattern.evil.test/p.svg#x"/></svg>`,
       );
       writeFileSync(path.join(dist, "fonts", "used.woff2"), Buffer.alloc(1024, 0x41));
       writeFileSync(path.join(dist, "fonts", "legacy.ttf"), Buffer.alloc(5000, 0x42));
@@ -1050,6 +1066,8 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "btn-action.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-image.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-entity.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-fill.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-pattern.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-use.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-fake-end-script.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-fake-end-style.evil.test"));

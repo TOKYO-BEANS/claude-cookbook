@@ -1368,8 +1368,47 @@ const HTML_RAW_SKIP_TAGS = new Set(["title", "textarea", "xmp", "noembed", "nofr
 const HTML_VOID_TAGS = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input", "keygen", "link", "menuitem", "meta", "param", "source", "track", "wbr",
 ]);
+const HTML_NON_PUSHING_IN_BODY_TAGS = new Set([
+  "html", "head", "body", "image", "basefont", "bgsound", "frame", "isindex",
+]);
+const HTML_CLOSES_P_TAGS = new Set([
+  "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
+  "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
+  "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol", "p", "plaintext",
+  "pre", "search", "section", "summary", "table", "ul", "xmp",
+]);
+const HTML_HEADING_TAGS = new Set(["h1", "h2", "h3", "h4", "h5", "h6"]);
+const HTML_P_SCOPE_BOUNDARIES = new Set([
+  "applet", "button", "caption", "marquee", "object", "table", "td", "template", "th",
+]);
+const HTML_LIST_SCOPE_BOUNDARIES = new Set([
+  "applet", "caption", "marquee", "object", "ol", "table", "td", "template", "th", "ul",
+]);
+const HTML_DL_SCOPE_BOUNDARIES = new Set([
+  "applet", "caption", "dl", "marquee", "object", "table", "td", "template", "th",
+]);
+const HTML_P_TAG_SET = new Set(["p"]);
+const HTML_LI_TAG_SET = new Set(["li"]);
+const HTML_DD_DT_TAG_SET = new Set(["dd", "dt"]);
 const HTML_BACKGROUND_ATTR_TAGS = new Set(["body", "table", "thead", "tbody", "tfoot", "tr", "td", "th"]);
+const SVG_URL_PRESENTATION_ATTRS = new Set([
+  "fill", "stroke", "filter", "mask", "clip-path",
+  "marker", "marker-start", "marker-mid", "marker-end",
+  "cursor", "shape-inside", "shape-subtract", "offset-path",
+]);
 const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
+
+function closeImplicitHtmlTag(openTags, targetSet, scopeBoundaries) {
+  for (let idx = openTags.length - 1; idx >= 0; idx -= 1) {
+    const t = openTags[idx];
+    if (targetSet.has(t)) {
+      openTags.length = idx;
+      return true;
+    }
+    if (scopeBoundaries && scopeBoundaries.has(t)) return false;
+  }
+  return false;
+}
 const SVG_HTML_INTEGRATION_TAGS = new Set(["foreignobject", "desc", "title"]);
 const MATH_TEXT_INTEGRATION_TAGS = new Set(["mi", "mo", "mn", "ms", "mtext"]);
 const ANNOTATION_XML_HTML_ENCODINGS = new Set(["text/html", "application/xhtml+xml"]);
@@ -1658,6 +1697,13 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
           for (let s = modeStack.length - 1; s >= 0; s -= 1) {
             const frame = modeStack[s];
             if (frame.mode === "html" && frame.htmlOpenTags.length > 0) {
+              if (HTML_HEADING_TAGS.has(closeName)) {
+                if (closeImplicitHtmlTag(frame.htmlOpenTags, HTML_HEADING_TAGS, HTML_P_SCOPE_BOUNDARIES)) {
+                  modeStack.length = s + 1;
+                  flushForeignFramesAbove(modeStack.length);
+                }
+                break;
+              }
               const openIdx = frame.htmlOpenTags.lastIndexOf(closeName);
               if (openIdx !== -1) {
                 frame.htmlOpenTags.length = openIdx;
@@ -1755,13 +1801,16 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       if (!(attrName in attrs)) attrs[attrName] = decodeHtmlEntities(attrVal);
     }
 
-    // Inline style attribute and inline JS event-handler attributes (`on*`)
+    // Inline style attribute, SVG URL-bearing presentation attributes, and inline JS event handlers (`on*`)
     if (attrs.style) {
       inlineStyles.push(attrs.style);
     }
     for (const [aName, aVal] of Object.entries(attrs)) {
-      if (aVal && /^on[a-z]{2,}$/.test(aName)) {
+      if (!aVal) continue;
+      if (/^on[a-z]{2,}$/.test(aName)) {
         inlineScripts.push(aVal);
+      } else if (SVG_URL_PRESENTATION_ATTRS.has(aName) && (aVal.includes("(") || aVal.includes("\\"))) {
+        inlineStyles.push(`${aName}: ${aVal};`);
       }
     }
 
@@ -1841,10 +1890,12 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     } else if (tagName === "button" && attrs.formaction) {
       resourceUrls.push({ url: attrs.formaction, source: "button[formaction]" });
     } else if (tagName === "image" || tagName === "feimage" || tagName === "use") {
+      if (tagName === "image" && attrs.src) resourceUrls.push({ url: attrs.src, source: "image[src]" });
       if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
       if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
     } else if (tagName === "a" || tagName === "area") {
       if (attrs.href) anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
+      if (attrs["xlink:href"]) anchorUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
       if (attrs.ping) {
         for (const pingUrl of attrs.ping.split(/[\t\n\f\r ]+/).filter(Boolean)) {
           resourceUrls.push({ url: pingUrl, source: `${tagName}[ping]` });
@@ -1855,6 +1906,35 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       if (refreshUrl) resourceUrls.push({ url: refreshUrl, source: "meta[http-equiv=refresh]" });
     } else if (HTML_BACKGROUND_ATTR_TAGS.has(tagName) && attrs.background) {
       resourceUrls.push({ url: attrs.background, source: `${tagName}[background]` });
+    } else if (tagName === "animate" || tagName === "set") {
+      if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
+      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
+      const targetAttr = asciiLower(String(attrs.attributename ?? "").trim());
+      if (targetAttr === "href" || targetAttr === "xlink:href" || targetAttr === "src" || SVG_URL_PRESENTATION_ATTRS.has(targetAttr)) {
+        const candidates = [];
+        for (const key of ["to", "from", "by"]) {
+          if (attrs[key]) candidates.push(attrs[key]);
+        }
+        if (attrs.values) {
+          for (const part of attrs.values.split(";")) {
+            const trimmed = part.trim();
+            if (trimmed) candidates.push(trimmed);
+          }
+        }
+        for (const val of candidates) {
+          if (SVG_URL_PRESENTATION_ATTRS.has(targetAttr)) {
+            if (val.includes("(") || val.includes("\\")) inlineStyles.push(`${targetAttr}: ${val};`);
+          } else {
+            resourceUrls.push({ url: val, source: `${tagName}[${targetAttr}]` });
+          }
+        }
+      }
+    } else if (
+      (tagName === "svg" || (topMode()?.mode === "foreign" && topMode().ns === "svg")) &&
+      (attrs.href || attrs["xlink:href"])
+    ) {
+      if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
+      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
     }
 
     // WHATWG HTML5 §13.2.6.5 foreign content mode transitions:
@@ -1873,6 +1953,11 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     }
     const curMode = topMode();
     const inForeign = curMode?.mode === "foreign";
+    const isMathTextForeignChild =
+      curMode?.mode === "html" &&
+      curMode.kind === "math-text" &&
+      curMode.htmlOpenTags.length === 0 &&
+      (tagName === "mglyph" || tagName === "malignmark");
     let pushedModeFrame = false;
     const isSvgInMathAnnotationXml =
       inForeign &&
@@ -1880,7 +1965,12 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       tagName === "svg" &&
       curMode.openTags.length > 0 &&
       curMode.openTags[curMode.openTags.length - 1] === "annotation-xml";
-    if (
+    if (isMathTextForeignChild) {
+      if (!selfClosing) {
+        modeStack.push({ mode: "foreign", ns: "math", tag: tagName, openTags: [] });
+        pushedModeFrame = true;
+      }
+    } else if (
       FOREIGN_ROOT_TAGS.has(tagName) &&
       !selfClosing &&
       (!inForeign || curMode.ns === tagName || isSvgInMathAnnotationXml)
@@ -1888,15 +1978,43 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       modeStack.push({ mode: "foreign", ns: tagName, tag: tagName, openTags: [] });
       pushedModeFrame = true;
     } else if (inForeign && !selfClosing) {
+      const isMathTextIntegration = curMode.ns === "math" && MATH_TEXT_INTEGRATION_TAGS.has(tagName);
       const entersHtml =
         (curMode.ns === "svg" && SVG_HTML_INTEGRATION_TAGS.has(tagName)) ||
+        isMathTextIntegration ||
         (curMode.ns === "math" &&
-          (MATH_TEXT_INTEGRATION_TAGS.has(tagName) ||
-            (tagName === "annotation-xml" &&
-              ANNOTATION_XML_HTML_ENCODINGS.has(String(attrs.encoding ?? "").trim().toLowerCase()))));
+          tagName === "annotation-xml" &&
+          ANNOTATION_XML_HTML_ENCODINGS.has(String(attrs.encoding ?? "").trim().toLowerCase()));
       if (entersHtml) {
-        modeStack.push({ mode: "html", tag: tagName, htmlOpenTags: [] });
+        modeStack.push({
+          mode: "html",
+          kind: isMathTextIntegration ? "math-text" : "html-integration",
+          tag: tagName,
+          htmlOpenTags: [],
+        });
         pushedModeFrame = true;
+      }
+    }
+
+    // WHATWG HTML §13.2.6.4.7: apply implicit-closing rules on open HTML children inside an integration point
+    if (!inForeign && curMode?.mode === "html" && !isMathTextForeignChild && !FOREIGN_ROOT_TAGS.has(tagName)) {
+      const open = curMode.htmlOpenTags;
+      if (HTML_CLOSES_P_TAGS.has(tagName)) {
+        closeImplicitHtmlTag(open, HTML_P_TAG_SET, HTML_P_SCOPE_BOUNDARIES);
+      }
+      if (HTML_HEADING_TAGS.has(tagName) && open.length > 0 && HTML_HEADING_TAGS.has(open[open.length - 1])) {
+        open.pop();
+      } else if (tagName === "li") {
+        closeImplicitHtmlTag(open, HTML_LI_TAG_SET, HTML_LIST_SCOPE_BOUNDARIES);
+      } else if (tagName === "dd" || tagName === "dt") {
+        closeImplicitHtmlTag(open, HTML_DD_DT_TAG_SET, HTML_DL_SCOPE_BOUNDARIES);
+      } else if (tagName === "option") {
+        if (open.length > 0 && open[open.length - 1] === "option") open.pop();
+      } else if (tagName === "optgroup") {
+        if (open.length > 0 && open[open.length - 1] === "option") open.pop();
+        if (open.length > 0 && open[open.length - 1] === "optgroup") open.pop();
+      } else if (tagName === "rt" || tagName === "rp") {
+        if (open.length > 0 && (open[open.length - 1] === "rt" || open[open.length - 1] === "rp")) open.pop();
       }
     }
 
@@ -1957,7 +2075,14 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       continue;
     }
 
-    if (!inForeign && curMode?.mode === "html" && !FOREIGN_ROOT_TAGS.has(tagName) && !HTML_VOID_TAGS.has(tagName)) {
+    if (
+      !inForeign &&
+      curMode?.mode === "html" &&
+      !isMathTextForeignChild &&
+      !FOREIGN_ROOT_TAGS.has(tagName) &&
+      !HTML_VOID_TAGS.has(tagName) &&
+      !HTML_NON_PUSHING_IN_BODY_TAGS.has(tagName)
+    ) {
       curMode.htmlOpenTags.push(tagName);
     } else if (inForeign && !selfClosing && !pushedModeFrame) {
       curMode.openTags.push(tagName);
@@ -2807,16 +2932,6 @@ export function runBuildBudget({
               );
             }
           }
-        }
-        for (const found of extractExplicitUrlsFromText(decodeHtmlEntities(text))) {
-          recordHostViolation(
-            evaluateExternalUrl(found.url, {
-              fileRel: file.relPath,
-              source: "text:.svg",
-              allowedHosts: hostCfg,
-              isNamespaceContext: found.isNamespaceContext,
-            }),
-          );
         }
       }
     } else if (needHostScan) {
