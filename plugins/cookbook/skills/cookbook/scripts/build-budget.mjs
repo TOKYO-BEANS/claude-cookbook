@@ -1350,18 +1350,11 @@ function resolveLocalAssetRef(rawUrl, htmlRelPath, fileByRel) {
 function evaluateExternalUrl(rawUrl, { fileRel, source, allowedHosts, isNamespaceContext = false }) {
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.startsWith("#")) return null;
-  const lower = trimmed.toLowerCase();
-  if (
-    lower.startsWith("data:") ||
-    lower.startsWith("blob:") ||
-    lower.startsWith("about:") ||
-    lower.startsWith("mailto:") ||
-    lower.startsWith("tel:") ||
-    lower.startsWith("javascript:")
-  ) {
-    return null;
-  }
 
+  // Strictly allowlist external network references: protocol-relative (`//...`) or
+  // explicit network schemes (`http:`, `https:`, `ws:`, `wss:`). All non-network schemes
+  // (`data:`, `blob:`, `about:`, `mailto:`, `tel:`, `javascript:`, `vbscript:`, etc.)
+  // and relative asset paths return null without a denylist.
   if (trimmed.startsWith("//")) {
     let parsed;
     try {

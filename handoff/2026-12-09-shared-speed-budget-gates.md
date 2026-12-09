@@ -16,10 +16,12 @@ Job opened 9 December 2026 on branch `t3/shared-speed-budget-gates` (Cookbook wo
 - `docs/work-queue.json` & `scripts/work-queue.test.mjs`: marked all 5 shipped Cookbook capability slices (`shared-visual-judge-failover` PR #357, `shared-speed-budget-gates`, `shared-secure-env-guard` PR #355, `shared-atomic-io-helper` PR #356, `shared-repo-blueprint-templates` PR #358) as `done` and updated the committed-queue test to assert each `done` slice's `ownedFiles` exist on disk.
 
 **Verification.**
-- First head (`9804900` + handoff record):
+- First head (`9e55637`):
   - Local Cookbook structural checks: `node scripts/check.mjs --room` (`Cookbook check passed.`, `SKILL.md: 13928 of 14000 bytes, 72 left`, `Context-density check: 135 files (2 exempt) | hard_errors=0 | drift_or_new=0 | needs_audit=0 | bloat_warnings=0`) and `node scripts/agents.mjs` (`Dispatch profile check passed.`).
   - Depot sandbox full suite (`0mj76w6x20qlkjg`, 16.2 s at 4 vCPU): PASS (`npm ci --ignore-scripts && node scripts/check.mjs --room && npm test` -> `tests 1004, pass 1001, fail 0, skipped 3`).
-- GitHub Actions CI (`test`, `codeql`, `semgrep`), Graphify, and PR review (with fresh independent non-author Gemini 4 Neon High fallback per `recipes/ai-review-fallback.md` after one retry if Depot `ai-review` returns 429) to pass before merge.
+  - GitHub Actions CI (`test`, `codeql`, `semgrep`) passed; GitHub CodeQL flagged 1 alert on `build-budget.mjs:1360` (`Incomplete URL scheme check` — `javascript:` denylist without `vbscript:`) — fixed in the follow-up commit by removing the redundant scheme denylist and relying strictly on the network-scheme allowlist (`//`, `http://`, `https://`, `ws://`, `wss://`).
+- Latest head:
+  - Depot sandbox full suite (`npm ci --ignore-scripts && node scripts/check.mjs --room && npm test`), GitHub Actions CI (`test`, `codeql`, `semgrep`), CodeQL, Graphify, and PR review (with fresh independent non-author Gemini 4 Neon High fallback per `recipes/ai-review-fallback.md` after one retry if Depot `ai-review` returns 429) to pass before merge.
 - Post-merge verification will run `release-maintenance` inline (`after-merge.sh claude-cookbook claude-cookbook <merged-sha>`), writing the release log to `~/.local/share/claude-cookbook/evidence/release-2026-12-09-shared-speed-budget-gates.log`.
 
 **Outstanding.**
