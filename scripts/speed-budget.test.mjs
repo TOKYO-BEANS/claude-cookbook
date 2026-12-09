@@ -1,0 +1,778 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+
+import {
+  buildLighthouseArgs,
+  checkLhrAllowedHosts,
+  computeMedian,
+  evaluateLhrRuns,
+  extractLhrMetrics,
+  isValidHostPattern as isValidSpeedHostPattern,
+  joinBaseAndRoute,
+  main as speedMain,
+  matchAllowedHost as matchSpeedAllowedHost,
+  runSpeedBudget,
+  validateBaseUrl,
+  validateConfig as validateSpeedConfig,
+  writeReport as writeSpeedReport,
+} from "../plugins/cookbook/skills/cookbook/scripts/speed-budget.mjs";
+
+import {
+  categorizeFile,
+  extractExplicitUrlsFromText,
+  main as buildMain,
+  matchAllowedHost as matchBuildAllowedHost,
+  matchGlob,
+  runBuildBudget,
+  scanCssDocument,
+  scanHtmlDocument,
+  validateConfig as validateBuildConfig,
+  writeReport as writeBuildReport,
+} from "../plugins/cookbook/skills/cookbook/scripts/build-budget.mjs";
+
+const REPO_ROOT = path.resolve(fileURLToPath(new URL("../", import.meta.url)));
+const SPEED_SCRIPT = path.join(REPO_ROOT, "plugins", "cookbook", "skills", "cookbook", "scripts", "speed-budget.mjs");
+const BUILD_SCRIPT = path.join(REPO_ROOT, "plugins", "cookbook", "skills", "cookbook", "scripts", "build-budget.mjs");
+
+function withTempDir(prefix, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function withTempDirAsync(prefix, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function makeLhr({
+  url = "https://example.com/",
+  finalUrl = url,
+  formFactor = "mobile",
+  performance = 0.96,
+  accessibility = 0.98,
+  bestPractices = 1,
+  seo = 0.95,
+  lcpMs = 1600,
+  fcpMs = 900,
+  cls = 0.02,
+  tbtMs = 40,
+  inpMs = 80,
+  siMs = 1900,
+  ttfbMs = 120,
+  ttiMs = 2100,
+  totalBytes = 420_000,
+  jsBytes = 110_000,
+  cssBytes = 24_000,
+  imageBytes = 200_000,
+  fontBytes = 48_000,
+  docBytes = 18_000,
+  thirdPartyBytes = 20_000,
+  requests = 18,
+  networkUrls = [
+    "https://example.com/",
+    "https://example.com/assets/app.js",
+    "https://cdn.example.com/hero.webp",
+    "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+  ],
+  runtimeError = null,
+  includeNetworkAudit = true,
+  useExperimentalInp = false,
+} = {}) {
+  const audits = {
+    "largest-contentful-paint": { numericValue: lcpMs, scoreDisplayMode: "numeric" },
+    "first-contentful-paint": { numericValue: fcpMs, scoreDisplayMode: "numeric" },
+    "cumulative-layout-shift": { numericValue: cls, scoreDisplayMode: "numeric" },
+    "total-blocking-time": { numericValue: tbtMs, scoreDisplayMode: "numeric" },
+    "speed-index": { numericValue: siMs, scoreDisplayMode: "numeric" },
+    "server-response-time": { numericValue: ttfbMs, scoreDisplayMode: "numeric" },
+    interactive: { numericValue: ttiMs, scoreDisplayMode: "numeric" },
+    "total-byte-weight": { numericValue: totalBytes, scoreDisplayMode: "numeric" },
+    "resource-summary": {
+      details: {
+        items: [
+          { resourceType: "total", transferSize: totalBytes, requestCount: requests },
+          { resourceType: "script", transferSize: jsBytes, requestCount: 4 },
+          { resourceType: "stylesheet", transferSize: cssBytes, requestCount: 2 },
+          { resourceType: "image", transferSize: imageBytes, requestCount: 6 },
+          { resourceType: "font", transferSize: fontBytes, requestCount: 2 },
+          { resourceType: "document", transferSize: docBytes, requestCount: 1 },
+          { resourceType: "third-party", transferSize: thirdPartyBytes, requestCount: 3 },
+        ],
+      },
+    },
+  };
+  if (useExperimentalInp) {
+    audits["experimental-interaction-to-next-paint"] = { numericValue: inpMs, scoreDisplayMode: "numeric" };
+  } else {
+    audits["interaction-to-next-paint"] = { numericValue: inpMs, scoreDisplayMode: "numeric" };
+  }
+  if (includeNetworkAudit) {
+    audits["network-requests"] = {
+      details: {
+        items: networkUrls.map((u) => ({ url: u, transferSize: 1000 })),
+      },
+    };
+  }
+  const lhr = {
+    lighthouseVersion: "12.4.0",
+    fetchTime: "2026-12-09T12:00:00.000Z",
+    requestedUrl: url,
+    finalDisplayedUrl: finalUrl,
+    configSettings: { formFactor },
+    categories: {
+      performance: { score: performance },
+      accessibility: { score: accessibility },
+      "best-practices": { score: bestPractices },
+      seo: { score: seo },
+    },
+    audits,
+  };
+  if (runtimeError) lhr.runtimeError = runtimeError;
+  return lhr;
+}
+
+// =============================================================================
+// speed-budget.mjs tests
+// =============================================================================
+
+describe("speed-budget.mjs config & helper validation", () => {
+  it("validates flat and per-form-factor configs, route overrides, and rejects bad fields", () => {
+    const flat = validateSpeedConfig({
+      runs: 3,
+      formFactors: ["mobile", "desktop"],
+      routes: ["/", { path: "/pricing", name: "pricing", thresholds: { lcpMs: 1800 } }],
+      thresholds: { performance: 0.9, lcpMs: 2500, cls: 0.1 },
+      allowedHosts: ["Example.com", "*.example.com"],
+    });
+    assert.equal(flat.runs, 3);
+    assert.deepEqual(flat.formFactors, ["mobile", "desktop"]);
+    assert.equal(flat.routes[0].name, "home");
+    assert.equal(flat.routes[0].thresholds.mobile.lcpMs, 2500);
+    assert.equal(flat.routes[1].thresholds.mobile.lcpMs, 1800);
+    assert.equal(flat.routes[1].thresholds.mobile.performance, 0.9);
+    assert.deepEqual(flat.allowedHosts, ["example.com", "*.example.com"]);
+
+    const split = validateSpeedConfig({
+      thresholds: {
+        mobile: { performance: 0.85, lcpMs: 2500 },
+        desktop: { performance: 0.95, lcpMs: 1400 },
+      },
+    });
+    assert.deepEqual(split.formFactors, ["mobile", "desktop"]);
+    assert.equal(split.routes[0].thresholds.desktop.lcpMs, 1400);
+
+    // Reject typos / unknown keys / out-of-range scores / mixed keys / empty config
+    assert.throws(() => validateSpeedConfig({ thresholds: { lpcMs: 2000 } }), /unknown or disallowed field/);
+    assert.throws(() => validateSpeedConfig({ thresholds: { performance: 90 } }), /fraction in \[0, 1\]/);
+    assert.throws(() => validateSpeedConfig({ thresholds: { mobile: { lcpMs: 2000 }, fcpMs: 1000 } }), /cannot mix/);
+    assert.throws(() => validateSpeedConfig({ routes: ["/"] }), /neither thresholds nor allowedHosts/);
+    assert.throws(() => validateSpeedConfig({ routes: ["/../secret"], thresholds: { lcpMs: 2000 } }), /\.\./);
+    assert.throws(() => validateSpeedConfig({ chromeFlags: ["not-a-flag"], thresholds: { lcpMs: 2000 } }), /invalid flag/);
+    assert.throws(() => validateSpeedConfig({ allowedHosts: ["*.*.example.com"], thresholds: { lcpMs: 2000 } }), /invalid host pattern/);
+    assert.throws(() => validateSpeedConfig({ thresholds: { maxRequests: 12.5 } }), /non-negative integer/);
+  });
+
+  it("validates URLs, host patterns, route joining, and medians accurately", () => {
+    assert.equal(validateBaseUrl("https://example.com/"), "https://example.com");
+    assert.equal(validateBaseUrl("http://127.0.0.1:4321"), "http://127.0.0.1:4321");
+    assert.equal(validateBaseUrl("http://localhost:3000/app"), "http://localhost:3000/app");
+    assert.throws(() => validateBaseUrl("http://example.com"), /Refusing insecure http:/);
+    assert.equal(validateBaseUrl("http://example.com", { allowInsecureHttp: true }), "http://example.com");
+    assert.throws(() => validateBaseUrl("https://user:pass@example.com"), /embedded credentials/);
+    assert.throws(() => validateBaseUrl("file:///etc/passwd"), /must use https: or http:/);
+
+    assert.equal(joinBaseAndRoute("https://example.com", "/"), "https://example.com/");
+    assert.equal(joinBaseAndRoute("https://example.com/preview", "/about"), "https://example.com/preview/about");
+
+    assert.equal(isValidSpeedHostPattern("*.cdn.example.com"), true);
+    assert.equal(isValidSpeedHostPattern("*.com"), false);
+    assert.equal(matchSpeedAllowedHost("cdn.example.com", ["*.example.com"]), true);
+    assert.equal(matchSpeedAllowedHost("a.b.example.com.", ["*.example.com"]), true);
+    assert.equal(matchSpeedAllowedHost("example.com", ["*.example.com"]), false);
+    assert.equal(matchSpeedAllowedHost("evilexample.com", ["*.example.com"]), false);
+    assert.equal(matchSpeedAllowedHost("example.com", ["example.com"]), true);
+
+    assert.equal(computeMedian([3000, 1200, 1800]), 1800);
+    assert.equal(computeMedian([1000, 1400, 2000, 2600]), 1700);
+
+    const desktopArgs = buildLighthouseArgs({
+      url: "https://example.com/",
+      formFactor: "desktop",
+      outputPath: "/tmp/out.json",
+      chromeFlags: ["--headless=new"],
+      thresholds: { performance: 0.9, seo: 0.95 },
+    });
+    assert.ok(desktopArgs.includes("--preset=desktop"));
+    assert.ok(desktopArgs.includes("--only-categories=performance,seo"));
+    assert.ok(desktopArgs.includes("--chrome-flags=--headless=new"));
+  });
+});
+
+describe("speed-budget.mjs LHR evaluation, failover safety, and allowed hosts", () => {
+  it("extracts all metrics (including experimental INP) and computes multi-run medians", () => {
+    const lhr1 = makeLhr({ lcpMs: 1400, cls: 0.01, tbtMs: 20, useExperimentalInp: true, inpMs: 90 });
+    const lhr2 = makeLhr({ lcpMs: 1800, cls: 0.03, tbtMs: 50, useExperimentalInp: true, inpMs: 110 });
+    const lhr3 = makeLhr({ lcpMs: 4900, cls: 0.25, tbtMs: 400, useExperimentalInp: true, inpMs: 320 }); // single spike outlier
+
+    const extracted = extractLhrMetrics(lhr1);
+    assert.equal(extracted.metrics.inpMs, 90);
+    assert.equal(extracted.metrics.maxJsBytes, 110_000);
+    assert.equal(extracted.metrics.maxFontBytes, 48_000);
+    assert.equal(extracted.metrics.maxRequests, 18);
+
+    const evalRes = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [lhr1, lhr2, lhr3],
+      expectedUrl: "https://example.com/",
+      thresholds: {
+        performance: 0.9,
+        lcpMs: 2000,
+        cls: 0.05,
+        tbtMs: 100,
+        inpMs: 150,
+        maxJsBytes: 150_000,
+        maxFontBytes: 60_000,
+        maxRequests: 25,
+      },
+      allowedHosts: ["*.example.com"],
+    });
+    assert.equal(evalRes.status, "pass");
+    assert.equal(evalRes.medians.lcpMs, 1800);
+    assert.equal(evalRes.medians.cls, 0.03);
+    assert.equal(evalRes.violations.length, 0);
+    assert.equal(evalRes.hostViolations.length, 0);
+  });
+
+  it("reports metric and allowed-host violations (including union across runs and http scheme)", () => {
+    const run1 = makeLhr({
+      performance: 0.82,
+      lcpMs: 3100,
+      networkUrls: ["https://example.com/", "https://cdn.example.com/a.js"],
+    });
+    const run2 = makeLhr({
+      performance: 0.84,
+      lcpMs: 2900,
+      networkUrls: [
+        "https://example.com/",
+        "https://tracker.evil.test/pixel.js",
+        "http://cdn.example.com/insecure.png",
+        "chrome-extension://abcdef/script.js",
+      ],
+    });
+    const evalRes = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [run1, run2],
+      expectedUrl: "https://example.com/",
+      thresholds: { performance: 0.9, lcpMs: 2500 },
+      allowedHosts: ["*.example.com"],
+      forbidHttp: true,
+    });
+    assert.equal(evalRes.status, "fail");
+    assert.equal(evalRes.violations.length, 2);
+    assert.deepEqual(
+      evalRes.violations.map((v) => v.metric).sort(),
+      ["lcpMs", "performance"],
+    );
+    assert.equal(evalRes.hostViolations.length, 3);
+    assert.deepEqual(
+      evalRes.hostViolations.map((v) => `${v.reason}:${v.host}`).sort(),
+      [
+        "disallowed-host:tracker.evil.test",
+        "disallowed-scheme:abcdef",
+        "insecure-scheme:cdn.example.com",
+      ],
+    );
+  });
+
+  it("fails closed on runtimeError, formFactor mismatch, HTTPS downgrade, cross-origin redirect, and missing metrics", () => {
+    const rt = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [makeLhr({ runtimeError: { code: "NO_FCP", message: "No FCP" } })],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(rt.status, "error");
+    assert.match(rt.error, /NO_FCP/);
+
+    const ff = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [makeLhr({ formFactor: "desktop" })],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(ff.status, "error");
+    assert.match(ff.error, /formFactor "desktop" does not match expected "mobile"/);
+
+    const downgrade = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [makeLhr({ url: "https://example.com/", finalUrl: "http://example.com/" })],
+      expectedUrl: "https://example.com/",
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(downgrade.status, "error");
+    assert.match(downgrade.error, /HTTPS downgraded/);
+
+    const xorigin = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [makeLhr({ url: "https://example.com/", finalUrl: "https://other.test/" })],
+      expectedUrl: "https://example.com/",
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(xorigin.status, "error");
+    assert.match(xorigin.error, /redirected across origins/);
+
+    const missingLhr = makeLhr();
+    delete missingLhr.audits["largest-contentful-paint"];
+    const missing = evaluateLhrRuns({
+      route: { path: "/", name: "home" },
+      formFactor: "mobile",
+      lhrs: [missingLhr],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(missing.status, "error");
+    assert.match(missing.error, /Missing required metric.*lcpMs/);
+
+    assert.throws(
+      () =>
+        checkLhrAllowedHosts(makeLhr({ includeNetworkAudit: false }), {
+          allowedHosts: ["example.com"],
+        }),
+      /missing audits\["network-requests"\]/,
+    );
+  });
+
+  it("supports --url (injected runner), --lhr-dir, symlink defense, atomic reports, and CLI exit codes", async () => {
+    await withTempDirAsync("cookbook-speed-budget-test-", async (dir) => {
+      const cfgPath = path.join(dir, "speed-budget.json");
+      const cfg = {
+        schemaVersion: 1,
+        runs: 3,
+        formFactors: ["mobile", "desktop"],
+        routes: ["/", { path: "/about", name: "about" }],
+        thresholds: {
+          mobile: { performance: 0.9, lcpMs: 2500 },
+          desktop: { performance: 0.95, lcpMs: 1500 },
+        },
+        allowedHosts: ["*.example.com"],
+      };
+      writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+
+      // 1. Live URL mode via injected runLighthouse (noexec /tmp safe)
+      const calls = [];
+      const urlReport = await runSpeedBudget({
+        config: cfg,
+        baseUrl: "https://example.com",
+        runLighthouse: async ({ url, formFactor }) => {
+          calls.push(`${formFactor}:${url}`);
+          return makeLhr({
+            url,
+            formFactor,
+            performance: formFactor === "desktop" ? 0.98 : 0.93,
+            lcpMs: formFactor === "desktop" ? 1100 : 1900,
+          });
+        },
+      });
+      assert.equal(urlReport.exitCode, 0);
+      assert.equal(calls.length, 12); // 2 routes * 2 formFactors * 3 runs
+
+      // 2. --lhr-dir mode (filename matching + metadata fallback)
+      const lhrDir = path.join(dir, "lhrs");
+      mkdirSync(lhrDir);
+      writeFileSync(path.join(lhrDir, "home.mobile.run1.json"), JSON.stringify(makeLhr({ formFactor: "mobile", lcpMs: 1800 })));
+      writeFileSync(path.join(lhrDir, "home.desktop.json"), JSON.stringify(makeLhr({ formFactor: "desktop", performance: 0.97, lcpMs: 1100 })));
+      writeFileSync(path.join(lhrDir, "about-mobile-1.json"), JSON.stringify(makeLhr({ url: "https://example.com/about", formFactor: "mobile", lcpMs: 1900 })));
+      writeFileSync(path.join(lhrDir, "arbitrary-meta.json"), JSON.stringify(makeLhr({ url: "https://example.com/about", formFactor: "desktop", performance: 0.96, lcpMs: 1200 })));
+
+      const outDir = path.join(dir, "reports");
+      const outLines = [];
+      const errLines = [];
+      const rcPass = await speedMain(["--config", cfgPath, "--lhr-dir", lhrDir, "--out", outDir, "--json"], {
+        stdout: (s) => outLines.push(s),
+        stderr: (s) => errLines.push(s),
+      });
+      assert.equal(rcPass, 0);
+      assert.equal(errLines.length, 0);
+      const parsedOut = JSON.parse(outLines.join("\n"));
+      assert.equal(parsedOut.status, "pass");
+      assert.equal(parsedOut.summary.pass, 4);
+
+      const reportJsonPath = path.join(outDir, "speed-budget-report.json");
+      const reportMdPath = path.join(outDir, "speed-budget-summary.md");
+      assert.equal(JSON.parse(readFileSync(reportJsonPath, "utf8")).status, "pass");
+      assert.match(readFileSync(reportMdPath, "utf8"), /Speed Budget Report \(PASS\)/);
+      if (process.platform !== "win32") {
+        assert.equal(statSync(reportJsonPath).mode & 0o777, 0o600);
+      }
+
+      // 3. Symlink defenses: symlinked config, symlink inside lhr-dir, symlinked out dir
+      const symCfg = path.join(dir, "sym-config.json");
+      symlinkSync(cfgPath, symCfg);
+      const symRc = await speedMain(["--config", symCfg, "--lhr-dir", lhrDir], {
+        stdout: () => {},
+        stderr: () => {},
+      });
+      assert.equal(symRc, 2);
+
+      const symOut = path.join(dir, "sym-out");
+      symlinkSync(outDir, symOut);
+      assert.throws(() => writeSpeedReport(symOut, parsedOut), /symbolic link/);
+
+      const badLhrDir = path.join(dir, "bad-lhrs");
+      mkdirSync(badLhrDir);
+      symlinkSync(path.join(lhrDir, "home.mobile.run1.json"), path.join(badLhrDir, "home.mobile.json"));
+      const symDirRc = await speedMain(["--config", cfgPath, "--lhr-dir", badLhrDir], {
+        stdout: () => {},
+        stderr: () => {},
+      });
+      assert.equal(symDirRc, 2);
+
+      // 4. Real CLI subprocess test (--lhr pass = 0, fail = 1, bad flag = 2)
+      const passLhr = path.join(dir, "single-pass.json");
+      const failLhr = path.join(dir, "single-fail.json");
+      writeFileSync(passLhr, JSON.stringify(makeLhr({ formFactor: "mobile", lcpMs: 1500, performance: 0.95 })));
+      writeFileSync(failLhr, JSON.stringify(makeLhr({ formFactor: "mobile", lcpMs: 3800, performance: 0.72 })));
+
+      const subPass = spawnSync(
+        process.execPath,
+        [SPEED_SCRIPT, "--config", cfgPath, "--lhr", passLhr, "--route", "/", "--form-factor", "mobile"],
+        { encoding: "utf8" },
+      );
+      assert.equal(subPass.status, 0, subPass.stderr);
+      assert.match(subPass.stdout, /Speed budget check: PASS/);
+
+      const subFail = spawnSync(
+        process.execPath,
+        [SPEED_SCRIPT, "--config", cfgPath, "--lhr", failLhr, "--route", "/", "--form-factor", "mobile"],
+        { encoding: "utf8" },
+      );
+      assert.equal(subFail.status, 1, subFail.stderr);
+      assert.match(subFail.stdout, /Speed budget check: FAIL/);
+
+      const subErr = spawnSync(process.execPath, [SPEED_SCRIPT, "--unknown-flag"], { encoding: "utf8" });
+      assert.equal(subErr.status, 2);
+    });
+  });
+});
+
+// =============================================================================
+// build-budget.mjs tests
+// =============================================================================
+
+describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
+  it("validates build config strictly and rejects unknown keys, traversal, and empty configs", () => {
+    const cfg = validateBuildConfig({
+      forbidSourceMaps: true,
+      ignorePaths: [".git", "cdn-cgi/**"],
+      totals: { maxTotalBytes: 2_000_000, maxTotalGzipBytes: 600_000 },
+      categories: { js: { maxFileGzipBytes: 80_000 } },
+      fonts: { maxFiles: 4, allowedFormats: [".woff2"], requireFontDisplay: ["swap", "optional"], forbidExternalFonts: true },
+      allowedHosts: ["example.com", "*.cdn.example.com"],
+      rules: [{ name: "vendor", match: "assets/vendor-*.js", maxFileBytes: 120_000 }],
+    });
+    assert.deepEqual(cfg.fonts.allowedFormats, ["woff2"]);
+    assert.deepEqual(cfg.allowedHosts.hosts, ["example.com", "*.cdn.example.com"]);
+    assert.equal(cfg.allowedHosts.forbidHttp, true);
+
+    assert.throws(() => validateBuildConfig({}), /must enable at least one/);
+    assert.throws(() => validateBuildConfig({ totals: { maxTotalBytes: 100 }, unknown: true }), /unknown or disallowed/);
+    assert.throws(() => validateBuildConfig({ ignorePaths: ["../escape"], forbidSourceMaps: true }), /\.\./);
+    assert.throws(() => validateBuildConfig({ fonts: { allowedFormats: ["bmp"] } }), /unsupported format/);
+    assert.throws(() => validateBuildConfig({ fonts: { requireFontDisplay: ["instant"] } }), /invalid value/);
+    assert.throws(() => validateBuildConfig({ rules: [{ name: "empty", match: "*.js" }] }), /at least one budget limit/);
+  });
+
+  it("matches globs and host patterns accurately and parses HTML/CSS/text in linear time (ReDoS safe)", () => {
+    assert.equal(matchGlob("assets/*.js", "assets/app.js"), true);
+    assert.equal(matchGlob("assets/*.js", "assets/sub/app.js"), false);
+    assert.equal(matchGlob("assets/**/*.js", "assets/app.js"), true);
+    assert.equal(matchGlob("assets/**/*.js", "assets/a/b/app.js"), true);
+    assert.equal(matchGlob("chunk-?.js", "chunk-1.js"), true);
+    assert.equal(matchGlob("chunk-?.js", "chunk-12.js"), false);
+    assert.equal(categorizeFile("fonts/inter.woff2"), "font");
+    assert.equal(categorizeFile("assets/app.mjs"), "js");
+    assert.equal(categorizeFile("assets/app.js.map"), "other");
+    assert.equal(matchBuildAllowedHost("img.example.com", ["*.example.com"]), true);
+    assert.equal(matchBuildAllowedHost("example.com", ["*.example.com"]), false);
+
+    // Adversarial ReDoS inputs (200k chars each) must finish rapidly
+    const t0 = Date.now();
+    const evilHtml = "<div " + "a=".repeat(50_000) + "<script>" + "x".repeat(50_000);
+    const evilCss = "/* " + "a".repeat(100_000) + " @font-face { src: url('a.woff2'); }";
+    const evilText = "http:".repeat(40_000);
+    scanHtmlDocument(evilHtml);
+    const cssRes = scanCssDocument(evilCss);
+    extractExplicitUrlsFromText(evilText);
+    const elapsed = Date.now() - t0;
+    assert.equal(cssRes.fontFaces.length, 0); // inside unclosed comment
+    assert.ok(elapsed < 1000, `Expected linear-time parsers to finish <1000ms, took ${elapsed}ms`);
+  });
+});
+
+describe("build-budget.mjs end-to-end bundle, initial payload, font, source-map, and host checks", () => {
+  it("passes a clean static build with gzip/brotli, initial payload, fonts, and allowed hosts", () => {
+    withTempDir("cookbook-build-pass-", (dir) => {
+      const dist = path.join(dir, "dist");
+      mkdirSync(path.join(dist, "assets"), { recursive: true });
+      mkdirSync(path.join(dist, "fonts"), { recursive: true });
+
+      writeFileSync(
+        path.join(dist, "index.html"),
+        `<!doctype html>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <link rel="preload" as="font" href="/fonts/body.woff2" crossorigin>
+  <link rel="stylesheet" href="/assets/main.css">
+  <link rel="canonical" href="https://canonical-other.example/home">
+  <script type="module" src="/assets/app.js"></script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite"}</script>
+</head>
+<body>
+  <img src="https://cdn.example.com/hero.webp" srcset="https://cdn.example.com/hero-2x.webp 2x">
+  <a href="https://external-partner.test/page">Partner</a>
+</body>
+</html>`,
+      );
+      writeFileSync(
+        path.join(dist, "assets", "main.css"),
+        `/* comment with url(https://ignored-comment.evil/x.png) */
+@font-face {
+  font-family: "Body";
+  font-display: swap;
+  src: url("../fonts/body.woff2") format("woff2");
+}
+body { background: url("https://cdn.example.com/bg.webp"); content: "not url(https://quoted.evil/x)"; }`,
+      );
+      writeFileSync(
+        path.join(dist, "assets", "app.js"),
+        `export const api = "https://api.example.com/v1/items";\nconsole.log(api);\n`,
+      );
+      writeFileSync(
+        path.join(dist, "assets", "logo.svg"),
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>`,
+      );
+      writeFileSync(path.join(dist, "fonts", "body.woff2"), Buffer.alloc(4096, 0x61));
+
+      const report = runBuildBudget({
+        dirPath: dist,
+        config: {
+          forbidSourceMaps: true,
+          totals: { maxTotalBytes: 50_000, maxTotalGzipBytes: 20_000, maxTotalBrotliBytes: 20_000, maxFiles: 10 },
+          categories: {
+            js: { maxTotalBytes: 10_000, maxFileGzipBytes: 5_000 },
+            css: { maxTotalBytes: 10_000, maxTotalBrotliBytes: 5_000 },
+          },
+          initialPayload: {
+            maxJsBytes: 5_000,
+            maxJsGzipBytes: 2_000,
+            maxCssBytes: 5_000,
+            maxFontBytes: 8_000,
+            maxTotalBytes: 20_000,
+            maxTotalGzipBytes: 10_000,
+            maxScripts: 2,
+            maxStylesheets: 2,
+          },
+          fonts: {
+            maxFiles: 2,
+            maxTotalBytes: 10_000,
+            maxFileBytes: 8_000,
+            allowedFormats: ["woff2"],
+            requireFontDisplay: ["swap", "optional"],
+            forbidExternalFonts: true,
+            forbidUnreferenced: true,
+          },
+          allowedHosts: {
+            hosts: ["example.com", "*.example.com"],
+            forbidHttp: true,
+            allowProtocolRelative: false,
+            checkAnchorLinks: false,
+            scanScripts: true,
+          },
+          rules: [{ name: "assets-js", match: "assets/*.js", maxTotalBytes: 5_000, maxFiles: 2 }],
+        },
+      });
+
+      assert.equal(report.exitCode, 0, JSON.stringify(report.violations, null, 2));
+      assert.equal(report.status, "pass");
+      assert.equal(report.summary.files, 5);
+      assert.equal(report.initialPayloads.length, 1);
+      assert.equal(report.initialPayloads[0].scripts, 1);
+      assert.equal(report.initialPayloads[0].stylesheets, 1);
+      assert.equal(report.initialPayloads[0].preloadFonts, 1);
+      assert.equal(report.initialPayloads[0].fontBytes, 4096);
+    });
+  });
+
+  it("catches size, initial payload, font hygiene, source-map, and allowed-host violations", () => {
+    withTempDir("cookbook-build-fail-", (dir) => {
+      const dist = path.join(dir, "dist");
+      mkdirSync(path.join(dist, "assets"), { recursive: true });
+      mkdirSync(path.join(dist, "fonts"), { recursive: true });
+
+      writeFileSync(
+        path.join(dist, "index.html"),
+        `<!doctype html>
+<html>
+<head>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter">
+  <link rel="stylesheet" href="/assets/main.css">
+  <script src="/assets/vendor-heavy.js"></script>
+  <style>@font-face { font-family: "InlineNoDisplay"; src: url("https://remote-font.test/f.woff2"); }</style>
+</head>
+<body>
+  <img src="http://cdn.example.com/insecure.jpg">
+  <iframe src="//proto-rel.example.com/embed"></iframe>
+  <a href="https://anchor-disallowed.test/">Link</a>
+</body>
+</html>`,
+      );
+      writeFileSync(
+        path.join(dist, "assets", "main.css"),
+        `@import "https://evil-css.test/theme.css";
+@font-face { font-family: "Blocky"; font-display: block; src: url("/fonts/used.woff2"); }`,
+      );
+      // Incompressible random hex bytes so gzip/brotli exceed small limits reliably
+      const heavyJs = randomBytes(2048).toString("hex");
+      writeFileSync(
+        path.join(dist, "assets", "vendor-heavy.js"),
+        `const tracker = "https://analytics.evil.test/collect";\n// ${heavyJs}\n`,
+      );
+      writeFileSync(path.join(dist, "assets", "vendor-heavy.js.map"), `{"version":3}`);
+      writeFileSync(path.join(dist, "fonts", "used.woff2"), Buffer.alloc(1024, 0x41));
+      writeFileSync(path.join(dist, "fonts", "legacy.ttf"), Buffer.alloc(5000, 0x42));
+
+      const report = runBuildBudget({
+        dirPath: dist,
+        config: {
+          forbidSourceMaps: true,
+          categories: { js: { maxFileBytes: 2048, maxTotalGzipBytes: 512 } },
+          initialPayload: { maxJsBytes: 2048 },
+          fonts: {
+            maxFiles: 1,
+            maxFileBytes: 2048,
+            allowedFormats: ["woff2"],
+            requireFontDisplay: ["swap"],
+            forbidExternalFonts: true,
+            forbidUnreferenced: true,
+          },
+          allowedHosts: {
+            hosts: ["example.com", "*.example.com"],
+            forbidHttp: true,
+            allowProtocolRelative: false,
+            checkAnchorLinks: true,
+            scanScripts: true,
+          },
+          rules: [{ name: "vendor", match: "assets/vendor-*.js", maxFileBytes: 2048 }],
+        },
+      });
+
+      assert.equal(report.exitCode, 1);
+      assert.equal(report.status, "fail");
+      const v = report.violations;
+
+      assert.ok(v.some((x) => x.kind === "source-map" && x.file === "assets/vendor-heavy.js.map"));
+      assert.ok(v.some((x) => x.scope === "category:js" && x.metric === "maxFileBytes"));
+      assert.ok(v.some((x) => x.scope === "category:js" && x.metric === "maxTotalGzipBytes"));
+      assert.ok(v.some((x) => x.scope === "initialPayload:index.html" && x.metric === "maxJsBytes"));
+      assert.ok(v.some((x) => x.scope === "rule:vendor" && x.metric === "maxFileBytes"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "maxFiles"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "maxFileBytes" && x.file === "fonts/legacy.ttf"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "allowedFormats" && x.file === "fonts/legacy.ttf"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidUnreferenced" && x.file === "fonts/legacy.ttf"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "requireFontDisplay" && x.fontFamily === "Blocky"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "requireFontDisplay" && x.fontFamily === "InlineNoDisplay"));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /fonts\.googleapis\.com/.test(x.url)));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /remote-font\.test/.test(x.url)));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "insecure-scheme" && x.host === "cdn.example.com"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "protocol-relative-url" && x.host === "proto-rel.example.com"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "analytics.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "evil-css.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "anchor-disallowed.test"));
+    });
+  });
+
+  it("enforces empty-dir, symlink, atomic report, and real CLI subprocess exit codes", () => {
+    withTempDir("cookbook-build-sec-", (dir) => {
+      const emptyDir = path.join(dir, "empty");
+      mkdirSync(emptyDir);
+      assert.throws(() => runBuildBudget({ dirPath: emptyDir, config: { forbidSourceMaps: true } }), /0 files/);
+      const allowEmpty = runBuildBudget({
+        dirPath: emptyDir,
+        config: { allowEmptyDir: true, forbidSourceMaps: true },
+      });
+      assert.equal(allowEmpty.exitCode, 0);
+
+      // Symlink inside build dir must fail closed
+      const dist = path.join(dir, "dist");
+      mkdirSync(dist);
+      const outside = path.join(dir, "secret.txt");
+      writeFileSync(outside, "secret");
+      writeFileSync(path.join(dist, "index.html"), "<html><body>ok</body></html>");
+      symlinkSync(outside, path.join(dist, "leak.txt"));
+      assert.throws(() => runBuildBudget({ dirPath: dist, config: { forbidSourceMaps: true } }), /symbolic link/);
+
+      // Remove symlink, verify real CLI + atomic report output + symlinked outDir rejection
+      rmSync(path.join(dist, "leak.txt"));
+      const cfgPath = path.join(dir, "build-budget.json");
+      writeFileSync(cfgPath, JSON.stringify({ forbidSourceMaps: true, totals: { maxTotalBytes: 1000 } }));
+      const outDir = path.join(dir, "out");
+
+      const subPass = spawnSync(
+        process.execPath,
+        [BUILD_SCRIPT, "--config", cfgPath, "--dir", dist, "--out", outDir, "--gzip", "--brotli", "--json"],
+        { encoding: "utf8" },
+      );
+      assert.equal(subPass.status, 0, subPass.stderr);
+      const parsed = JSON.parse(subPass.stdout);
+      assert.equal(parsed.status, "pass");
+      assert.equal(typeof parsed.summary.gzipBytes, "number");
+      assert.equal(typeof parsed.summary.brotliBytes, "number");
+      assert.match(readFileSync(path.join(outDir, "build-budget-summary.md"), "utf8"), /Build Budget Report \(PASS\)/);
+
+      const symOut = path.join(dir, "sym-out");
+      symlinkSync(outDir, symOut);
+      assert.throws(() => writeBuildReport(symOut, parsed), /symbolic link/);
+
+      // Trigger failure via source map
+      writeFileSync(path.join(dist, "app.js.map"), "{}");
+      const subFail = spawnSync(
+        process.execPath,
+        [BUILD_SCRIPT, "--config", cfgPath, "--dir", dist],
+        { encoding: "utf8" },
+      );
+      assert.equal(subFail.status, 1, subFail.stderr);
+      assert.match(subFail.stdout, /Build budget check: FAIL/);
+
+      // Symlinked --dir fails with exit 2
+      const symDist = path.join(dir, "sym-dist");
+      symlinkSync(dist, symDist);
+      const rcSym = buildMain(["--config", cfgPath, "--dir", symDist], { stdout: () => {}, stderr: () => {} });
+      assert.equal(rcSym, 2);
+    });
+  });
+});

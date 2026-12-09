@@ -18,7 +18,7 @@
         "scripts/visual-judge.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Build a reusable zero-dependency visual and UI-rules judge runner in Cookbook with newest-flagship Claude/Gemini failover (reading model-budget.mjs) so repositories stop duplicating per-repo judge scripts while strictly preserving each repository's recorded live-site visual-check stop/approval gate."
     },
@@ -38,7 +38,7 @@
         "scripts/speed-budget.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Extract reusable Lighthouse lab speed budget checks and build-output bundle, font, and allowed-host budget checks into Cookbook with configurable per-repo JSON thresholds and unit tests."
     },
@@ -57,7 +57,7 @@
         "scripts/secure-env.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Provide one reusable Cookbook helper to migrate plaintext .env* secrets into the OS keyring (GNOME Keyring / secret-tool) and run a fail-closed --check guard that exits non-zero whenever plaintext secret files exist."
     },
@@ -75,7 +75,7 @@
         "scripts/atomic-io.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Publish a shared zero-dependency Node 24+ hardened I/O module (O_EXCL, O_NOFOLLOW, fchmodSync, fsync, atomic rename, bounded regular-file reads) reusable across Cookbook and other Node repositories, with thorough symlink and size-cap unit tests."
     },
@@ -95,7 +95,7 @@
         "scripts/approved-copy-check.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Add compressed Cookbook templates and a reusable script for modular Vision Boards (Markdown + HTML), domain TRAPS.md gotcha guides, and deterministic approved-copy verification checks across repositories."
     }

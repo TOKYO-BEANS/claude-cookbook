@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -72,7 +72,10 @@ describe("work-queue.mjs validation", () => {
     assert.equal(res.itemCount, 5);
     for (const item of queue.items) {
       assert.equal(item.repo, "TOKYO-BEANS/claude-cookbook");
-      assert.equal(item.status, "ready");
+      assert.equal(item.status, "done");
+      for (const rel of item.ownedFiles) {
+        assert.equal(existsSync(join(REPO_ROOT, rel)), true, `Expected done slice ownedFile to exist: ${rel}`);
+      }
     }
   });
 
