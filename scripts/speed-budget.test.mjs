@@ -801,7 +801,10 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
         '<svg><foreignObject><image><body><frameset><td></foreignObject><title/><div><script src="https://nonpush-tags.evil.test/c.js"></script></div></title></svg>' +
         '<svg><foreignObject><h1><h2></h2></foreignObject><title/><div><script src="https://heading-close.evil.test/d.js"></script></div></title></svg>' +
         '<svg><foreignObject><p><svg></p></foreignObject><title/><img src="https://p-breakout-reprocess.evil.test/e.png"></svg>' +
-        '<svg><foreignObject><p><button></p></button></foreignObject><script/>fetch("https://button-scope.evil.test/f.js")</script></svg>',
+        '<svg><foreignObject><p><button></p></button></foreignObject><script/>fetch("https://button-scope.evil.test/f.js")</script></svg>' +
+        '<svg><foreignObject><table><tr><td>cell</table></foreignObject><title/><img src="https://table-close.evil.test/g.png"></svg>' +
+        '<svg><foreignObject><table><tr><td>a<td>b</td></tr></table></foreignObject><title/><img src="https://table-td-implicit.evil.test/h.png"></svg>' +
+        '<svg><foreignObject><template><table><tr><td>cell</template></foreignObject><title/><img src="https://template-close.evil.test/i.png"></svg>',
     );
     for (const u of [
       "https://mglyph-foreign.evil.test/a.js",
@@ -809,6 +812,9 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
       "https://nonpush-tags.evil.test/c.js",
       "https://heading-close.evil.test/d.js",
       "https://p-breakout-reprocess.evil.test/e.png",
+      "https://table-close.evil.test/g.png",
+      "https://table-td-implicit.evil.test/h.png",
+      "https://template-close.evil.test/i.png",
     ]) {
       assert.ok(mathAndImplicitHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
     }

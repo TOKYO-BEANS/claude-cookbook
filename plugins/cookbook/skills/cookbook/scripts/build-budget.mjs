@@ -1374,6 +1374,14 @@ const HTML_NON_PUSHING_IN_BODY_TAGS = new Set([
 const HTML_TABLE_ONLY_TAGS = new Set([
   "caption", "colgroup", "tbody", "td", "tfoot", "th", "thead", "tr",
 ]);
+const HTML_TABLE_SCOPE_BOUNDARIES = new Set(["table", "template"]);
+const HTML_TABLE_END_TAGS = new Set([
+  "table", "caption", "colgroup", "tbody", "thead", "tfoot", "tr", "td", "th",
+]);
+const HTML_TABLE_SECTION_OR_META_TAGS = new Set(["caption", "colgroup", "tbody", "thead", "tfoot"]);
+const HTML_TABLE_CELL_OR_META_TAGS = new Set(["td", "th", "caption", "colgroup"]);
+const HTML_TR_OR_META_TAGS = new Set(["tr", "caption", "colgroup"]);
+const HTML_TEMPLATE_TAG_SET = new Set(["template"]);
 const HTML_CLOSES_P_TAGS = new Set([
   "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl",
   "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -1414,6 +1422,15 @@ function closeImplicitHtmlTag(openTags, targetSet, scopeBoundaries) {
     if (scopeBoundaries && scopeBoundaries.has(t)) return false;
   }
   return false;
+}
+
+function clearToTableContext(openTags) {
+  for (let idx = openTags.length - 1; idx >= 0; idx -= 1) {
+    if (HTML_TABLE_SCOPE_BOUNDARIES.has(openTags[idx])) {
+      openTags.length = idx + 1;
+      return;
+    }
+  }
 }
 const SVG_HTML_INTEGRATION_TAGS = new Set(["foreignobject", "desc", "title"]);
 const MATH_TEXT_INTEGRATION_TAGS = new Set(["mi", "mo", "mn", "ms", "mtext"]);
@@ -1781,7 +1798,11 @@ export function scanHtmlDocument(html, srcdocDepth = 0, { xmlMode = false } = {}
               const frame = modeStack[s];
               if (frame.mode === "html" && frame.htmlOpenTags.length > 0) {
                 let closed = false;
-                if (HTML_HEADING_TAGS.has(closeName)) {
+                if (closeName === "template") {
+                  closed = closeImplicitHtmlTag(frame.htmlOpenTags, HTML_TEMPLATE_TAG_SET, null);
+                } else if (HTML_TABLE_END_TAGS.has(closeName)) {
+                  closed = closeImplicitHtmlTag(frame.htmlOpenTags, new Set([closeName]), HTML_TABLE_SCOPE_BOUNDARIES);
+                } else if (HTML_HEADING_TAGS.has(closeName)) {
                   closed = closeImplicitHtmlTag(frame.htmlOpenTags, HTML_HEADING_TAGS, HTML_GENERAL_SCOPE_BOUNDARIES);
                 } else if (closeName === "p") {
                   closed = closeImplicitHtmlTag(frame.htmlOpenTags, HTML_P_TAG_SET, HTML_P_SCOPE_BOUNDARIES);
@@ -2111,6 +2132,12 @@ export function scanHtmlDocument(html, srcdocDepth = 0, { xmlMode = false } = {}
         if (open.length > 0 && open[open.length - 1] === "optgroup") open.pop();
       } else if (tagName === "rt" || tagName === "rp") {
         if (open.length > 0 && (open[open.length - 1] === "rt" || open[open.length - 1] === "rp")) open.pop();
+      } else if (tagName === "td" || tagName === "th") {
+        closeImplicitHtmlTag(open, HTML_TABLE_CELL_OR_META_TAGS, HTML_TABLE_SCOPE_BOUNDARIES);
+      } else if (tagName === "tr") {
+        closeImplicitHtmlTag(open, HTML_TR_OR_META_TAGS, HTML_TABLE_SCOPE_BOUNDARIES);
+      } else if (HTML_TABLE_SECTION_OR_META_TAGS.has(tagName)) {
+        clearToTableContext(open);
       }
     }
 
