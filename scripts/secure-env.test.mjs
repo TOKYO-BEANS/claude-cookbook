@@ -841,5 +841,12 @@ test("review regressions: deleteCaches in --check, symlinked --root, duplicate s
     assert.equal(scrubbed.changed, true);
     assert.equal(parseEnv(scrubbed.buffer.toString("utf8")).constructor, "value1");
     assert.equal(parseEnv(scrubbed.buffer.toString("utf8")).toString, "value2");
+
+    // 8. Secret copied inside another variable (e.g. connection URL) fails closed during scrub without leaking value.
+    const copiedEnv = `DATABASE_URL=https://user:${SYNTH_SECRET_A}@example.test/db\nAPI_SECRET=${SYNTH_SECRET_A}\n`;
+    assert.throws(
+      () => scrubEnvBuffer(copiedEnv, secrets, ".env.local"),
+      (e) => /still appears elsewhere in the file/.test(e.message) && !e.message.includes(SYNTH_SECRET_A)
+    );
   });
 });

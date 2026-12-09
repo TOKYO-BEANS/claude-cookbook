@@ -627,7 +627,9 @@ export function scrubEnvBuffer(rawInput, secrets = [], displayPath = ".env") {
     return { buffer: Buffer.from(buf), found: [], changed: false };
   }
 
-  // Replace spans in reverse byte order so earlier offsets stay valid.
+  // Replace spans in reverse byte order so earlier offsets stay valid. Any inline comment
+  // on the secret assignment line is replaced too so secret hints/old values on that line
+  // cannot survive scrubbing; standalone comment lines stay untouched byte-for-byte.
   const replacements = [...secretHits].sort((a, b) => b.entry.rawStart - a.entry.rawStart);
   let out = buf;
   for (const hit of replacements) {
@@ -658,13 +660,14 @@ export function scrubEnvBuffer(rawInput, secrets = [], displayPath = ".env") {
     throw new SecureEnvError(`${displayPath}: non-secret values would have changed; file left unchanged`);
   }
 
-  // Verify no moved secret value still appears in raw bytes (skipping values identical to kept non-secret values).
-  const keptNonSecretValues = Object.values(afterNonSecrets);
+  // Fail closed unconditionally if any moved secret value still appears anywhere in the
+  // scrubbed bytes (for example, copied inside another variable such as a connection URL
+  // or repeated in a comment), so plaintext secret material is never silently left behind.
   for (const hit of secretHits) {
-    if (!keptNonSecretValues.some((v) => v.includes(hit.value))) {
-      if (out.includes(Buffer.from(hit.value, "utf8"))) {
-        throw new SecureEnvError(`${displayPath}: secret text would still remain after scrub; file left unchanged`);
-      }
+    if (out.includes(Buffer.from(hit.value, "utf8"))) {
+      throw new SecureEnvError(
+        `${displayPath}: secret value for "${hit.variable}" still appears elsewhere in the file; scrub it manually before removing plaintext`
+      );
     }
   }
 
