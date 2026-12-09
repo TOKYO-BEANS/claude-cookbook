@@ -791,6 +791,28 @@ function stripCssComments(css) {
   return out;
 }
 
+function decodeCssEscape(text, slashIdx) {
+  const len = text.length;
+  if (slashIdx + 1 >= len) return { ch: "", next: len };
+  const nextCh = text[slashIdx + 1];
+  if (nextCh === "\n" || nextCh === "\f") return { ch: "", next: slashIdx + 2 };
+  if (nextCh === "\r") return { ch: "", next: text[slashIdx + 2] === "\n" ? slashIdx + 3 : slashIdx + 2 };
+  let hexEnd = slashIdx + 1;
+  while (hexEnd < len && hexEnd < slashIdx + 7 && /[0-9a-fA-F]/.test(text[hexEnd])) hexEnd += 1;
+  if (hexEnd > slashIdx + 1) {
+    const cp = Number.parseInt(text.slice(slashIdx + 1, hexEnd), 16);
+    let next = hexEnd;
+    if (next < len && (text[next] === " " || text[next] === "\t" || text[next] === "\n" || text[next] === "\f")) {
+      next += 1;
+    } else if (next < len && text[next] === "\r") {
+      next += text[next + 1] === "\n" ? 2 : 1;
+    }
+    const ch = cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff) ? String.fromCodePoint(cp) : "\uFFFD";
+    return { ch, next };
+  }
+  return { ch: nextCh, next: slashIdx + 2 };
+}
+
 function extractCssUrlsFromText(text) {
   const urls = [];
   const lower = text.toLowerCase();
@@ -822,9 +844,10 @@ function extractCssUrlsFromText(text) {
         const q = text[j];
         j += 1;
         while (j < len && text[j] !== q) {
-          if (text[j] === "\\" && j + 1 < len) {
-            val += text[j + 1];
-            j += 2;
+          if (text[j] === "\\") {
+            const dec = decodeCssEscape(text, j);
+            val += dec.ch;
+            j = dec.next;
             continue;
           }
           val += text[j];
@@ -833,6 +856,12 @@ function extractCssUrlsFromText(text) {
         if (j < len && text[j] === q) j += 1;
       } else {
         while (j < len && text[j] !== ")" && text[j] !== "\n" && text[j] !== "\r") {
+          if (text[j] === "\\") {
+            const dec = decodeCssEscape(text, j);
+            val += dec.ch;
+            j = dec.next;
+            continue;
+          }
           val += text[j];
           j += 1;
         }
@@ -862,9 +891,10 @@ function extractCssImports(text) {
       i += 1;
       let val = "";
       while (i < text.length && text[i] !== q) {
-        if (text[i] === "\\" && i + 1 < text.length) {
-          val += text[i + 1];
-          i += 2;
+        if (text[i] === "\\") {
+          const dec = decodeCssEscape(text, i);
+          val += dec.ch;
+          i = dec.next;
           continue;
         }
         val += text[i];
@@ -1018,6 +1048,83 @@ const NON_RESOURCE_LINK_RELS = new Set([
   "terms-of-service",
 ]);
 
+const HTML_NAMED_ENTITIES = Object.freeze({
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  colon: ":",
+  sol: "/",
+  bsol: "\\",
+  period: ".",
+  num: "#",
+  quest: "?",
+  equals: "=",
+  semi: ";",
+  tab: "\t",
+  newline: "\n",
+  nbsp: "\u00a0",
+});
+
+export function decodeHtmlEntities(input) {
+  if (typeof input !== "string" || !input.includes("&")) return input;
+  let out = "";
+  let i = 0;
+  const len = input.length;
+  while (i < len) {
+    const amp = input.indexOf("&", i);
+    if (amp === -1) {
+      out += input.slice(i);
+      break;
+    }
+    out += input.slice(i, amp);
+    let j = amp + 1;
+    if (j < len && input[j] === "#") {
+      j += 1;
+      let base = 10;
+      if (j < len && (input[j] === "x" || input[j] === "X")) {
+        base = 16;
+        j += 1;
+      }
+      const numStart = j;
+      const maxDigits = base === 16 ? 6 : 7;
+      while (
+        j < len &&
+        j - numStart < maxDigits &&
+        (base === 16 ? /[0-9a-fA-F]/.test(input[j]) : /[0-9]/.test(input[j]))
+      ) {
+        j += 1;
+      }
+      if (j > numStart) {
+        const cp = Number.parseInt(input.slice(numStart, j), base);
+        if (j < len && input[j] === ";") j += 1;
+        if (cp > 0 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff)) {
+          out += String.fromCodePoint(cp);
+          i = j;
+          continue;
+        }
+      }
+      out += "&";
+      i = amp + 1;
+      continue;
+    }
+    const nameStart = j;
+    while (j < len && j - nameStart < 16 && /[A-Za-z0-9]/.test(input[j])) j += 1;
+    if (j > nameStart && j < len && input[j] === ";") {
+      const name = input.slice(nameStart, j).toLowerCase();
+      if (Object.hasOwn(HTML_NAMED_ENTITIES, name)) {
+        out += HTML_NAMED_ENTITIES[name];
+        i = j + 1;
+        continue;
+      }
+    }
+    out += "&";
+    i = amp + 1;
+  }
+  return out;
+}
+
 const NON_SCRIPT_MIME_TYPES = new Set(["application/ld+json", "application/json", "text/template", "text/html"]);
 
 export function scanHtmlDocument(html) {
@@ -1104,7 +1211,7 @@ export function scanHtmlDocument(html) {
           attrVal = html.slice(vStart, pos);
         }
       }
-      if (!(attrName in attrs)) attrs[attrName] = attrVal;
+      if (!(attrName in attrs)) attrs[attrName] = decodeHtmlEntities(attrVal);
     }
 
     // Inline style attribute
@@ -1348,7 +1455,8 @@ function resolveLocalAssetRef(rawUrl, htmlRelPath, fileByRel) {
 }
 
 function evaluateExternalUrl(rawUrl, { fileRel, source, allowedHosts, isNamespaceContext = false }) {
-  const trimmed = rawUrl.trim();
+  // WHATWG URL parser strips leading/trailing C0 controls/space and removes ASCII tabs/CR/LF.
+  const trimmed = rawUrl.replace(/[\t\r\n]/g, "").trim();
   if (!trimmed || trimmed.startsWith("#")) return null;
 
   // Strictly allowlist external network references: protocol-relative (`//...`) or

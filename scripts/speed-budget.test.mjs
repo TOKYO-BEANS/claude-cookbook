@@ -646,14 +646,18 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
 </head>
 <body>
   <img src="http://cdn.example.com/insecure.jpg">
+  <img src="https&#58;//entity-dec.evil.test/p.png">
+  <script src="ht&#x09;tps&colon;//entity-named.evil.test/s.js"></script>
   <iframe src="//proto-rel.example.com/embed"></iframe>
   <a href="https://anchor-disallowed.test/">Link</a>
+  <a href="vbscript:msgbox(1)">Ignored non-network</a>
 </body>
 </html>`,
       );
       writeFileSync(
         path.join(dist, "assets", "main.css"),
         `@import "https://evil-css.test/theme.css";
+.escaped { background: url("https\\3a //css-escape.evil.test/bg.png"); }
 @font-face { font-family: "Blocky"; font-display: block; src: url("/fonts/used.woff2"); }`,
       );
       // Incompressible random hex bytes so gzip/brotli exceed small limits reliably
@@ -712,6 +716,9 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "protocol-relative-url" && x.host === "proto-rel.example.com"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "analytics.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "evil-css.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "entity-dec.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "entity-named.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "css-escape.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "anchor-disallowed.test"));
     });
   });

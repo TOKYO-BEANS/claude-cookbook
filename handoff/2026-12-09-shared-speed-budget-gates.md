@@ -19,8 +19,12 @@ Job opened 9 December 2026 on branch `t3/shared-speed-budget-gates` (Cookbook wo
 - First head (`9e55637`):
   - Local Cookbook structural checks: `node scripts/check.mjs --room` (`Cookbook check passed.`, `SKILL.md: 13928 of 14000 bytes, 72 left`, `Context-density check: 135 files (2 exempt) | hard_errors=0 | drift_or_new=0 | needs_audit=0 | bloat_warnings=0`) and `node scripts/agents.mjs` (`Dispatch profile check passed.`).
   - Depot sandbox full suite (`0mj76w6x20qlkjg`, 16.2 s at 4 vCPU): PASS (`npm ci --ignore-scripts && node scripts/check.mjs --room && npm test` -> `tests 1004, pass 1001, fail 0, skipped 3`).
-  - GitHub Actions CI (`test`, `codeql`, `semgrep`) passed; GitHub CodeQL flagged 1 alert on `build-budget.mjs:1360` (`Incomplete URL scheme check` — `javascript:` denylist without `vbscript:`) — fixed in the follow-up commit by removing the redundant scheme denylist and relying strictly on the network-scheme allowlist (`//`, `http://`, `https://`, `ws://`, `wss://`).
+  - GitHub Actions CI (`test`, `codeql`, `semgrep`) passed; GitHub CodeQL flagged 1 alert on `build-budget.mjs:1360` (`Incomplete URL scheme check` — `javascript:` denylist without `vbscript:`) and Graphify flagged 1 P2 bug on `build-budget.mjs:1118` (`Entity-encoded HTML URLs bypass host checks`).
+- Second head (`2ee2241`):
+  - Fixed CodeQL alert by removing the redundant scheme denylist in `evaluateExternalUrl` and relying strictly on the network-scheme allowlist; replied `Fixed in 2ee22411eafcd3cd7dc0c4a22732d56de614fb0b` on the `github-advanced-security` thread.
+  - Depot sandbox full suite (`7st8t0dtq8kl6m2`, 18.7 s at 4 vCPU): PASS (`1004` tests, `1001` pass, `0` fail, `3` skipped); Depot `ai-review` returned `429`.
 - Latest head:
+  - Fixed Graphify's P2 bug by adding linear-time HTML entity decoding (`decodeHtmlEntities`), WHATWG tab/CR/LF stripping in `evaluateExternalUrl`, and CSS hex-escape decoding (`decodeCssEscape`) with regression tests in `scripts/speed-budget.test.mjs`.
   - Depot sandbox full suite (`npm ci --ignore-scripts && node scripts/check.mjs --room && npm test`), GitHub Actions CI (`test`, `codeql`, `semgrep`), CodeQL, Graphify, and PR review (with fresh independent non-author Gemini 4 Neon High fallback per `recipes/ai-review-fallback.md` after one retry if Depot `ai-review` returns 429) to pass before merge.
 - Post-merge verification will run `release-maintenance` inline (`after-merge.sh claude-cookbook claude-cookbook <merged-sha>`), writing the release log to `~/.local/share/claude-cookbook/evidence/release-2026-12-09-shared-speed-budget-gates.log`.
 
