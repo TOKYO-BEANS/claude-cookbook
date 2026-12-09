@@ -1376,21 +1376,38 @@ const FOREIGN_BREAKOUT_TAGS = new Set([
 const FOREIGN_BREAKOUT_END_TAGS = new Set(["p", "br"]);
 const MAX_SRCDOC_DEPTH = 3;
 
+function asciiLower(str) {
+  // 1-to-1 length-preserving ASCII lowercase so UTF-16 indices match the original string
+  // even when Unicode characters like U+0130 ('İ') expand under String.prototype.toLowerCase().
+  return str.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
 function findTagClose(html, fromPos) {
-  // WHATWG HTML §13.2.5.7/36: skip single/double-quoted attribute values inside ASCII-letter tags
+  // WHATWG HTML §13.2.5.32–38: only skip '>' inside quotes that immediately follow '=' + optional whitespace
   const len = html.length;
-  let p = fromPos;
-  let q = null;
-  while (p < len) {
-    const ch = html[p];
-    if (q) {
-      if (ch === q) q = null;
-    } else if (ch === '"' || ch === "'") {
-      q = ch;
-    } else if (ch === ">") {
-      return p;
+  let pos = fromPos;
+  while (pos < len) {
+    while (pos < len && /\s/.test(html[pos])) pos += 1;
+    if (pos >= len) return -1;
+    if (html[pos] === ">") return pos;
+    if (html[pos] === "/") {
+      pos += 1;
+      continue;
     }
-    p += 1;
+    while (pos < len && !/[\s=/>]/.test(html[pos])) pos += 1;
+    while (pos < len && /\s/.test(html[pos])) pos += 1;
+    if (pos < len && html[pos] === "=") {
+      pos += 1;
+      while (pos < len && /\s/.test(html[pos])) pos += 1;
+      if (pos < len && (html[pos] === '"' || html[pos] === "'")) {
+        const q = html[pos];
+        const qEnd = html.indexOf(q, pos + 1);
+        if (qEnd === -1) return -1;
+        pos = qEnd + 1;
+      } else {
+        while (pos < len && !/[\s>]/.test(html[pos])) pos += 1;
+      }
+    }
   }
   return -1;
 }
@@ -1488,17 +1505,17 @@ function parseMetaRefreshUrl(content) {
   let i = 0;
   const len = content.length;
   while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
-  while (i < len && /[0-9.]/.test(content[i])) i += 1;
+  if (i >= len || !/[0-9.]/.test(content[i])) return "";
+  // Step 8: skip digits/decimals and any remaining non-delimiter characters before ';', ',', or whitespace
+  while (i < len && !/[;,\t\n\f\r ]/.test(content[i])) i += 1;
   while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
   if (i < len && (content[i] === ";" || content[i] === ",")) {
     i += 1;
     while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
-  } else if (i === 0) {
-    return "";
   }
   if (i >= len) return "";
   // Optional case-insensitive `url` followed by optional ASCII whitespace and `=`
-  if (content.slice(i, i + 3).toLowerCase() === "url") {
+  if (asciiLower(content.slice(i, i + 3)) === "url") {
     let j = i + 3;
     while (j < len && /[\t\n\f\r ]/.test(content[j])) j += 1;
     if (j < len && content[j] === "=") {
@@ -1526,7 +1543,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
   const stylesheetLinkRefs = [];
 
   const len = html.length;
-  const lowerHtml = html.toLowerCase();
+  const lowerHtml = asciiLower(html);
   const modeStack = []; // entries: { mode: "foreign" | "html", ns?: "svg" | "math", tag: string }
   const foreignTextFrames = []; // active foreign <style>/<script> Data-state buffers: { kind, modeDepth, chunks }
   const topMode = () => (modeStack.length > 0 ? modeStack[modeStack.length - 1] : null);
@@ -1597,8 +1614,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     if (!nextCh || nextCh === "!" || nextCh === "?" || nextCh === "/") {
       if (nextCh === "/" && lt + 2 < len && /[A-Za-z]/.test(html[lt + 2])) {
         let cPos = lt + 2;
-        while (cPos < len && /[A-Za-z0-9:-]/.test(html[cPos])) cPos += 1;
-        const closeName = html.slice(lt + 2, cPos).toLowerCase();
+        while (cPos < len && !/[\t\n\f\r />]/.test(html[cPos])) cPos += 1;
+        const closeName = asciiLower(html.slice(lt + 2, cPos));
         // Close matching foreign <style>/<script> frame if open at current foreign depth
         for (let f = foreignTextFrames.length - 1; f >= 0; f -= 1) {
           if (foreignTextFrames[f].kind === closeName && foreignTextFrames[f].modeDepth === modeStack.length) {
@@ -1637,10 +1654,10 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       continue;
     }
 
-    // Read tag name
+    // Read tag name (WHATWG HTML5 §13.2.5.8: terminated by ASCII whitespace, '/', or '>')
     let pos = lt + 1;
-    while (pos < len && /[A-Za-z0-9:-]/.test(html[pos])) pos += 1;
-    const tagName = html.slice(lt + 1, pos).toLowerCase();
+    while (pos < len && !/[\t\n\f\r />]/.test(html[pos])) pos += 1;
+    const tagName = asciiLower(html.slice(lt + 1, pos));
 
     // Parse attributes up to closing '>'
     const attrs = Object.create(null);
@@ -1870,7 +1887,7 @@ const QUOTE_CHARS = new Set(['"', "'", "`"]);
 
 export function extractExplicitUrlsFromText(text) {
   const out = [];
-  const lower = text.toLowerCase();
+  const lower = asciiLower(text);
   const len = text.length;
   let pos = 0;
   while (pos < len) {

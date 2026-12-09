@@ -719,6 +719,20 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     ]) {
       assert.ok(htmlBreakouts.inlineScripts.some((body) => body.includes(s)), `Expected inline script ${s}`);
     }
+
+    // Unicode U+0130 ('İ') index preservation, end-tag stray quotes, HTML5 tag-name delimiters, and meta refresh unit suffixes
+    const unicodeHtml = scanHtmlDocument(
+      '<p>İstanbul</p><style>body{color:red}</style></div \'><script.x><x.y=\'><svg></svg.x><title/><div><meta http-equiv="refresh" content="0s;url=https://refresh-sec.evil.test/"><meta http-equiv="refresh" content="0.5sec,https://refresh-comma.evil.test/"><script src="https://after-unicode.evil.test/u.js"></script></div></svg>',
+    );
+    for (const u of [
+      "https://refresh-sec.evil.test/",
+      "https://refresh-comma.evil.test/",
+      "https://after-unicode.evil.test/u.js",
+    ]) {
+      assert.ok(unicodeHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
+    }
+    const unicodeTextUrls = extractExplicitUrlsFromText('const city = "İstanbul"; fetch("https://unicode-js.evil.test/b.js");');
+    assert.deepEqual(unicodeTextUrls, [{ url: "https://unicode-js.evil.test/b.js", isNamespaceContext: false }]);
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');
     assert.deepEqual(ipv6Text, [
       { url: "https://[2001:db8::2]/exfil", isNamespaceContext: false },
