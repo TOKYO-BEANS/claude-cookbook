@@ -377,6 +377,15 @@ describe("speed-budget.mjs LHR evaluation, failover safety, and allowed hosts", 
     assert.equal(xorigin.status, "error");
     assert.match(xorigin.error, /redirected across origins/);
 
+    const wrongRoute = evaluateLhrRuns({
+      route: { path: "/about", name: "about" },
+      formFactor: "mobile",
+      lhrs: [makeLhr({ url: "https://example.com/", formFactor: "mobile" })],
+      thresholds: { lcpMs: 2500 },
+    });
+    assert.equal(wrongRoute.status, "error");
+    assert.match(wrongRoute.error, /does not match expected route "\/about"/);
+
     const missingLhr = makeLhr();
     delete missingLhr.audits["largest-contentful-paint"];
     const missing = evaluateLhrRuns({
@@ -550,6 +559,13 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     assert.equal(matchBuildAllowedHost("img.example.com", ["*.example.com"]), true);
     assert.equal(matchBuildAllowedHost("example.com", ["*.example.com"]), false);
 
+    // Escaped quotes in CSS selectors must not blind URL/@font-face scanning, and DOCTYPE context must not cross '>'
+    const escCss = scanCssDocument('.a\\"b { color: red; } .c\\\'d { color: blue; } body { background: url("https://after-esc-quote.evil.test/x.png"); }');
+    assert.deepEqual(escCss.urls, ["https://after-esc-quote.evil.test/x.png"]);
+    const doctypeUrls = extractExplicitUrlsFromText('<!DOCTYPE svg><svg onload="fetch(\'https://www.google.com/track\')">');
+    assert.equal(doctypeUrls.length, 1);
+    assert.equal(doctypeUrls[0].isNamespaceContext, false);
+
     // Adversarial ReDoS inputs (200k chars each) must finish rapidly
     const t0 = Date.now();
     const evilHtml = "<div " + "a=".repeat(50_000) + "<script>" + "x".repeat(50_000);
@@ -669,6 +685,7 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
         `<!doctype html>
 <html>
 <head>
+  <base href="https://base-host.evil.test/">
   <link rel="stylesheet" href="ht&#x09;tps://fonts.googleapis.com/css2?family=Inter">
   <link rel="preload" as="font" href="&#1;https:\\\\preload-font.test/p.woff2">
   <link rel="stylesheet" href="/assets/main.css">
@@ -676,6 +693,8 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
   <style>@font-face { font-family: "InlineNoDisplay"; src: url("\u0001https:\\\\\\\\remote-font.test/f.woff2"); }</style>
   <script/>fetch("https://self-close-script.evil.test/exfil");</script>
   <style/>@font-face { font-family: "SelfCloseStyle"; font-display: swap; src: url("https://self-close-style.evil.test/f.woff2"); }</style>
+  <script>const s = "</scriptx>"; fetch("https://after-fake-end-script.evil.test/");</script>
+  <style>/* </stylex> */ @font-face { font-family: "AfterFakeStyle"; font-display: swap; src: url("https://after-fake-end-style.evil.test/f.woff2"); }</style>
 </head>
 <body>
   <img src="http://cdn.example.com/insecure.jpg">
@@ -685,6 +704,10 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
   <img src="&#1;https://c0-ctrl.evil.test/c.png">
   <img src="https:\\\\bslash.evil.test/d.png">
   <img src="/\\proto-bslash.evil.test/e.png">
+  <img src="http:slashless.evil.test/g.png">
+  <input type="image" src="https://input-src.evil.test/b.png" formaction="https://input-action.evil.test/go">
+  <button formaction="https://btn-action.evil.test/go">Go</button>
+  <svg><image href="https://svg-image.evil.test/i.png"/><use xlink:href="https://svg-use.evil.test/u.svg"/></svg>
   <img srcset="data: 1x, https://srcset-after-data.evil.test/f.png 2x">
   <script src="ht&#x09;tps&colon;//entity-named.evil.test/s.js"></script>
   <iframe src="//proto-rel.example.com/embed"></iframe>
@@ -696,6 +719,8 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       writeFileSync(
         path.join(dist, "assets", "main.css"),
         `@import "https://evil-css.test/theme.css";
+@import "http:use.typekit.net/abc.css";
+.a\\"b { color: red; }
 .escaped { background: url("https\\3a //css-escape.evil.test/bg.png"); }
 @font-face { font-family: "Blocky"; font-display: block; src: url("/fonts/used.woff2"); }`,
       );
@@ -750,6 +775,7 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "requireFontDisplay" && x.fontFamily === "Blocky"));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "requireFontDisplay" && x.fontFamily === "InlineNoDisplay"));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /fonts\.googleapis\.com/.test(x.url)));
+      assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /use\.typekit\.net/.test(x.url)));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /preload-font\.test/.test(x.url)));
       assert.ok(v.some((x) => x.kind === "font" && x.metric === "forbidExternalFonts" && /remote-font\.test/.test(x.url)));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "insecure-scheme" && x.host === "cdn.example.com"));
@@ -761,6 +787,15 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "zero-hex.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "c0-ctrl.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "bslash.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "slashless.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "base-host.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "input-src.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "input-action.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "btn-action.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-image.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "svg-use.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-fake-end-script.evil.test"));
+      assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "after-fake-end-style.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "protocol-relative-url" && x.host === "proto-bslash.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "srcset-after-data.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "self-close-script.evil.test"));
@@ -768,6 +803,14 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "entity-named.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "css-escape.evil.test"));
       assert.ok(v.some((x) => x.kind === "allowed-host" && x.reason === "disallowed-host" && x.host === "anchor-disallowed.test"));
+
+      // Verify CSS @import external font provider is caught even without allowedHosts configured
+      const fontOnly = runBuildBudget({
+        dirPath: dist,
+        config: { fonts: { forbidExternalFonts: true } },
+      });
+      assert.equal(fontOnly.exitCode, 1);
+      assert.ok(fontOnly.violations.some((x) => x.metric === "forbidExternalFonts" && /use\.typekit\.net/.test(x.url)));
 
       // Verify Markdown summary formats fonts.maxFiles as a plain count (not bytes)
       const md = renderBuildSummary(report);

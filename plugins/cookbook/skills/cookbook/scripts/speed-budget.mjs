@@ -903,6 +903,44 @@ export function evaluateLhrRuns({
       };
     }
 
+    if (expectedUrl === null) {
+      const actualUrl = extracted.requestedUrl ?? extracted.finalUrl;
+      if (actualUrl) {
+        try {
+          const parsedActual = new URL(actualUrl);
+          const normReq = parsedActual.pathname === "/" ? "/" : parsedActual.pathname.replace(/\/+$/, "");
+          const normRoute = route.path === "/" ? "/" : route.path.split("?")[0].split("#")[0].replace(/\/+$/, "");
+          if (normReq !== normRoute) {
+            return {
+              route: route.path,
+              name: route.name,
+              formFactor,
+              status: "error",
+              runs: lhrs.length,
+              error: `Run ${i + 1}: LHR URL pathname "${normReq}" does not match expected route "${route.path}"`,
+              medians: {},
+              perRunMetrics: parsedRuns.map((r) => r.metrics),
+              violations: [],
+              hostViolations: [],
+            };
+          }
+        } catch {
+          return {
+            route: route.path,
+            name: route.name,
+            formFactor,
+            status: "error",
+            runs: lhrs.length,
+            error: `Run ${i + 1}: invalid URL in LHR (requestedUrl="${actualUrl}")`,
+            medians: {},
+            perRunMetrics: parsedRuns.map((r) => r.metrics),
+            violations: [],
+            hostViolations: [],
+          };
+        }
+      }
+    }
+
     const effectiveExpectedUrl = expectedUrl ?? extracted.requestedUrl;
     if (effectiveExpectedUrl && extracted.finalUrl) {
       try {

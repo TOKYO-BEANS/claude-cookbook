@@ -773,6 +773,11 @@ function stripCssComments(css) {
       i += 1;
       continue;
     }
+    if (ch === "\\" && i + 1 < len) {
+      out += ch + css[i + 1];
+      i += 2;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
       quote = ch;
       out += ch;
@@ -829,6 +834,10 @@ function extractCssUrlsFromText(text) {
       }
       if (ch === quote) quote = null;
       i += 1;
+      continue;
+    }
+    if (ch === "\\" && i + 1 < len) {
+      i += 2;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -947,6 +956,9 @@ export function scanCssDocument(rawCss) {
           continue;
         }
         if (ch === quote) quote = null;
+      } else if (ch === "\\" && i + 1 < css.length) {
+        i += 2;
+        continue;
       } else if (ch === '"' || ch === "'") {
         quote = ch;
       } else if (ch === "{") {
@@ -974,6 +986,9 @@ export function scanCssDocument(rawCss) {
           continue;
         }
         if (ch === dQuote) dQuote = null;
+      } else if (ch === "\\" && k + 1 < body.length) {
+        k += 1;
+        continue;
       } else if (ch === '"' || ch === "'") {
         dQuote = ch;
       } else if (ch === "(") {
@@ -1006,7 +1021,7 @@ export function scanCssDocument(rawCss) {
     pos = i;
   }
 
-  return { urls: [...urls, ...imports], fontFaces };
+  return { urls: [...urls, ...imports], imports, fontFaces };
 }
 
 function parseSrcsetUrls(srcset) {
@@ -1240,9 +1255,13 @@ export function scanHtmlDocument(html) {
     }
 
     // Extract URLs by tag semantics
-    if (tagName === "script" && attrs.src) {
-      resourceUrls.push({ url: attrs.src, source: "script[src]" });
-      initialRefs.scripts.push(attrs.src);
+    if (tagName === "script") {
+      if (attrs.src) {
+        resourceUrls.push({ url: attrs.src, source: "script[src]" });
+        initialRefs.scripts.push(attrs.src);
+      }
+      if (attrs.href) resourceUrls.push({ url: attrs.href, source: "script[href]" });
+      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: "script[xlink:href]" });
     } else if (tagName === "link" && attrs.href) {
       const relTokens = String(attrs.rel ?? "")
         .toLowerCase()
@@ -1278,6 +1297,16 @@ export function scanHtmlDocument(html) {
       resourceUrls.push({ url: attrs.data, source: "object[data]" });
     } else if (tagName === "form" && attrs.action) {
       resourceUrls.push({ url: attrs.action, source: "form[action]" });
+    } else if (tagName === "base" && attrs.href) {
+      resourceUrls.push({ url: attrs.href, source: "base[href]" });
+    } else if (tagName === "input") {
+      if (attrs.src) resourceUrls.push({ url: attrs.src, source: "input[src]" });
+      if (attrs.formaction) resourceUrls.push({ url: attrs.formaction, source: "input[formaction]" });
+    } else if (tagName === "button" && attrs.formaction) {
+      resourceUrls.push({ url: attrs.formaction, source: "button[formaction]" });
+    } else if (tagName === "image" || tagName === "feimage" || tagName === "use") {
+      if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
+      if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
     } else if ((tagName === "a" || tagName === "area") && attrs.href) {
       anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
     } else if (tagName === "meta" && String(attrs["http-equiv"] ?? "").toLowerCase() === "refresh" && attrs.content) {
@@ -1289,10 +1318,22 @@ export function scanHtmlDocument(html) {
       }
     }
 
-    // Raw text content for <style> and <script> (in HTML5, neither tag is self-closing)
+    // Raw text content for <style> and <script> (in HTML5, neither tag is self-closing
+    // and end tags only terminate when followed by ASCII whitespace, '/', '>', or EOF)
     if (tagName === "style" || tagName === "script") {
       const closeTag = `</${tagName}`;
-      const closeIdx = lowerHtml.indexOf(closeTag, pos);
+      let closeIdx = -1;
+      let searchFrom = pos;
+      while (searchFrom < len) {
+        const candidate = lowerHtml.indexOf(closeTag, searchFrom);
+        if (candidate === -1) break;
+        const afterPos = candidate + closeTag.length;
+        if (afterPos >= len || /[\t\n\f\r />]/.test(html[afterPos])) {
+          closeIdx = candidate;
+          break;
+        }
+        searchFrom = afterPos;
+      }
       const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
       const shouldScanScript = !attrs.src && !NON_SCRIPT_MIME_TYPES.has(scriptType);
       if (closeIdx === -1) {
@@ -1346,7 +1387,7 @@ export function extractExplicitUrlsFromText(text) {
       /xmlns(?::[a-z0-9_-]+)?\s*=\s*["']?$/.test(context) ||
       /schemalocation\s*=\s*["'][^"']*$/.test(context) ||
       /"@context"\s*:\s*"?$/.test(context) ||
-      /doctype\s+/.test(context);
+      /<!doctype\s+[^>]*$/.test(context);
     out.push({ url: candidate, isNamespaceContext });
     pos = end;
   }
@@ -1510,8 +1551,8 @@ export function normalizeWhatwgExternalUrl(rawUrl) {
   if (/^[/\\]{2}/.test(clean)) {
     return `//${clean.slice(2)}`;
   }
-  // Normalize special-scheme slashes/backslashes (`https:\\host`, `https:\host`, `http:/\host`) -> `scheme://host`
-  const special = /^(https?|wss?):[/\\]+(.*)$/i.exec(clean);
+  // Normalize special-scheme slashes/backslashes (including slashless `http:host`, `https:\host`, `ws:host`) -> `scheme://host`
+  const special = /^(https?|wss?):[/\\]*(.+)$/i.exec(clean);
   if (special) {
     return `${special[1].toLowerCase()}://${special[2]}`;
   }
@@ -1827,9 +1868,44 @@ export function runBuildBudget({
     violations.push(v);
   };
 
+  const EXTERNAL_FONT_PROVIDER_HOSTS = new Set([
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "use.typekit.net",
+    "use.fontawesome.com",
+  ]);
+  const checkExternalFontStylesheetUrl = (rawUrl) => {
+    const norm = normalizeWhatwgExternalUrl(rawUrl);
+    if (!/^(?:https?:)?\/\//i.test(norm)) return null;
+    try {
+      const u = new URL(norm.startsWith("//") ? `https:${norm}` : norm);
+      const h = normalizeHostname(u.hostname);
+      if (EXTERNAL_FONT_PROVIDER_HOSTS.has(h)) {
+        return `${u.origin}${u.pathname}`.slice(0, 200);
+      }
+    } catch {
+      // ignore unparseable
+    }
+    return null;
+  };
+
   const inspectCssBlock = (cssText, fileRel, sourcePrefix) => {
-    const { urls, fontFaces } = scanCssDocument(cssText);
+    const { urls, imports, fontFaces } = scanCssDocument(cssText);
     if (validated.fonts) {
+      if (validated.fonts.forbidExternalFonts) {
+        for (const impUrl of imports) {
+          const extFontUrl = checkExternalFontStylesheetUrl(impUrl);
+          if (extFontUrl) {
+            violations.push({
+              kind: "font",
+              scope: "fonts",
+              metric: "forbidExternalFonts",
+              file: fileRel,
+              url: extFontUrl,
+            });
+          }
+        }
+      }
       for (const ff of fontFaces) {
         if (validated.fonts.requireFontDisplay) {
           if (!ff.fontDisplay || !validated.fonts.requireFontDisplay.includes(ff.fontDisplay)) {
@@ -1912,23 +1988,15 @@ export function runBuildBudget({
       // Check stylesheet links pointing to Google Fonts / Typekit when forbidExternalFonts is true
       if (validated.fonts?.forbidExternalFonts) {
         for (const cssHref of parsed.initialRefs.stylesheets) {
-          const normCssHref = normalizeWhatwgExternalUrl(cssHref);
-          if (/^(?:https?:)?\/\//i.test(normCssHref)) {
-            try {
-              const u = new URL(normCssHref.startsWith("//") ? `https:${normCssHref}` : normCssHref);
-              const h = normalizeHostname(u.hostname);
-              if (h === "fonts.googleapis.com" || h === "fonts.gstatic.com" || h === "use.typekit.net" || h === "use.fontawesome.com") {
-                violations.push({
-                  kind: "font",
-                  scope: "fonts",
-                  metric: "forbidExternalFonts",
-                  file: file.relPath,
-                  url: `${u.origin}${u.pathname}`.slice(0, 200),
-                });
-              }
-            } catch {
-              // ignore unparseable
-            }
+          const extFontUrl = checkExternalFontStylesheetUrl(cssHref);
+          if (extFontUrl) {
+            violations.push({
+              kind: "font",
+              scope: "fonts",
+              metric: "forbidExternalFonts",
+              file: file.relPath,
+              url: extFontUrl,
+            });
           }
         }
       }
