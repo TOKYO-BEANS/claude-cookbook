@@ -578,6 +578,28 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     );
     assert.deepEqual(escCss.urls, ["https://after-esc-quote.evil.test/x.png"]);
     assert.deepEqual(escCss.imports, []);
+
+    // Unquoted CSS <url-token> containing '/*' must not open a comment; hex escape + newline stays inside string; image-set() bare strings extracted
+    const cssUrlSlashStar = scanCssDocument(
+      '.a { background: url(https://example.com/a/*); }\n.b { content: "\\41\n" }\n.hero { background-image: image-set("https://imgset.evil.test/1x.webp" 1x type("image/webp"), url("https://imgset2.evil.test/2x.webp") 2x); }',
+    );
+    assert.deepEqual(cssUrlSlashStar.urls, [
+      "https://example.com/a/*",
+      "https://imgset.evil.test/1x.webp",
+      "https://imgset2.evil.test/2x.webp",
+    ]);
+
+    // HTML5 non-alpha '<1' stays in data state, <title> skips RCDATA body, and explicit IPv6 URL preserves closing ']'
+    const htmlEdge = scanHtmlDocument(
+      '<title>a <b x="</title><p>x <1 y="</p><script src="https://after-title-nonalpha.evil.test/a.js"></script>"',
+    );
+    assert.deepEqual(
+      htmlEdge.resourceUrls.map((r) => r.url),
+      ["https://after-title-nonalpha.evil.test/a.js"],
+    );
+    const ipv6Text = extractExplicitUrlsFromText('fetch("https://[2001:db8::2]/exfil")');
+    assert.deepEqual(ipv6Text, [{ url: "https://[2001:db8::2]/exfil", isNamespaceContext: false }]);
+
     const doctypeUrls = extractExplicitUrlsFromText('<!DOCTYPE svg><svg onload="fetch(\'https://www.google.com/track\')">');
     assert.equal(doctypeUrls.length, 1);
     assert.equal(doctypeUrls[0].isNamespaceContext, false);

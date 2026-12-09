@@ -760,18 +760,15 @@ function stripCssComments(css) {
   let out = "";
   let i = 0;
   const len = css.length;
+  const lower = css.toLowerCase();
   let quote = null;
   while (i < len) {
     const ch = css[i];
     if (quote) {
       if (ch === "\\" && i + 1 < len) {
-        if (css[i + 1] === "\r" && css[i + 2] === "\n") {
-          out += "\\\r\n";
-          i += 3;
-          continue;
-        }
-        out += ch + css[i + 1];
-        i += 2;
+        const next = decodeCssEscape(css, i).next;
+        out += css.slice(i, next);
+        i = next;
         continue;
       }
       out += ch;
@@ -780,8 +777,9 @@ function stripCssComments(css) {
       continue;
     }
     if (ch === "\\" && i + 1 < len) {
-      out += ch + css[i + 1];
-      i += 2;
+      const next = decodeCssEscape(css, i).next;
+      out += css.slice(i, next);
+      i = next;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -796,6 +794,24 @@ function stripCssComments(css) {
       out += " ";
       i = end + 2;
       continue;
+    }
+    // CSS Syntax Level 3 §4.3.6: unquoted <url-token> treats '/*' as literal URL text, never a comment
+    if (lower.startsWith("url(", i) && (i === 0 || !/[A-Za-z0-9_-]/.test(css[i - 1]))) {
+      let j = i + 4;
+      while (j < len && /[ \t\r\n\f]/.test(css[j])) j += 1;
+      if (j < len && css[j] !== '"' && css[j] !== "'" && !(css[j] === "/" && css[j + 1] === "*")) {
+        while (j < len && css[j] !== ")") {
+          if (css[j] === "\\" && j + 1 < len) {
+            j = decodeCssEscape(css, j).next;
+            continue;
+          }
+          j += 1;
+        }
+        if (j < len && css[j] === ")") j += 1;
+        out += css.slice(i, j);
+        i = j;
+        continue;
+      }
     }
     out += ch;
     i += 1;
@@ -863,6 +879,54 @@ function parseCssUrlTokenAt(text, startIdx) {
   return { url: val.trim(), next: j };
 }
 
+function parseCssImageSetAt(text, lower, openParenIdx) {
+  const urls = [];
+  const len = text.length;
+  let j = openParenIdx + 1;
+  let depth = 1;
+  while (j < len && depth > 0) {
+    const ch = text[j];
+    if (ch === "\\" && j + 1 < len) {
+      j = decodeCssEscape(text, j).next;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const q = ch;
+      j += 1;
+      let val = "";
+      while (j < len && text[j] !== q && text[j] !== "\n" && text[j] !== "\r" && text[j] !== "\f") {
+        if (text[j] === "\\") {
+          const dec = decodeCssEscape(text, j);
+          val += dec.ch;
+          j = dec.next;
+          continue;
+        }
+        val += text[j];
+        j += 1;
+      }
+      if (j < len && text[j] === q) j += 1;
+      // Direct string argument at depth 1 (not inside type("image/avif") or other nested function)
+      if (depth === 1 && val.trim()) {
+        urls.push(val.trim());
+      }
+      continue;
+    }
+    if (lower.startsWith("url(", j) && (j === 0 || !/[A-Za-z0-9_-]/.test(text[j - 1]))) {
+      const parsed = parseCssUrlTokenAt(text, j);
+      if (parsed.url) urls.push(parsed.url);
+      j = Math.max(parsed.next, j + 4);
+      continue;
+    }
+    if (ch === "(") {
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+    }
+    j += 1;
+  }
+  return { urls, next: j };
+}
+
 function extractCssUrlsFromText(text) {
   const urls = [];
   const lower = text.toLowerCase();
@@ -873,7 +937,7 @@ function extractCssUrlsFromText(text) {
     const ch = text[i];
     if (quote) {
       if (ch === "\\" && i + 1 < len) {
-        i += text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+        i = decodeCssEscape(text, i).next;
         continue;
       }
       if (ch === quote || ch === "\n" || ch === "\r" || ch === "\f") quote = null;
@@ -881,7 +945,7 @@ function extractCssUrlsFromText(text) {
       continue;
     }
     if (ch === "\\" && i + 1 < len) {
-      i += 2;
+      i = decodeCssEscape(text, i).next;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -893,6 +957,16 @@ function extractCssUrlsFromText(text) {
       const parsed = parseCssUrlTokenAt(text, i);
       if (parsed.url) urls.push(parsed.url);
       i = Math.max(parsed.next, i + 4);
+      continue;
+    }
+    if (
+      (lower.startsWith("image-set(", i) || lower.startsWith("-webkit-image-set(", i)) &&
+      (i === 0 || !/[A-Za-z0-9_-]/.test(text[i - 1]))
+    ) {
+      const openIdx = text.indexOf("(", i);
+      const parsed = parseCssImageSetAt(text, lower, openIdx);
+      for (const u of parsed.urls) urls.push(u);
+      i = Math.max(parsed.next, openIdx + 1);
       continue;
     }
     i += 1;
@@ -910,7 +984,7 @@ function extractCssImports(text) {
     const ch = text[i];
     if (quote) {
       if (ch === "\\" && i + 1 < len) {
-        i += text[i + 1] === "\r" && text[i + 2] === "\n" ? 3 : 2;
+        i = decodeCssEscape(text, i).next;
         continue;
       }
       if (ch === quote || ch === "\n" || ch === "\r" || ch === "\f") quote = null;
@@ -918,7 +992,7 @@ function extractCssImports(text) {
       continue;
     }
     if (ch === "\\" && i + 1 < len) {
-      i += 2;
+      i = decodeCssEscape(text, i).next;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -980,7 +1054,7 @@ export function scanCssDocument(rawCss) {
     const ch = css[pos];
     if (outerQuote) {
       if (ch === "\\" && pos + 1 < len) {
-        pos += css[pos + 1] === "\r" && css[pos + 2] === "\n" ? 3 : 2;
+        pos = decodeCssEscape(css, pos).next;
         continue;
       }
       if (ch === outerQuote || ch === "\n" || ch === "\r" || ch === "\f") outerQuote = null;
@@ -988,7 +1062,7 @@ export function scanCssDocument(rawCss) {
       continue;
     }
     if (ch === "\\" && pos + 1 < len) {
-      pos += 2;
+      pos = decodeCssEscape(css, pos).next;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -1013,12 +1087,12 @@ export function scanCssDocument(rawCss) {
       const bCh = css[i];
       if (quote) {
         if (bCh === "\\" && i + 1 < len) {
-          i += css[i + 1] === "\r" && css[i + 2] === "\n" ? 3 : 2;
+          i = decodeCssEscape(css, i).next;
           continue;
         }
         if (bCh === quote || bCh === "\n" || bCh === "\r" || bCh === "\f") quote = null;
       } else if (bCh === "\\" && i + 1 < len) {
-        i += 2;
+        i = decodeCssEscape(css, i).next;
         continue;
       } else if (bCh === '"' || bCh === "'") {
         quote = bCh;
@@ -1034,7 +1108,7 @@ export function scanCssDocument(rawCss) {
     let fontDisplay = null;
     const srcUrls = [];
 
-    // Split declarations respecting quotes, escapes, newlines, and parentheses
+    // Split declarations respecting quotes, CSS escapes, newlines, and parentheses
     const decls = [];
     let start = 0;
     let dQuote = null;
@@ -1043,12 +1117,12 @@ export function scanCssDocument(rawCss) {
       const dCh = k < body.length ? body[k] : ";";
       if (dQuote) {
         if (dCh === "\\" && k + 1 < body.length) {
-          k += body[k + 1] === "\r" && body[k + 2] === "\n" ? 2 : 1;
+          k = decodeCssEscape(body, k).next - 1;
           continue;
         }
         if (dCh === dQuote || dCh === "\n" || dCh === "\r" || dCh === "\f") dQuote = null;
       } else if (dCh === "\\" && k + 1 < body.length) {
-        k += 1;
+        k = decodeCssEscape(body, k).next - 1;
         continue;
       } else if (dCh === '"' || dCh === "'") {
         dQuote = dCh;
@@ -1246,6 +1320,23 @@ export function decodeHtmlEntities(input) {
 }
 
 const NON_SCRIPT_MIME_TYPES = new Set(["application/ld+json", "application/json", "text/template", "text/html"]);
+const HTML_RAW_SKIP_TAGS = new Set(["title", "textarea", "xmp", "noembed", "noframes"]);
+
+function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
+  const closeTag = `</${tagName}`;
+  const len = html.length;
+  let searchFrom = fromPos;
+  while (searchFrom < len) {
+    const candidate = lowerHtml.indexOf(closeTag, searchFrom);
+    if (candidate === -1) return -1;
+    const afterPos = candidate + closeTag.length;
+    if (afterPos >= len || /[\t\n\f\r />]/.test(html[afterPos])) {
+      return candidate;
+    }
+    searchFrom = afterPos;
+  }
+  return -1;
+}
 
 export function scanHtmlDocument(html) {
   const resourceUrls = [];
@@ -1292,18 +1383,19 @@ export function scanHtmlDocument(html) {
       continue;
     }
 
-    // Read tag name
-    let pos = lt + 1;
-    while (pos < len && /[A-Za-z0-9:-]/.test(html[pos])) pos += 1;
-    const tagName = html.slice(lt + 1, pos).toLowerCase();
-    if (!tagName) {
+    // HTML5 §13.2.5.6: a start tag must begin with an ASCII letter; '<1', '<-', '<:' stay in data state
+    if (!/[A-Za-z]/.test(nextCh)) {
       i = lt + 1;
       continue;
     }
 
+    // Read tag name
+    let pos = lt + 1;
+    while (pos < len && /[A-Za-z0-9:-]/.test(html[pos])) pos += 1;
+    const tagName = html.slice(lt + 1, pos).toLowerCase();
+
     // Parse attributes up to closing '>'
     const attrs = Object.create(null);
-    let selfClosing = false;
     while (pos < len) {
       while (pos < len && /\s/.test(html[pos])) pos += 1;
       if (pos >= len) break;
@@ -1312,7 +1404,6 @@ export function scanHtmlDocument(html) {
         break;
       }
       if (html[pos] === "/" && html[pos + 1] === ">") {
-        selfClosing = true;
         pos += 2;
         break;
       }
@@ -1427,35 +1518,23 @@ export function scanHtmlDocument(html) {
       }
     }
 
-    // Raw text content for <style> and <script> (in HTML5, neither tag is self-closing
-    // and end tags only terminate when followed by ASCII whitespace, '/', '>', or EOF)
-    if (tagName === "style" || tagName === "script") {
-      const closeTag = `</${tagName}`;
-      let closeIdx = -1;
-      let searchFrom = pos;
-      while (searchFrom < len) {
-        const candidate = lowerHtml.indexOf(closeTag, searchFrom);
-        if (candidate === -1) break;
-        const afterPos = candidate + closeTag.length;
-        if (afterPos >= len || /[\t\n\f\r />]/.test(html[afterPos])) {
-          closeIdx = candidate;
-          break;
-        }
-        searchFrom = afterPos;
-      }
-      const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
-      const shouldScanScript = !attrs.src && !NON_SCRIPT_MIME_TYPES.has(scriptType);
-      if (closeIdx === -1) {
-        const rawBody = html.slice(pos);
+    // Raw text content for <style>, <script>, and HTML5 RCDATA/rawtext elements
+    // (<title>, <textarea>, <xmp>, <noembed>, <noframes>)
+    if (tagName === "style" || tagName === "script" || HTML_RAW_SKIP_TAGS.has(tagName)) {
+      const closeIdx = findHtmlEndTag(html, lowerHtml, tagName, pos);
+      const closeTagLen = tagName.length + 2;
+      if (tagName === "style" || tagName === "script") {
+        const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
+        const shouldScanScript = !attrs.src && !NON_SCRIPT_MIME_TYPES.has(scriptType);
+        const rawBody = closeIdx === -1 ? html.slice(pos) : html.slice(pos, closeIdx);
         if (tagName === "style") inlineStyles.push(rawBody);
         else if (shouldScanScript) inlineScripts.push(rawBody);
+      }
+      if (closeIdx === -1) {
         i = len;
         continue;
       }
-      const rawBody = html.slice(pos, closeIdx);
-      if (tagName === "style") inlineStyles.push(rawBody);
-      else if (shouldScanScript) inlineScripts.push(rawBody);
-      const gt = html.indexOf(">", closeIdx + closeTag.length);
+      const gt = html.indexOf(">", closeIdx + closeTagLen);
       i = gt === -1 ? len : gt + 1;
       continue;
     }
@@ -1485,6 +1564,12 @@ export function extractExplicitUrlsFromText(text) {
     }
     if (bestIdx === -1) break;
     let end = bestIdx + bestPrefix.length;
+    // Preserve bracketed IPv6 literal authority `[2001:db8::1]` before applying URL_STOP_CHARS
+    if (text[end] === "[") {
+      let v6 = end + 1;
+      while (v6 < text.length && /[0-9a-fA-F:.]/.test(text[v6])) v6 += 1;
+      if (v6 < text.length && text[v6] === "]") end = v6 + 1;
+    }
     while (end < text.length && !URL_STOP_CHARS.has(text[end]) && text.charCodeAt(end) >= 0x20) {
       end += 1;
     }
