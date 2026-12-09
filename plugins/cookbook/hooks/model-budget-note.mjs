@@ -65,7 +65,9 @@ try {
       const base = [d.model, d.redeem?.id ?? "", d.wait?.until ?? "", d.held ? "held" : ""];
       const defSlug = DEFAULT_MODELS[d.model]?.model;
       const customSlug = d.target?.model && d.target.model !== defSlug ? d.target.model : "";
-      const extra = [d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "", customSlug, d.model === "wait" && d.gemini?.drained ? "both" : ""].filter(Boolean);
+      const redeemOpus = d.redeem && !d.held && models.opus.model !== DEFAULT_MODELS.opus.model ? `opus:${models.opus.model}` : "";
+      const redeemKind = d.redeem ? `kind:${d.redeem.kind}` : "";
+      const extra = [d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "", customSlug, redeemOpus, redeemKind, d.model === "wait" && d.gemini?.drained ? "both" : ""].filter(Boolean);
       const key = [...base, ...extra].join("|");
       const said = advice(d, models);
       const resets = r.usage.resetsRead === true;

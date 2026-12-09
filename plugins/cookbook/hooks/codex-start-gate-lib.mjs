@@ -3,7 +3,7 @@
 // plainly Claude, the Codex start check must pass (skills/cookbook/scripts/
 // codex-start-check.mjs, recipes/codex.md). A start it refuses, cannot check or cannot read
 // is denied. Its words are fixed: nothing from the brief, the checkout or GitHub is repeated.
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { REASONS, checkStart, plainRepoName } from "../skills/cookbook/scripts/codex-start-check.mjs";
 
@@ -44,16 +44,16 @@ function plainlyClaude(target) {
   return !given(target.model) || (typeof target.model === "string" && /^claude-[a-z0-9.-]{1,60}$/.test(target.model));
 }
 
-// Antigravity running a Gemini model (for automatic Claude->Gemini failover via t3_thread_launch).
+// Antigravity running an explicit Gemini model (for automatic Claude->Gemini failover via t3_thread_launch).
 function plainlyAntigravity(target) {
   if (!isObject(target) || !Object.keys(target).every((key) => TARGET_KEYS.has(key))) return false;
   const ids = [target.providerInstanceId, target.driverKind].filter(given);
   if (!ids.length || !ids.every((id) => typeof id === "string" && /^antigravity(_[0-9a-f-]{1,64})?$/.test(id))) return false;
-  return !given(target.model) || (typeof target.model === "string" && /^gemini-[a-z0-9.-]{1,60}$/.test(target.model));
+  return typeof target.model === "string" && /^gemini-[a-z0-9.-]{1,60}$/.test(target.model);
 }
 
 function normPath(p) {
-  if (typeof p !== "string" || !p) return null;
+  if (typeof p !== "string" || !p || /^[\\/]{2}/.test(p)) return null;
   const win = /^[A-Za-z]:[\\/]/.test(p);
   if (!win && !isAbsolute(p)) return null;
   const out = [];
@@ -91,13 +91,18 @@ function allowedAntigravityWorkspace(ws, checkout) {
   return { ok: false };
 }
 
-// Inspect .git on disk (walking up from checkout, without executing git) to locate the
-// main checkout root of a linked worktree and its common gitDir. Returns null when checkout
-// does not exist on disk (e.g. unit test synthetic paths); returns { invalid: true } on a
-// symlink, missing .git inside an existing folder, or malformed gitfile.
+// Inspect .git on disk (walking up from realpath(checkout), without executing git) to locate
+// the main checkout root of a linked worktree and its common gitDir. Fails closed ({ invalid: true })
+// on missing paths, symlinks, UNC pointers, or malformed gitfiles.
 export function inspectGit(checkout) {
-  if (!lstatSync(checkout, { throwIfNoEntry: false })) return null;
-  let dir = resolve(checkout);
+  const rootSt = lstatSync(checkout, { throwIfNoEntry: false });
+  if (!rootSt || !rootSt.isDirectory()) return { invalid: true };
+  let dir;
+  try {
+    dir = realpathSync(checkout);
+  } catch {
+    return { invalid: true };
+  }
   while (true) {
     const dotGit = join(dir, ".git");
     const st = lstatSync(dotGit, { throwIfNoEntry: false });
@@ -108,12 +113,15 @@ export function inspectGit(checkout) {
       const m = /^gitdir:\s*(.+?)\r?\n?$/.exec(text);
       if (!m) return { invalid: true };
       const raw = m[1].trim();
+      if (!raw || /^[\\/]{2}/.test(raw)) return { invalid: true };
       const gitdir = isAbsolute(raw) ? resolve(raw) : resolve(dir, raw);
       const worktreesDir = dirname(gitdir);
       const commonDir = dirname(worktreesDir);
       if (basename(worktreesDir) !== "worktrees" || basename(commonDir) !== ".git") return { invalid: true };
+      const gst = lstatSync(gitdir, { throwIfNoEntry: false });
+      const wst = lstatSync(worktreesDir, { throwIfNoEntry: false });
       const cst = lstatSync(commonDir, { throwIfNoEntry: false });
-      if (!cst || !cst.isDirectory()) return { invalid: true };
+      if (!gst?.isDirectory() || !wst?.isDirectory() || !cst?.isDirectory()) return { invalid: true };
       return { gitDir: commonDir, mainRoot: dirname(commonDir) };
     }
     const parent = dirname(dir);
@@ -122,8 +130,12 @@ export function inspectGit(checkout) {
   }
 }
 
-// Read the [remote "origin"] url from gitDir/config without running git. Returns null on
-// missing/ambiguous config or non-plain file.
+const STANDARD_ORIGIN_FETCH = "+refs/heads/*:refs/remotes/origin/*";
+
+// Read the [remote "origin"] url from gitDir/config without running git. Fails closed (null)
+// on non-plain files, [include]/[includeIf]/[url ...] sections, malformed or inline section
+// headers, legacy [remote.*] sections, backslash continuations, case-insensitive duplicate URLs,
+// quoted/commented URLs, mirror=true, or non-standard fetch refspecs.
 export function readOriginUrl(gitDir) {
   const cfg = join(gitDir, "config");
   const st = lstatSync(cfg, { throwIfNoEntry: false });
@@ -133,14 +145,31 @@ export function readOriginUrl(gitDir) {
   for (const raw of readFileSync(cfg, "utf8").split(/\r?\n/)) {
     const line = raw.trim();
     if (!line || line.startsWith("#") || line.startsWith(";")) continue;
-    const sec = /^\[([^\]]+)\]$/.exec(line);
-    if (sec) {
-      inOrigin = /^remote\s+"origin"$/.test(sec[1].trim());
+    if (line.startsWith("[")) {
+      const sec = /^\[([^\]]+)\](?:\s*[#;].*)?$/.exec(line);
+      if (!sec) return null; // inline key or malformed section header
+      const hdr = sec[1].trim();
+      const secName = hdr.split(/\s+/)[0].toLowerCase();
+      if (secName === "include" || secName === "includeif" || secName === "url" || secName.startsWith("remote.")) return null;
+      const remoteSub = /^remote\s+"([^"]+)"$/i.exec(hdr);
+      if (secName === "remote" && !remoteSub) return null; // malformed or unquoted remote subsection
+      inOrigin = Boolean(remoteSub && remoteSub[1] === "origin");
       continue;
     }
     if (inOrigin) {
-      const m = /^url\s*=\s*(.+)$/.exec(line);
-      if (m) urls.push(m[1].trim());
+      if (raw.trimEnd().endsWith("\\")) return null;
+      const kv = /^([A-Za-z0-9-]+)\s*=\s*(.*)$/.exec(line);
+      if (!kv) return null;
+      const key = kv[1].toLowerCase();
+      const val = kv[2].trim();
+      if (key === "url") {
+        if (!val || /["'#;\s\\]/.test(val)) return null;
+        urls.push(val);
+      } else if (key === "fetch") {
+        if (val !== STANDARD_ORIGIN_FETCH) return null;
+      } else if (key === "mirror" || key === "insteadof" || key === "pushinsteadof") {
+        return null;
+      }
     }
   }
   return urls.length === 1 ? urls[0] : null;
@@ -219,11 +248,11 @@ export function decide({ input, env = {}, check = checkStart, readGit = inspectG
       if (repo === null) return deny(DENIALS.brief);
       if (start.launchWs === "root" || start.launchWs === "origin-worktree") {
         const gitInfo = readGit(checkout);
-        if (gitInfo?.invalid) return deny(DENIALS.checkout);
-        if (start.launchWs === "origin-worktree" && gitInfo) {
+        if (!gitInfo || gitInfo.invalid) return deny(DENIALS.checkout);
+        if (start.launchWs === "origin-worktree") {
           if (!originMatchesRepo(readOrigin(gitInfo.gitDir), repo)) return deny(DENIALS.checkout);
         }
-        if (start.launchWs === "root" && gitInfo && normPath(gitInfo.mainRoot) !== normPath(checkout)) {
+        if (start.launchWs === "root" && normPath(gitInfo.mainRoot) !== normPath(checkout)) {
           const rootAns = checkDir(repo, gitInfo.mainRoot);
           if (!rootAns.ok) return deny(rootAns.why);
           note ||= rootAns.note === true;

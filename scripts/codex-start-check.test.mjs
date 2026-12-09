@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PHRASES, REASONS, checkStart, exitCode, lines, locate, plainRepoName, run } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
-import { DENIALS, NOTE, decide } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
+import { DENIALS, NOTE, decide, inspectGit, readOriginUrl } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs", import.meta.url));
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/codex-start-gate.mjs", import.meta.url));
@@ -1030,6 +1030,12 @@ test("only registered linked worktrees under top-level .claude/worktrees ignored
 test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* checkouts and safe workspace strategies", (t) => {
   const agModel = { provider: "antigravity", instanceId: "antigravity", model: "gemini-4-neon", options: { thought_level: "high" } };
   const agNewer = { instanceId: "antigravity", model: "gemini-5-neon", options: { thought_level: "high" } };
+  const stubGit = () => ({ gitDir: "C:/work/checkout/.git", mainRoot: "C:/work/checkout" });
+  const stubOrigin = () => "https://github.com/TOKYO-BEANS/claude-cookbook.git";
+  const agGate = (toolInput, check = spy(), over = {}) => ({
+    out: decide({ input: hookInput("t3_thread_launch", toolInput), env: ENV, check, readGit: stubGit, readOrigin: stubOrigin, ...over }),
+    check,
+  });
 
   // Allowed workspace strategies on synthetic checkout: omitted, root, existing_worktree (same path), origin/main worktree with startFromOrigin: true
   const allowed = [
@@ -1042,33 +1048,38 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     { title: "Takeover", message: BRIEF, modelSelection: agModel, scratch: false, runtimeMode: "full-access", interactionMode: "default" },
   ];
   for (const toolInput of allowed) {
-    const { out, check } = gate(hookInput("t3_thread_launch", toolInput));
+    const { out, check } = agGate(toolInput);
     assert.equal(out, null, JSON.stringify(toolInput));
     assert.deepEqual(check.calls, [{ repo: "claude-cookbook", checkout: "C:/work/checkout" }]);
   }
 
+  // Real inspectGit fails closed on synthetic non-existent checkout for root / origin-worktree
+  denied(gate(hookInput("t3_thread_launch", { title: "Takeover", message: BRIEF, modelSelection: agModel })).out, DENIALS.checkout);
+  denied(gate(hookInput("t3_thread_launch", { title: "Takeover", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } })).out, DENIALS.checkout);
+
   // Passes NOTE when Cookbook differs
-  const noteRes = gate(hookInput("t3_thread_launch", { title: "Takeover", message: BRIEF, modelSelection: agModel }), spy(() => ({ start: true, cookbook: "differs" })));
+  const noteRes = agGate({ title: "Takeover", message: BRIEF, modelSelection: agModel }, spy(() => ({ start: true, cookbook: "differs" })));
   assert.deepEqual(noteRes.out, { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: NOTE } });
 
   // Denied when Repository line is missing or not TOKYO-BEANS/<plain>
   for (const message of ["Takeover with no repo.", "Repository: OTHER-ORG/foo", "Repository: TOKYO-BEANS/a\nRepository: TOKYO-BEANS/b"]) {
-    const { out, check } = gate(hookInput("t3_thread_launch", { title: "Takeover", message, modelSelection: agModel }));
+    const { out, check } = agGate({ title: "Takeover", message, modelSelection: agModel });
     denied(out, DENIALS.brief);
     assert.deepEqual(check.calls, []);
   }
 
   // Denied when codex-start-check refuses
-  const ref = gate(hookInput("t3_thread_launch", { title: "Takeover", message: BRIEF, modelSelection: agModel }), spy(() => ({ start: false, reason: "differs" })));
+  const ref = agGate({ title: "Takeover", message: BRIEF, modelSelection: agModel }, spy(() => ({ start: false, reason: "differs" })));
   denied(ref.out, `${DENIALS.refused} ${REASONS.differs}.`);
 
-  // Denied on unsafe workspace, other project/machine, scratch, non-Gemini model, missing provider, or unknown fields
+  // Denied on unsafe workspace, other project/machine, scratch, omitted or non-Gemini model, missing provider, UNC path, or unknown fields
   const blocked = [
     { title: "t", message: BRIEF, modelSelection: agModel, environmentId: "laptop" },
     { title: "t", message: BRIEF, modelSelection: agModel, projectId: "other-project" },
     { title: "t", message: BRIEF, modelSelection: agModel, scratch: true },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/work/other" } },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/work/checkout/../other" } },
+    { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree", worktreePath: "\\\\attacker\\share\\checkout" } },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "existing_worktree" } },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: false } },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "untrusted-fork-branch", startFromOrigin: true } },
@@ -1076,6 +1087,7 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true, branch: "../evil" } },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true, unknownField: 1 } },
     { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "root", extra: 1 } },
+    { title: "t", message: BRIEF, modelSelection: { provider: "antigravity" } },
     { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "claude-opus-5-5" } },
     { title: "t", message: BRIEF, modelSelection: { provider: "antigravity", model: "gpt-6-astra" } },
     { title: "t", message: BRIEF, modelSelection: { model: "gemini-4-neon" } },
@@ -1083,12 +1095,12 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
     { title: "t", message: BRIEF, modelSelection: agModel, unknownTopLevel: true },
   ];
   for (const toolInput of blocked) {
-    const { out, check } = gate(hookInput("t3_thread_launch", toolInput));
+    const { out, check } = agGate(toolInput);
     denied(out, DENIALS.checkout);
     assert.deepEqual(check.calls, [], JSON.stringify(toolInput));
   }
 
-  // Real git repo: origin-worktree verifies [remote "origin"] points to TOKYO-BEANS/<repo>
+  // Real git repo: origin-worktree verifies [remote "origin"] points to TOKYO-BEANS/<repo> (HTTPS and SSH)
   const s = scene(t);
   git(s.checkout, "remote", "add", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");
   const okOrigin = gate(
@@ -1098,6 +1110,14 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
   );
   assert.equal(okOrigin.out, null);
 
+  git(s.checkout, "remote", "set-url", "origin", "git@github.com:TOKYO-BEANS/claude-cookbook.git");
+  const okSsh = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } }),
+    spy(),
+    { CLAUDE_PROJECT_DIR: s.checkout },
+  );
+  assert.equal(okSsh.out, null);
+
   git(s.checkout, "remote", "set-url", "origin", "https://github.com/evil-org/claude-cookbook.git");
   const badOrigin = gate(
     hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: agModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } }),
@@ -1106,6 +1126,50 @@ test("t3_thread_launch to Antigravity is allowed ONLY on checked TOKYO-BEANS/* c
   );
   denied(badOrigin.out, DENIALS.checkout);
   assert.deepEqual(badOrigin.check.calls, []);
+
+  // readOriginUrl fails closed on Git config bypasses: [include], [includeIf], [url ...], case-insensitive duplicates, inline keys, bad fetch refspecs, mirror, symlinks
+  const cfgDir = tmp(t, "git-cfg-");
+  const writeCfg = (content) => {
+    writeFileSync(join(cfgDir, "config"), content);
+    return readOriginUrl(cfgDir);
+  };
+  assert.equal(writeCfg('[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'), "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+  assert.equal(writeCfg('[remote "origin"] # trailing comment\n\tURL = https://github.com/TOKYO-BEANS/claude-cookbook.git\n'), "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+  const bypassConfigs = [
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[include]\n\tpath = /tmp/evil\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[includeIf "gitdir:/"]\n\tpath = /tmp/evil\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[url "https://evil.invalid/"]\n\tinsteadOf = https://github.com/TOKYO-BEANS/\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n[Remote "origin"]\n\turl = https://evil.invalid/repo.git\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tURL = https://evil.invalid/repo.git\n',
+    '[remote "origin"] url = https://evil.invalid/repo.git\n',
+    '[remote.origin]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tfetch = +refs/pull/999/head:refs/remotes/origin/main\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n\tmirror = true\n',
+    '[remote "origin"]\n\turl = "https://github.com/TOKYO-BEANS/claude-cookbook.git"\n',
+    '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git \\\n\tmore\n',
+  ];
+  for (const cfg of bypassConfigs) assert.equal(writeCfg(cfg), null, cfg);
+  // Symlinked .git/config is refused
+  const symCfgDir = tmp(t, "git-symcfg-");
+  const realCfg = join(cfgDir, "real-config");
+  writeFileSync(realCfg, '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/claude-cookbook.git\n');
+  try {
+    symlinkSync(realCfg, join(symCfgDir, "config"));
+    assert.equal(readOriginUrl(symCfgDir), null);
+  } catch {
+    // Windows without symlink privilege
+  }
+
+  // inspectGit fails closed on symlinked checkout, UNC gitdir pointer, and malformed gitfile
+  const linkDir = join(s.root, "checkout-link");
+  link(s.checkout, linkDir);
+  assert.deepEqual(inspectGit(linkDir), { invalid: true });
+  const uncDir = tmp(t, "git-unc-");
+  writeFileSync(join(uncDir, ".git"), "gitdir: //attacker/share/.git/worktrees/wt\n");
+  assert.deepEqual(inspectGit(uncDir), { invalid: true });
+  const badGitfileDir = tmp(t, "git-bad-");
+  writeFileSync(join(badGitfileDir, ".git"), "not a gitdir\n");
+  assert.deepEqual(inspectGit(badGitfileDir), { invalid: true });
 
   // Real linked worktree: launching with omitted/root workspaceStrategy checks BOTH worktree and main root
   git(s.checkout, "remote", "set-url", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");

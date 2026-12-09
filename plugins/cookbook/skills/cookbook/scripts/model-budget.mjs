@@ -69,16 +69,18 @@ const supportsHigh = (entry, optionId) => {
 function pickClaudeFamily(models, family, fallback) {
   if (!Array.isArray(models)) return fallback;
   const re = new RegExp(`^claude-${family}-(\\d{1,3}(?:[.-]\\d{1,3}){0,2})$`);
+  const floorVer = parseVer(re.exec(fallback.model)[1]);
   const candidates = [];
   for (const entry of models) {
-    if (!entry || typeof entry !== "object" || entry.isCustom === true || typeof entry.slug !== "string") continue;
+    if (!entry || typeof entry !== "object" || entry.isCustom === true || entry.isLegacy === true || typeof entry.slug !== "string") continue;
     const m = re.exec(entry.slug);
     if (!m || !supportsHigh(entry, "effort")) continue;
-    candidates.push({ slug: entry.slug, ver: parseVer(m[1]), legacy: entry.isLegacy === true });
+    candidates.push({ slug: entry.slug, ver: parseVer(m[1]) });
   }
   if (!candidates.length) return fallback;
-  candidates.sort((a, b) => (a.legacy === b.legacy ? 0 : a.legacy ? 1 : -1) || cmpVer(b.ver, a.ver));
+  candidates.sort((a, b) => cmpVer(b.ver, a.ver));
   const best = candidates[0];
+  if (cmpVer(best.ver, floorVer) < 0) return fallback;
   const title = family === "opus" ? "Opus" : "Fable";
   return Object.freeze({
     providerInstanceId: "claudeAgent",
@@ -91,25 +93,26 @@ function pickClaudeFamily(models, family, fallback) {
 function pickGeminiFlagship(models, fallback) {
   if (!Array.isArray(models)) return fallback;
   const re = /^gemini-(\d{1,3}(?:[.-]\d{1,3}){0,2})-([a-z]{2,20})$/;
+  const floorVer = parseVer(re.exec(fallback.model)[1]);
   const candidates = [];
   for (const entry of models) {
-    if (!entry || typeof entry !== "object" || entry.isCustom === true || typeof entry.slug !== "string") continue;
+    if (!entry || typeof entry !== "object" || entry.isCustom === true || entry.isLegacy === true || typeof entry.slug !== "string") continue;
     const m = re.exec(entry.slug);
     if (!m) continue;
     const tier = m[2];
     if (BANNED_GEMINI_TIERS.has(tier) || (tier !== "neon" && entry.isDefault !== true)) continue;
     if (!supportsHigh(entry, "thought_level")) continue;
-    candidates.push({ slug: entry.slug, ver: parseVer(m[1]), tier, legacy: entry.isLegacy === true, isDefault: entry.isDefault === true });
+    candidates.push({ slug: entry.slug, ver: parseVer(m[1]), tier, isDefault: entry.isDefault === true });
   }
   if (!candidates.length) return fallback;
   candidates.sort(
     (a, b) =>
-      (a.legacy === b.legacy ? 0 : a.legacy ? 1 : -1) ||
       cmpVer(b.ver, a.ver) ||
       (a.isDefault === b.isDefault ? 0 : b.isDefault ? 1 : -1) ||
       (a.tier === "neon" ? -1 : b.tier === "neon" ? 1 : 0),
   );
   const best = candidates[0];
+  if (cmpVer(best.ver, floorVer) < 0) return fallback;
   const tierLabel = `${best.tier[0].toUpperCase()}${best.tier.slice(1)}`;
   return Object.freeze({
     providerInstanceId: "antigravity",
@@ -492,7 +495,7 @@ export function parseT3(json, now) {
 // parseT3; returns null on any odd/unavailable/disabled/unauthenticated snapshot.
 export function parseAntigravity(json, now) {
   if (!json || typeof json !== "object" || Array.isArray(json)) return null;
-  if (json.enabled === false || json.installed === false || json.auth?.status === "unauthenticated" || json.status === "error") return null;
+  if (json.enabled === false || json.installed === false || (json.auth?.status !== undefined && json.auth.status !== "authenticated") || json.status === "error") return null;
   const limits = json.usageLimits;
   const at = time(limits?.checkedAt);
   if (at === null || at > now + T3_AHEAD_MS || limits.unavailable !== undefined || !Array.isArray(limits.windows)) return null;
@@ -501,8 +504,9 @@ export function parseAntigravity(json, now) {
     if (!w) return null;
     const used = percent(w.usedPercent);
     if (used === null) return undefined;
-    const resetsAt = w.resetsAt === undefined ? null : time(w.resetsAt);
-    if (w.resetsAt !== undefined && (resetsAt === null || resetsAt > now + maxFutureMs)) return undefined;
+    const hasReset = w.resetsAt !== undefined && w.resetsAt !== null;
+    const resetsAt = hasReset ? time(w.resetsAt) : null;
+    if (hasReset && (resetsAt === null || resetsAt > now + maxFutureMs)) return undefined;
     return { used, resetsAt };
   };
   const session = parseWin(windows.find((w) => w.id === "gemini-5h"), 24 * HOUR);

@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MODELS, RULES, advice, decide, geminiStatus, line, parseAntigravity, parseT3, parseUsage, readUsage, resolveModels, sealCache } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { DEFAULT_MODELS, RULES, advice, decide, geminiStatus, line, parseAntigravity, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/model-budget-note.mjs", import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL("../plugins/cookbook/hooks/hooks.json", import.meta.url));
@@ -1173,9 +1173,11 @@ test("parseAntigravity reads gemini-5h and gemini-weekly, ignoring 3p-* buckets 
   assert.equal(r.usage.session.used, 8.5);
   assert.equal(r.usage.week.used, 32.1);
   assert.equal(r.at, NOW - 60000);
-  // resetsAt may be omitted (e.g. 0% used)
+  // resetsAt may be omitted or explicit null (e.g. 0% used)
   const noReset = parseAntigravity(ag({ session: 0, sessionReset: null, week: 0, weekReset: null }), NOW);
   assert.deepEqual(noReset.usage, { session: { used: 0, resetsAt: null }, week: { used: 0, resetsAt: null } });
+  const nullReset = parseAntigravity({ ...ag(), usageLimits: { checkedAt: new Date(NOW - 1000).toISOString(), windows: [{ id: "gemini-5h", usedPercent: 0, resetsAt: null }] } }, NOW);
+  assert.deepEqual(nullReset.usage, { session: { used: 0, resetsAt: null }, week: null });
   // Refused cases
   for (const bad of [
     null,
@@ -1183,6 +1185,7 @@ test("parseAntigravity reads gemini-5h and gemini-weekly, ignoring 3p-* buckets 
     ag({ extra: { enabled: false } }),
     ag({ extra: { installed: false } }),
     ag({ extra: { auth: { status: "unauthenticated" } } }),
+    ag({ extra: { auth: { status: "expired" } } }),
     ag({ extra: { status: "error" } }),
     ag({ session: null, week: null }),
     ag({ session: 101 }),
@@ -1238,6 +1241,12 @@ test("resolveModels picks newest non-legacy flagship sibling at high and bans So
   });
   assert.equal(future.gemini.model, "gemini-5-2-prism");
   assert.equal(future.gemini.label, "Gemini 5.2 Prism high");
+  // Legacy-only or older-than-default caches fall back safely to DEFAULT_MODELS (never downgrade)
+  const legacyOnly = resolveModels({
+    claudeJson: { models: [{ slug: "claude-opus-4-8", isLegacy: true }, { slug: "claude-opus-5-0" }, { slug: "claude-fable-5-1", isLegacy: true }] },
+    antigravityJson: { models: [{ slug: "gemini-3-neon" }, { slug: "gemini-5-neon", isLegacy: true }] },
+  });
+  assert.deepEqual(legacyOnly, DEFAULT_MODELS);
   // Missing / malformed caches fall back safely to DEFAULT_MODELS.
   assert.deepEqual(resolveModels({}), DEFAULT_MODELS);
   assert.deepEqual(resolveModels({ claudeJson: { models: "bad" }, antigravityJson: null }), DEFAULT_MODELS);
@@ -1363,13 +1372,57 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
     assert.equal(untrusted.models.gemini.model, "gemini-4-neon", "untrusted file cannot override model slug");
   }
 
-  // Claude unknown (no token) + fresh antigravity.json -> exit 1 but JSON exposes gemini + failover + models
+  // Claude unknown (no token) + fresh antigravity.json -> exit 1 but JSON & plain text expose gemini failover
   const noClaudeHome = tmp(t);
   seedAg(noClaudeHome, ag({ session: 5, week: 10, checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR }));
-  const noClaude = spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env: { ...process.env, USERPROFILE: noClaudeHome, HOME: noClaudeHome } });
+  const noClaudeEnv = { ...process.env, USERPROFILE: noClaudeHome, HOME: noClaudeHome };
+  const noClaude = spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env: noClaudeEnv });
   assert.equal(noClaude.status, 1);
   const noClaudeJson = JSON.parse(noClaude.stdout);
   assert.equal(noClaudeJson.geminiStatus.available, true);
   assert.equal(noClaudeJson.failover.to, "antigravity");
   assert.equal(noClaudeJson.failover.model, "gemini-4-neon");
+  const noClaudePlain = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env: noClaudeEnv });
+  assert.equal(noClaudePlain.status, 1);
+  assert.match(noClaudePlain.stdout, /Gemini available: use Gemini 4 Neon high on TOKYO-BEANS\/\* repos\./);
+  assert.equal(unknownLine("err"), "Model budget: unknown (err). Keep this thread's model.");
+
+  // Symlinked antigravity.json is refused
+  const symHome = tmp(t);
+  seedHome(symHome);
+  const realAg = join(symHome, "real-ag.json");
+  writeFileSync(realAg, JSON.stringify(ag({ checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR })), { mode: 0o600 });
+  mkdirSync(join(symHome, ".t3", "caches"), { recursive: true });
+  const { symlinkSync } = await import("node:fs");
+  let symOk = true;
+  try {
+    symlinkSync(realAg, join(symHome, ".t3", "caches", "antigravity.json"));
+  } catch {
+    symOk = false;
+  }
+  if (symOk) {
+    const symRead = await readUsage({ home: symHome, stateDir: join(symHome, "state"), now, fetchImpl: never, cacheOnly: true });
+    assert.equal(symRead.gemini, null);
+  }
+
+  // Multi-step hook transition: opus -> gemini (claude drained) -> wait (both drained) -> opus (gemini spent)
+  const trHome = tmp(t);
+  seedHome(trHome, { expiresAt: now + HOUR });
+  seedMark(trHome);
+  const setTr = (cOpts, gOpts) => {
+    seedT3(trHome, t3({ checkedAt: now - 60000, reset: now + 70 * HOUR, ...cOpts }));
+    seedAg(trHome, ag({ checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR, ...gOpts }));
+  };
+  setTr({ week: 70, fable: 20 }, { session: 10, week: 20 });
+  const s1 = runHook(trHome, { hook_event_name: "SessionStart", session_id: "s-tr" }, { cache: null });
+  assert.match(s1.context.additionalContext, /^Model budget: use Opus 5\.5 high\./);
+  setTr({ week: 99, fable: 100 }, { session: 10, week: 20 });
+  const s2 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
+  assert.match(s2.context.additionalContext, /^Model budget changed\. Model budget: Claude is spent; fail over to Gemini 4 Neon high/);
+  setTr({ week: 99, fable: 100 }, { session: 100, week: 20 });
+  const s3 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
+  assert.match(s3.context.additionalContext, /^Model budget changed\. Model budget: both Claude and Gemini are spent until the reset\./);
+  setTr({ week: 70, fable: 20 }, { session: 100, week: 20 });
+  const s4 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
+  assert.match(s4.context.additionalContext, /^Model budget changed\. Model budget: use Opus 5\.5 high \(Gemini is spent; keep work on Claude\)\./);
 });
