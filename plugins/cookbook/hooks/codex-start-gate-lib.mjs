@@ -3,12 +3,14 @@
 // plainly Claude, the Codex start check must pass (skills/cookbook/scripts/
 // codex-start-check.mjs, recipes/codex.md). A start it refuses, cannot check or cannot read
 // is denied. Its words are fixed: nothing from the brief, the checkout or GitHub is repeated.
+import { lstatSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { REASONS, checkStart, plainRepoName } from "../skills/cookbook/scripts/codex-start-check.mjs";
 
 export const DENIALS = {
   refused: "Codex is not started here:",
   brief: "Codex is not started: the brief needs exactly one line of the form Repository: TOKYO-BEANS/<name>, at the start of a line, with the plain repository name from the task.",
-  checkout: "Not started: an agent that is not plainly Claude starts only in this thread's own checkout, where it can be checked first. So no separate worktree, other project or other machine, not through t3_thread_launch, and no call with a field this hook does not know.",
+  checkout: "Not started: an agent that is not plainly Claude starts only in this thread's own checked TOKYO-BEANS/* checkout (no separate worktree, other project, other machine, scratch folder, or unknown field; t3_thread_launch is allowed only for Antigravity with an explicit gemini-* model on this exact checked checkout).",
   unread: "Codex is not started: the start check's hook could not read this call.",
   fallback: "A piece this stops goes to a cookbook:review subagent (recipes/codex.md).",
 };
@@ -30,9 +32,74 @@ const THREAD_KEYS = ["prompt", "target", "title", "runtimeMode", "interactionMod
 const LAUNCH_KEYS = ["title", "message", "attachments", "clientRequestId", "delegatedFrom", "environmentId", "interactionMode", "modelSelection", "projectId", "runtimeMode", "scratch", "workspaceStrategy"];
 const onlyKeys = (object, keys) => Object.keys(object).every((key) => keys.includes(key));
 
+// Only a target that names nothing (it inherits this Claude session) or names Claude and a
+// Claude model is left alone. Everything else is treated as non-Claude, and so is a target
+// with a key this hook does not know: it may name a provider.
+const TARGET_KEYS = new Set(["providerInstanceId", "driverKind", "model", "options", "environmentId", "projectId"]);
+function plainlyClaude(target) {
+  if (!given(target)) return true;
+  if (!isObject(target) || !Object.keys(target).every((key) => TARGET_KEYS.has(key))) return false;
+  const ids = [target.providerInstanceId, target.driverKind].filter(given);
+  if (!ids.every((id) => typeof id === "string" && /^claudeAgent(_[0-9a-f-]{1,64})?$/.test(id))) return false;
+  return !given(target.model) || (typeof target.model === "string" && /^claude-[a-z0-9.-]{1,60}$/.test(target.model));
+}
+
+// Antigravity running an explicit Gemini model (for automatic Claude->Gemini failover via t3_thread_launch).
+function plainlyAntigravity(target) {
+  if (!isObject(target) || !Object.keys(target).every((key) => TARGET_KEYS.has(key))) return false;
+  const ids = [target.providerInstanceId, target.driverKind].filter(given);
+  if (!ids.length || !ids.every((id) => typeof id === "string" && /^antigravity(_[0-9a-f-]{1,64})?$/.test(id))) return false;
+  return typeof target.model === "string" && /^gemini-[a-z0-9.-]{1,60}$/.test(target.model);
+}
+
+function normPath(p) {
+  if (typeof p !== "string" || !p || /[\0\r\n]/.test(p) || /^[\\/]{2}/.test(p)) return null;
+  const win = /^[A-Za-z]:[\\/]/.test(p);
+  if (!win && (!isAbsolute(p) || p.includes("\\"))) return null;
+  const raw = win ? p.replace(/\\/g, "/") : p;
+  const out = [];
+  for (const seg of raw.split("/")) {
+    if (seg === "" || seg === ".") continue;
+    if (seg === "..") return null;
+    out.push(seg);
+  }
+  return win ? out.join("/").toLowerCase() : `/${out.join("/")}`;
+}
+
+// True only when checkout is a real directory whose own .git is a real directory (not a
+// linked-worktree gitfile), guaranteeing T3's `root` workspaceStrategy opens this exact
+// checkout rather than a different parent repo root. Fails closed on missing paths/symlinks.
+export function isRootCheckout(checkout) {
+  if (typeof checkout !== "string" || !checkout || /[\0\r\n]/.test(checkout) || /^[\\/]{2}/.test(checkout)) return false;
+  const trimmed = checkout.replace(/[\\/]+$/, "");
+  const target = trimmed === "" || /^[A-Za-z]:$/.test(trimmed) ? checkout : trimmed;
+  const st = lstatSync(target, { throwIfNoEntry: false });
+  if (!st || !st.isDirectory()) return false;
+  const dotGit = join(target, ".git");
+  const gst = lstatSync(dotGit, { throwIfNoEntry: false });
+  return Boolean(gst && gst.isDirectory());
+}
+
+// Antigravity t3_thread_launch may target ONLY this thread's own checked checkout:
+// - `existing_worktree` whose worktreePath equals this thread's checkout (works in worktrees & root)
+// - omitted or `{ type: "root" }` ONLY when this thread's checkout IS the repo root (verified by isRoot)
+// New worktrees (`type: "worktree"`) are never allowed here because they do not exist on disk yet to check.
+function allowedAntigravityWorkspace(ws, checkout, isRoot) {
+  if (ws === undefined) return isRoot(checkout);
+  if (!isObject(ws)) return false;
+  if (ws.type === "root") return onlyKeys(ws, ["type"]) && isRoot(checkout);
+  if (ws.type === "existing_worktree") {
+    if (!onlyKeys(ws, ["type", "worktreePath"])) return false;
+    const a = normPath(ws.worktreePath);
+    const b = normPath(checkout);
+    return a !== null && b !== null && a === b;
+  }
+  return false;
+}
+
 // The agents one call would start: who runs each, its brief, whether the call holds known
 // keys only, and whether it runs in this thread's own checkout.
-function startsOf(tool, toolInput) {
+function startsOf(tool, toolInput, checkout, isRoot) {
   if (!isObject(toolInput)) throw new Unread();
   if (tool === "delegate_task") {
     const shared = toolInput.isolation === undefined || toolInput.isolation === "shared";
@@ -44,23 +111,13 @@ function startsOf(tool, toolInput) {
     return toolInput.threads.map((t) => ({ target: t.target, brief: t.prompt, known: known && onlyKeys(t, THREAD_KEYS), here: true }));
   }
   // modelSelection names the same things under its own keys. With any other key in it the
-  // selection is passed on as it is, and plainlyClaude refuses it for that key.
+  // selection is passed on as it is, and plainlyClaude/plainlyAntigravity refuse it for that key.
   const selection = toolInput.modelSelection;
   const plain = isObject(selection) && Object.keys(selection).every((key) => ["provider", "instanceId", "model", "options"].includes(key));
   const target = plain ? { providerInstanceId: selection.instanceId, driverKind: selection.provider, model: selection.model } : selection;
-  return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here: false }];
-}
-
-// Only a target that names nothing (it inherits this Claude session) or names Claude and a
-// Claude model is left alone. Everything else is treated as Codex, and so is a target with a
-// key this hook does not know: it may name a provider.
-const TARGET_KEYS = new Set(["providerInstanceId", "driverKind", "model", "options", "environmentId", "projectId"]);
-function plainlyClaude(target) {
-  if (!given(target)) return true;
-  if (!isObject(target) || !Object.keys(target).every((key) => TARGET_KEYS.has(key))) return false;
-  const ids = [target.providerInstanceId, target.driverKind].filter(given);
-  if (!ids.every((id) => typeof id === "string" && /^claudeAgent(_[0-9a-f-]{1,64})?$/.test(id))) return false;
-  return !given(target.model) || (typeof target.model === "string" && /^claude-[a-z0-9.-]{1,60}$/.test(target.model));
+  const launchElsewhere = given(toolInput.environmentId) || given(toolInput.projectId) || (given(toolInput.scratch) && toolInput.scratch !== false);
+  const here = !launchElsewhere && plain && plainlyAntigravity(target) && allowedAntigravityWorkspace(toolInput.workspaceStrategy, checkout, isRoot);
+  return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here }];
 }
 
 function repoOf(brief) {
@@ -85,17 +142,17 @@ function refusal(check, repo, checkout) {
 }
 
 // null: the call goes ahead. Otherwise the hook's output.
-export function decide({ input, env = {}, check = checkStart }) {
+export function decide({ input, env = {}, check = checkStart, isRoot = isRootCheckout }) {
   try {
     if (!isObject(input) || typeof input.tool_name !== "string") throw new Unread();
     const tool = STARTERS.exec(input.tool_name)?.[1];
     if (!tool) return null;
+    const checkout = [env.CLAUDE_PROJECT_DIR, input.cwd].find((dir) => typeof dir === "string" && dir !== "");
     let note = false;
     const answers = new Map(); // one check per repository in a call, however many threads name it
-    for (const start of startsOf(tool, input.tool_input)) {
+    for (const start of startsOf(tool, input.tool_input, checkout, isRoot)) {
       if (start.known && plainlyClaude(start.target)) continue;
       const elsewhere = isObject(start.target) && (given(start.target.environmentId) || given(start.target.projectId));
-      const checkout = [env.CLAUDE_PROJECT_DIR, input.cwd].find((dir) => typeof dir === "string" && dir !== "");
       if (elsewhere || !start.known || !start.here || !checkout) return deny(DENIALS.checkout);
       const repo = repoOf(start.brief);
       if (repo === null) return deny(DENIALS.brief);
