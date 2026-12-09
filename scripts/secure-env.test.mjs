@@ -903,6 +903,49 @@ test("review regressions: deleteCaches in --check, symlinked --root, duplicate s
       ];
       assert.throws(() => scrubEnvBuffer(`API_SECRET=${SYNTH_SECRET_A}\n`, conflicting), /conflicting mappings/);
       assert.throws(() => checkWorkspace({ root: cleanDir, files: [".env.local"], secrets: conflicting }), /conflicting mappings/);
+
+      // 12. Preflight stops BEFORE writing any keyring item on readiness failure or later secret conflict,
+      // and string / object-without-contains requireFiles work for direct module callers.
+      writeFileSync(join(cleanDir, ".env.local"), `API_SECRET=${SYNTH_SECRET_A}\nSECOND_SECRET=${SYNTH_SECRET_B}\n`);
+      const multiSecrets = [
+        { variable: "API_SECRET", key: "app-first-secret", standIn: DEFAULT_STAND_IN },
+        { variable: "SECOND_SECRET", key: "app-second-secret" },
+      ];
+      const preflightStore = makeFakeKeyring({ "app-second-secret": "existing-different-second" });
+      await assert.rejects(
+        migrateWorkspace({
+          root: cleanDir,
+          files: [".env.local"],
+          secrets: multiSecrets,
+          execute: true,
+        }, preflightStore.deps),
+        /already holds a different value/
+      );
+      assert.equal(preflightStore.storeCalls.length, 0, "earlier secret must not be written when a later secret conflicts");
+      assert.equal(preflightStore.items.has("app-first-secret"), false);
+
+      const readinessStore = makeFakeKeyring();
+      await assert.rejects(
+        migrateWorkspace({
+          root: cleanDir,
+          files: [".env.local"],
+          requireFiles: ["missing-client.mjs"],
+          secrets: multiSecrets,
+          execute: true,
+        }, readinessStore.deps),
+        /readiness check failed/
+      );
+      assert.equal(readinessStore.storeCalls.length, 0, "keyring must stay untouched when readiness check fails");
+
+      writeFileSync(join(cleanDir, "ready-client.mjs"), "// ready\n");
+      const strReqRes = await migrateWorkspace({
+        root: cleanDir,
+        files: [".env.local"],
+        requireFiles: ["ready-client.mjs", { path: "ready-client.mjs" }],
+        secrets: multiSecrets,
+        execute: true,
+      }, readinessStore.deps);
+      assert.equal(strReqRes.ok, true);
     } finally {
       rmSync(cleanDir, { recursive: true, force: true });
     }

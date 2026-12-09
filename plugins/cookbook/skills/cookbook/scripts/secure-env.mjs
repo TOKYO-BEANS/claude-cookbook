@@ -1057,7 +1057,29 @@ export function checkWorkspace(opts = {}) {
         const absPath = join(absDir, ent.name);
         const candidate = isEnvCandidateName(ent.name);
 
-        if (ent.isSymbolicLink()) {
+        let isSymlink = ent.isSymbolicLink();
+        let isDirectory = ent.isDirectory();
+        let isFile = ent.isFile();
+        // On DT_UNKNOWN filesystems (e.g. certain NFS/FUSE/XFS mounts) or special files,
+        // all three Dirent predicates return false; fall back to lstatSync so subdirectories
+        // and env files can never fail open.
+        if (!isSymlink && !isDirectory && !isFile) {
+          let st;
+          try {
+            st = lstatSync(absPath);
+          } catch (e) {
+            findings.push({
+              path: relPosix,
+              reason: `${relPosix}: path could not be inspected (${String(e?.code ?? "error")})`,
+            });
+            continue;
+          }
+          isSymlink = st.isSymbolicLink();
+          isDirectory = st.isDirectory();
+          isFile = st.isFile();
+        }
+
+        if (isSymlink) {
           if (candidate) {
             findings.push({ path: relPosix, reason: `${relPosix}: symbolic link env path refused` });
           }
@@ -1065,7 +1087,7 @@ export function checkWorkspace(opts = {}) {
           continue;
         }
 
-        if (ent.isDirectory()) {
+        if (isDirectory) {
           if (ignoreDirs.has(ent.name) && !candidate) continue;
           if (candidate) {
             findings.push({ path: relPosix, reason: `${relPosix}: unexpected env-named directory refused` });
@@ -1077,7 +1099,7 @@ export function checkWorkspace(opts = {}) {
         if (!candidate) continue;
         if (configuredPaths.has(relPosix)) continue;
 
-        if (!ent.isFile()) {
+        if (!isFile) {
           findings.push({ path: relPosix, reason: `${relPosix}: non-regular env path refused` });
           continue;
         }
@@ -1144,7 +1166,7 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
   const files = opts.files ?? [];
   const derivedFiles = opts.derivedFiles ?? [];
   const deleteCaches = opts.deleteCaches ?? [];
-  const requireFiles = opts.requireFiles ?? [];
+  const requireFiles = validateRequireFiles(opts.requireFiles ?? []);
 
   if (secrets.length === 0) {
     throw new SecureEnvError("migrate requires at least one secret mapping (--map or --config)");
@@ -1184,11 +1206,72 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
     primaryPlans.push({ relPosix: checked.relPosix, scrubbed, stat });
   }
 
-  // Phase 2: Store and verify every discovered secret in GNOME Keyring before changing any file.
+  // Phase 2: Pre-flight ALL keyring checks (conflicts, systemd-creds guards, unreachable keyring)
+  // and (unless --keep-plaintext) ALL readiness, derivedFiles, and deleteCaches validations
+  // BEFORE writing any keyring item or mutating any file on disk.
+  const preflightResults = [];
   for (const plan of primaryPlans) {
     for (const secret of plan.scrubbed.found) {
-      const res = await ensureSecretStored(secret, { execute, overwrite }, deps);
-      actions.push({ file: plan.relPosix, ...res });
+      const pre = await ensureSecretStored(secret, { execute: false, overwrite }, deps);
+      preflightResults.push({ file: plan.relPosix, secret, pre });
+    }
+  }
+
+  if (!keepPlaintext) {
+    if (requireFiles.length > 0) {
+      checkReadiness(root, requireFiles);
+    }
+
+    for (const relPath of derivedFiles) {
+      const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: true, label: relPath });
+      if (seenPrimary.has(checked.relPosix)) {
+        throw new SecureEnvError(`${checked.relPosix}: path cannot be listed in both files and derivedFiles`);
+      }
+      if (seenDerived.has(checked.relPosix)) continue;
+      seenDerived.add(checked.relPosix);
+      if (!checked.exists) continue;
+      if (!checked.stat.isFile()) {
+        throw new SecureEnvError(`${checked.relPosix}: derived file must be a regular file`);
+      }
+      const { buffer, stat } = readRegularFileBounded(checked.absPath, MAX_ENV_BYTES, checked.relPosix);
+      const scrubbed = scrubEnvBuffer(buffer, secrets, checked.relPosix);
+      if (scrubbed.changed) {
+        for (const secret of scrubbed.found) {
+          const stored = await readStoredKey(secret.key, deps);
+          const matchesStore = stored.exists && stored.key === secret.value;
+          const matchesPrimaryPlan = plannedValuesByKey.get(secret.key) === secret.value;
+          if (!matchesStore && !matchesPrimaryPlan) {
+            throw new SecureEnvError(
+              `${checked.relPosix}: "${secret.variable}" differs from the key store; no keyring entries or files were modified`
+            );
+          }
+        }
+      }
+      derivedPlans.push({ relPosix: checked.relPosix, scrubbed, stat });
+    }
+
+    for (const relPath of deleteCaches) {
+      const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: true, label: relPath });
+      if (seenPrimary.has(checked.relPosix) || seenDerived.has(checked.relPosix)) {
+        throw new SecureEnvError(`${checked.relPosix}: path cannot be listed in both env files and deleteCaches`);
+      }
+      if (seenCaches.has(checked.relPosix)) continue;
+      seenCaches.add(checked.relPosix);
+      if (!checked.exists) continue;
+      if (!checked.stat.isFile()) {
+        throw new SecureEnvError(`${checked.relPosix}: refusing to delete non-regular cache file`);
+      }
+      cachePlans.push({ relPosix: checked.relPosix });
+    }
+  }
+
+  // Phase 3: Write and verify every discovered secret in GNOME Keyring (dry-run records preflight).
+  for (const item of preflightResults) {
+    if (execute) {
+      const res = await ensureSecretStored(item.secret, { execute: true, overwrite }, deps);
+      actions.push({ file: item.file, ...res });
+    } else {
+      actions.push({ file: item.file, ...item.pre });
     }
   }
 
@@ -1197,51 +1280,19 @@ export async function migrateWorkspace(opts = {}, deps = {}) {
     return { ok: true, execute, actions };
   }
 
-  // Phase 3: Pre-validate readiness, derivedFiles (symlinks, parse, value match against store),
-  // and deleteCaches (symlinks, regular-file type) BEFORE mutating any file on disk.
-  if (requireFiles.length > 0) {
-    checkReadiness(root, requireFiles);
-  }
-
-  for (const relPath of derivedFiles) {
-    const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: true, label: relPath });
-    if (seenPrimary.has(checked.relPosix)) {
-      throw new SecureEnvError(`${checked.relPosix}: path cannot be listed in both files and derivedFiles`);
-    }
-    if (seenDerived.has(checked.relPosix)) continue;
-    seenDerived.add(checked.relPosix);
-    if (!checked.exists) continue;
-    if (!checked.stat.isFile()) {
-      throw new SecureEnvError(`${checked.relPosix}: derived file must be a regular file`);
-    }
-    const { buffer, stat } = readRegularFileBounded(checked.absPath, MAX_ENV_BYTES, checked.relPosix);
-    const scrubbed = scrubEnvBuffer(buffer, secrets, checked.relPosix);
-    if (scrubbed.changed) {
-      for (const secret of scrubbed.found) {
+  // Re-verify derivedFiles against actual stored keyring values before scrubbing disk in --execute.
+  if (execute) {
+    for (const plan of derivedPlans) {
+      if (!plan.scrubbed.changed) continue;
+      for (const secret of plan.scrubbed.found) {
         const stored = await readStoredKey(secret.key, deps);
         if (!stored.exists || stored.key !== secret.value) {
-          if (!execute && plannedValuesByKey.get(secret.key) === secret.value) continue;
           throw new SecureEnvError(
-            `${checked.relPosix}: "${secret.variable}" differs from the key store; no files were modified`
+            `${plan.relPosix}: "${secret.variable}" differs from the key store; no files were modified`
           );
         }
       }
     }
-    derivedPlans.push({ relPosix: checked.relPosix, scrubbed, stat });
-  }
-
-  for (const relPath of deleteCaches) {
-    const checked = assertNoSymlinkPath(root, relPath, { allowMissingLeaf: true, label: relPath });
-    if (seenPrimary.has(checked.relPosix) || seenDerived.has(checked.relPosix)) {
-      throw new SecureEnvError(`${checked.relPosix}: path cannot be listed in both env files and deleteCaches`);
-    }
-    if (seenCaches.has(checked.relPosix)) continue;
-    seenCaches.add(checked.relPosix);
-    if (!checked.exists) continue;
-    if (!checked.stat.isFile()) {
-      throw new SecureEnvError(`${checked.relPosix}: refusing to delete non-regular cache file`);
-    }
-    cachePlans.push({ relPosix: checked.relPosix });
   }
 
   // Phase 4: Scrub primary files atomically (only after all validations & keyring read-backs succeeded).
