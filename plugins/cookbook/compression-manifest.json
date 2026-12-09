@@ -287,11 +287,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/cloudflare.md": {
-      "compressed_sha": "c23bcb6c49410837",
-      "bytes": 3103,
-      "est_tokens": 776,
+      "compressed_sha": "46962946f5d633b2",
+      "bytes": 6366,
+      "est_tokens": 1590,
       "audited": true,
-      "updated_at": "2026-12-03"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/code-navigation.md": {
       "compressed_sha": "4e81732710461508",
