@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -20,10 +21,12 @@ import {
   safeReadRegularFile,
   selectTeammate,
   validateQueue,
+  withQueueLock,
   writeJsonAtomic,
 } from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
+const WORK_QUEUE_SCRIPT = join(REPO_ROOT, "plugins", "cookbook", "skills", "cookbook", "scripts", "work-queue.mjs");
 
 function makeItem(overrides = {}) {
   return {
@@ -418,6 +421,7 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
         model: "opus",
         held: false,
         why: "ahead of pace",
+        gemini: { available: true, drained: false, why: "Gemini has capacity", target: { providerInstanceId: "antigravity", model: "gemini-4-flash", options: { thought_level: "high" } } },
       },
     });
     assert.equal(sanitized.claude.target.model, "claude-opus-5-5");
@@ -425,13 +429,16 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     assert.equal(sanitized.gemini.target.model, "gemini-4-neon");
   });
 
-  it("supports legacy model-budget.mjs output and exit-1 JSON with healthy Gemini", () => {
-    const legacySpent = interpretBudget({
+  it("fails closed on legacy budget output missing Gemini status and parses exit-1 JSON with healthy Gemini", () => {
+    const legacySpentNoGemini = interpretBudget({
       source: "cache",
       decision: { model: "wait", why: "the week is spent", held: true, wait: { until: 8000 } },
     });
-    assert.equal(legacySpent.claude.available, false);
-    assert.equal(legacySpent.gemini.available, true);
+    assert.equal(legacySpentNoGemini.claude.available, false);
+    assert.equal(legacySpentNoGemini.gemini.available, false);
+    const waitResult = selectTeammate(makeItem({ preferredTeammate: "auto" }), legacySpentNoGemini, 0);
+    assert.equal(waitResult.runnable, false);
+    assert.equal(waitResult.waitUntil, 8000);
 
     const exit1WithGemini = loadLiveBudget("unused", () => ({
       status: 1,
@@ -465,7 +472,19 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
 
     const budget = interpretBudget({
       source: "live",
-      decision: { model: "wait", held: true, why: "week spent" },
+      decision: {
+        model: "gemini",
+        held: true,
+        why: "week spent; Gemini has capacity",
+        claude: { model: "wait", available: false, why: "week spent", wait: { until: 9000 }, target: null },
+        gemini: {
+          available: true,
+          drained: false,
+          why: "Gemini has capacity",
+          wait: null,
+          target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+        },
+      },
     });
 
     const picked = pickNextSlice({
@@ -652,7 +671,22 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
       makeItem({ id: "overlapping-ready", status: "ready", areas: ["cookbook/shared/sub"], ownedFiles: ["scripts/b.mjs"] }),
       makeItem({ id: "disjoint-ready", status: "ready", areas: ["cookbook/other"], ownedFiles: ["scripts/c.mjs"] }),
     ]);
-    const budget = interpretBudget({ source: "live", decision: { model: "wait", held: true, why: "week spent" } });
+    const budget = interpretBudget({
+      source: "live",
+      decision: {
+        model: "gemini",
+        held: true,
+        why: "week spent; Gemini has capacity",
+        claude: { model: "wait", available: false, why: "week spent", wait: { until: 9000 }, target: null },
+        gemini: {
+          available: true,
+          drained: false,
+          why: "Gemini has capacity",
+          wait: null,
+          target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+        },
+      },
+    });
     // Even with empty board claims (e.g. board unreachable), in-progress item counts as 1 lane and blocks overlap
     const picked = pickNextSlice({ queue, maxLanes: 4, boardClaims: [], budget });
     assert.equal(picked.activeLanes, 1);
@@ -669,6 +703,77 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
       budget,
     });
     assert.equal(withBoard.activeLanes, 1);
+  });
+
+  it("serializes concurrent CLI add updates without losing entries and recovers stale locks", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cookbook-work-queue-concurrent-"));
+    try {
+      const queuePath = join(dir, "work-queue.json");
+      writeJsonAtomic(queuePath, makeQueue([]));
+
+      const spawnAdd = (idx) =>
+        new Promise((resolveRun, rejectRun) => {
+          const child = spawn(
+            process.execPath,
+            [
+              WORK_QUEUE_SCRIPT,
+              "add",
+              "--file",
+              queuePath,
+              "--id",
+              `concurrent-item-${idx}`,
+              "--title",
+              `Concurrent item ${idx}`,
+              "--repo",
+              "TOKYO-BEANS/claude-cookbook",
+              "--areas",
+              `cookbook/concurrent-${idx}`,
+              "--files",
+              `scripts/concurrent-${idx}.mjs`,
+              "--brief",
+              `Add concurrent item ${idx}.`,
+            ],
+            { stdio: ["ignore", "pipe", "pipe"] },
+          );
+          let out = "";
+          child.stdout.on("data", (d) => {
+            out += d.toString("utf8");
+          });
+          child.stderr.on("data", (d) => {
+            out += d.toString("utf8");
+          });
+          child.on("error", rejectRun);
+          child.on("close", (code) => resolveRun({ code, out }));
+        });
+
+      const results = await Promise.all([spawnAdd(1), spawnAdd(2), spawnAdd(3), spawnAdd(4)]);
+      for (const r of results) {
+        assert.equal(r.code, 0, `Concurrent add failed: ${r.out}`);
+      }
+
+      const saved = loadJsonFile(queuePath, "concurrent queue");
+      const ids = saved.items.map((it) => it.id).sort();
+      assert.deepEqual(ids, ["concurrent-item-1", "concurrent-item-2", "concurrent-item-3", "concurrent-item-4"]);
+      assert.deepEqual(readdirSync(dir), ["work-queue.json"]);
+
+      // Stale lock recovery
+      const lockPath = `${queuePath}.lock`;
+      writeFileSync(lockPath, "999999\n0\n", "utf8");
+      const oldTime = new Date(Date.now() - 60_000);
+      utimesSync(lockPath, oldTime, oldTime);
+      const ran = withQueueLock(queuePath, () => "recovered", { staleMs: 1000, timeoutMs: 1000 });
+      assert.equal(ran, "recovered");
+      assert.deepEqual(readdirSync(dir), ["work-queue.json"]);
+
+      // Symlink lock rejected immediately
+      if (process.platform !== "win32") {
+        symlinkSync(queuePath, lockPath);
+        assert.throws(() => withQueueLock(queuePath, () => "nope", { timeoutMs: 500 }), /symlink lock file/i);
+        rmSync(lockPath, { force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("surfaces a warning when live board.mjs is unreachable (exit 2)", () => {

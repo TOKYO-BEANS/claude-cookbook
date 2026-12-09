@@ -41,6 +41,8 @@ export const DEFAULT_BOARD_SCRIPT = join(__dirname, "board.mjs");
 export const DEFAULT_BUDGET_SCRIPT = join(__dirname, "model-budget.mjs");
 
 export const MAX_JSON_FILE_BYTES = 1024 * 1024; // 1 MiB
+export const LOCK_TIMEOUT_MS = 5000;
+export const LOCK_STALE_MS = 30_000;
 export const BOARD_STALE_MS = 12 * 3_600_000; // matches board.mjs STALE_MS
 export const BOARD_DROP_MS = 7 * 24 * 3_600_000; // matches board.mjs DROP_MS
 export const DEFAULT_PRIORITY = 100;
@@ -185,6 +187,77 @@ export function loadJsonFile(filePath, label = "JSON file") {
     return JSON.parse(buf.toString("utf8"));
   } catch (err) {
     throw new Error(`invalid JSON in ${label} (${filePath}): ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, staleMs = LOCK_STALE_MS } = {}) {
+  if (typeof filePath !== "string" || filePath.length === 0 || filePath.includes("\0")) {
+    throw new Error("target path must be a non-empty string without NUL bytes");
+  }
+  const resolved = resolve(filePath);
+  const existing = lstatSync(resolved, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) {
+    throw new Error(`refusing to lock non-regular file: ${resolved}`);
+  }
+  const dir = dirname(resolved);
+  mkdirSync(dir, { recursive: true });
+  const lockPath = `${resolved}.lock`;
+  const lockFlags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW ?? 0);
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+  const deadline = Date.now() + timeoutMs;
+
+  let acquired = false;
+  while (!acquired) {
+    try {
+      const fd = openSync(lockPath, lockFlags, 0o600);
+      try {
+        const meta = Buffer.from(`${process.pid}\n${Date.now()}\n`, "utf8");
+        writeSync(fd, meta, 0, meta.length);
+      } finally {
+        closeSync(fd);
+      }
+      acquired = true;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      // Recover genuinely stale lock files from crashed processes; reject symlink lock paths immediately.
+      try {
+        const st = lstatSync(lockPath);
+        if (st.isSymbolicLink()) {
+          throw new Error(`refusing symlink lock file: ${lockPath}`);
+        }
+        if (st.isFile() && Date.now() - st.mtimeMs >= staleMs) {
+          try {
+            unlinkSync(lockPath);
+            continue;
+          } catch {
+            // another waiter removed or replaced it
+          }
+        }
+      } catch (statErr) {
+        if (statErr?.code !== "ENOENT") throw statErr;
+        // lock vanished between EEXIST and lstat: retry immediately
+        continue;
+      }
+      if (Date.now() >= deadline) {
+        throw new Error(`timed out waiting for queue lock: ${lockPath}`);
+      }
+      const waitMs = 15 + (randomBytes(1)[0] % 25);
+      Atomics.wait(sleepBuf, 0, 0, waitMs);
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      unlinkSync(lockPath);
+    } catch {
+      // ignore cleanup failure
+    }
   }
 }
 
@@ -762,15 +835,21 @@ export function interpretBudget(raw) {
     geminiDrained = false;
     geminiWhy = typeof raw.failover?.why === "string" ? raw.failover.why : "Gemini failover active";
     geminiTarget = sanitizeGeminiTarget(decision?.target ?? raw.failover, models.gemini);
-  } else if (decision !== null) {
-    // Legacy model-budget.mjs output has no Gemini block; Gemini stays available for TOKYO-BEANS/*.
+  } else if (raw.geminiAvailable === true) {
     geminiAvailable = true;
-    geminiDrained = null;
+    geminiDrained = false;
+    geminiWhy = "Gemini marked available";
     geminiTarget = models.gemini;
-  } else if (typeof raw.error === "string") {
+  } else {
+    // Missing Gemini availability reading (legacy or incomplete budget payload):
+    // fail closed rather than launching Gemini without knowing its quota.
     geminiAvailable = false;
     geminiDrained = null;
-    geminiWhy = "both Claude and Gemini readings unavailable";
+    geminiWhy =
+      typeof raw.error === "string"
+        ? "both Claude and Gemini readings unavailable"
+        : "Gemini usage unknown (not reported in budget output)";
+    geminiTarget = null;
   }
 
   return {
@@ -1523,65 +1602,78 @@ export function runCli(
     if (cmd === "mark") {
       if (rest.length !== 2) return { code: 1, out: `mark requires <id> <status>\n${USAGE}` };
       const [id, status] = rest;
-      const queue = loadJsonFile(filePath, "work queue");
-      const check = validateQueue(queue);
-      if (!check.ok) {
+      const result = withQueueLock(filePath, () => {
+        const queue = loadJsonFile(filePath, "work queue");
+        const check = validateQueue(queue);
+        if (!check.ok) {
+          return { invalid: check.errors };
+        }
+        const { queue: updated, previousStatus, item } = markItem(queue, id, status, {
+          note: flags.note,
+          clearNote: flags["clear-note"] === true,
+        });
+        writeJsonAtomic(filePath, updated);
+        return { invalid: null, previousStatus, item };
+      });
+      if (result.invalid) {
         return emit(
           1,
-          { file: filePath, ok: false, errors: check.errors },
-          `Invalid work queue (${filePath}):\n${check.errors.map((e) => `  - ${e}`).join("\n")}`,
+          { file: filePath, ok: false, errors: result.invalid },
+          `Invalid work queue (${filePath}):\n${result.invalid.map((e) => `  - ${e}`).join("\n")}`,
         );
       }
-      const { queue: updated, previousStatus, item } = markItem(queue, id, status, {
-        note: flags.note,
-        clearNote: flags["clear-note"] === true,
-      });
-      writeJsonAtomic(filePath, updated);
+      const { previousStatus, item } = result;
       const text = `Marked '${id}': ${previousStatus} -> ${item.status}${item.note ? ` (${item.note})` : ""}`;
       return emit(0, { file: filePath, ok: true, id, previousStatus, status: item.status, item }, text);
     }
 
     if (cmd === "add") {
       if (rest.length > 0) return { code: 1, out: `add uses flags, not positional arguments\n${USAGE}` };
-      let queue;
-      const existing = lstatSync(filePath, { throwIfNoEntry: false });
-      if (!existing && flags.init === true) {
-        queue = { schemaVersion: 1, defaultMaxLanes: 4, items: [] };
-      } else {
-        queue = loadJsonFile(filePath, "work queue");
-        const check = validateQueue(queue);
-        if (!check.ok) {
-          return emit(
-            1,
-            { file: filePath, ok: false, errors: check.errors },
-            `Invalid work queue (${filePath}):\n${check.errors.map((e) => `  - ${e}`).join("\n")}`,
-          );
-        }
-      }
-
       const areas = splitCsvList(flags.areas ?? flags.area ?? "", normalizeTag);
       const ownedFiles = splitCsvList(flags.files ?? flags["owned-files"] ?? "", normalizeFilePath);
       const dependsOn = splitCsvList(flags["depends-on"] ?? "", (v) => v.trim());
       const priority =
         flags.priority !== undefined ? parseIntFlag(flags.priority, "priority", { min: 1, max: 1000 }) : undefined;
 
-      const { queue: updated, item } = addItem(queue, {
-        id: flags.id,
-        title: flags.title,
-        repo: flags.repo,
-        targetMachine: flags["target-machine"] ?? "spine",
-        areas,
-        ownedFiles,
-        dependsOn,
-        status: flags.status ?? "ready",
-        preferredTeammate: flags["preferred-teammate"] ?? "auto",
-        brief: flags.brief,
-        priority,
-        note: flags.note,
+      const result = withQueueLock(filePath, () => {
+        let queue;
+        const existing = lstatSync(filePath, { throwIfNoEntry: false });
+        if (!existing && flags.init === true) {
+          queue = { schemaVersion: 1, defaultMaxLanes: 4, items: [] };
+        } else {
+          queue = loadJsonFile(filePath, "work queue");
+          const check = validateQueue(queue);
+          if (!check.ok) {
+            return { invalid: check.errors };
+          }
+        }
+        const { queue: updated, item } = addItem(queue, {
+          id: flags.id,
+          title: flags.title,
+          repo: flags.repo,
+          targetMachine: flags["target-machine"] ?? "spine",
+          areas,
+          ownedFiles,
+          dependsOn,
+          status: flags.status ?? "ready",
+          preferredTeammate: flags["preferred-teammate"] ?? "auto",
+          brief: flags.brief,
+          priority,
+          note: flags.note,
+        });
+        writeJsonAtomic(filePath, updated);
+        return { invalid: null, item, total: updated.items.length };
       });
-      writeJsonAtomic(filePath, updated);
-      const text = `Added '${item.id}' (${item.repo}, status=${item.status}) to ${filePath} (total=${updated.items.length}).`;
-      return emit(0, { file: filePath, ok: true, item, total: updated.items.length }, text);
+      if (result.invalid) {
+        return emit(
+          1,
+          { file: filePath, ok: false, errors: result.invalid },
+          `Invalid work queue (${filePath}):\n${result.invalid.map((e) => `  - ${e}`).join("\n")}`,
+        );
+      }
+      const { item, total } = result;
+      const text = `Added '${item.id}' (${item.repo}, status=${item.status}) to ${filePath} (total=${total}).`;
+      return emit(0, { file: filePath, ok: true, item, total }, text);
     }
 
     return { code: 1, out: `Unknown subcommand '${cmd}'\n${USAGE}` };
