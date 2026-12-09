@@ -108,7 +108,7 @@ test("writeConfig and removeConfig: the config is written from the template and 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, statSync, chmodSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { main as claudePoolMain } from "../plugins/cookbook/skills/cookbook/scripts/claude-pool.mjs";
+import { main as claudePoolMain, startClaude } from "../plugins/cookbook/skills/cookbook/scripts/claude-pool.mjs";
 import { PANEL_NOTE, PATHS, STORE_ARGS, ownerOnly, startProblem, storeClientKey } from "../plugins/cookbook/skills/cookbook/scripts/cliproxyapi.mjs";
 
 const SCRIPTS = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/", import.meta.url));
@@ -171,7 +171,7 @@ test("panel's note names where the secret is and no clipboard", () => {
   assert.match(PANEL_NOTE, /Proton Pass \(vault "Claude", item key\/cliproxyapi-management\)/);
 });
 
-test("claude-pool as a process: Claude Code gets the proxy's address, the stored client key and the caller's own home", { skip: notLinux }, async (t) => {
+test("claude-pool: Claude Code gets the proxy's address, the stored client key and the caller's own home", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "cpa-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const expectedClaude = join(home, ".local", "bin", "claude");
@@ -209,7 +209,7 @@ test("claude-pool as a process: Claude Code gets the proxy's address, the stored
   assert.match(r2.stdout, / home= api=none /);
 });
 
-test("claude-pool as a process: without a stored client key it says so and starts nothing", { skip: notLinux }, async (t) => {
+test("claude-pool: without a stored client key it says so and starts nothing, and default startClaude forwards exit code and reports ENOENT as 127", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "cpa-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const err = [];
@@ -225,6 +225,21 @@ test("claude-pool as a process: without a stored client key it says so and start
   assert.equal(status, 1);
   assert.equal(started, false);
   assert.match(err.join(""), /^claude-pool: no client key \(no key is saved as "cliproxyapi-client"\); is the proxy running\? `systemctl --user status cliproxyapi`\n$/);
+  // Default startClaude spawns a real process, forwards env and exit code, and maps ENOENT to 127.
+  const spawnErr = [];
+  const childCode = await startClaude(process.execPath, ["-e", "process.exit(process.env.ANTHROPIC_AUTH_TOKEN === 'synthetic-client-key' ? 7 : 9)"], { ANTHROPIC_AUTH_TOKEN: "synthetic-client-key" }, (line) => spawnErr.push(line));
+  assert.equal(childCode, 7);
+  assert.equal(spawnErr.join(""), "");
+  const missingErr = [];
+  const missingCode = await claudePoolMain([], {
+    home,
+    env: { PATH: "", HOME: home },
+    credStoreDir: null,
+    runSecretTool: () => "synthetic-client-key\n",
+    say: (line) => missingErr.push(line),
+  });
+  assert.equal(missingCode, 127);
+  assert.equal(missingErr.join(""), "claude-pool: could not start Claude Code (ENOENT)\n");
   // Real subprocess entry point also exits 1 with no stdout when the key cannot be read.
   const proc = spawnSync(process.execPath, [join(SCRIPTS, "claude-pool.mjs")], { env: { PATH: "", HOME: home }, encoding: "utf8", timeout: 30_000 });
   assert.equal(proc.status, 1);

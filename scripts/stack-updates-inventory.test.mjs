@@ -492,7 +492,7 @@ test("every keyed CLI's connection check starts its launcher in ~/.local/bin by 
   });
 });
 
-test("defaultRun starts a #!/bin/sh launcher by its full path, with no shell and its arguments as they are", { skip: process.platform === "win32" && "a #!/bin/sh file is not an executable on Windows" }, async () => {
+test("defaultRun starts a command by its full path, with no shell and its arguments as they are", { skip: process.platform === "win32" && "POSIX /bin/sh is not available on Windows" }, async () => {
   const h = tempHome();
   const file = join(h, ".local", "bin", "tool");
   writeFileSync(file, 'printf \'Credits: 1 / 2 [%s] [%s]\\n\' "$1" "$2"\n');

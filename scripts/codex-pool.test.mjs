@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { KEY_VARIABLE, OVERRIDES, codexArgs, codexEnv, main as codexPoolMain, refused } from "../plugins/cookbook/skills/cookbook/scripts/codex-pool.mjs";
+import { KEY_VARIABLE, OVERRIDES, codexArgs, codexEnv, main as codexPoolMain, refused, startCodex } from "../plugins/cookbook/skills/cookbook/scripts/codex-pool.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/codex-pool.mjs", import.meta.url));
 const notLinux = process.platform !== "linux" && "needs Linux";
@@ -45,7 +45,7 @@ test("refused: global options and their values before the subcommand are skipped
   }
 });
 
-test("codex-pool as a process: Codex gets the overrides, the stored key in its variable and the caller's home", { skip: notLinux }, async (t) => {
+test("codex-pool: Codex gets the overrides, the stored key in its variable and the caller's home", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "codex-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const expectedCodex = join(home, ".local", "bin", "codex");
@@ -73,7 +73,7 @@ test("codex-pool as a process: Codex gets the overrides, the stored key in its v
   assert.equal(status, 7, "Codex's own exit code");
 });
 
-test("codex-pool as a process: without a stored client key it says so and starts nothing", { skip: notLinux }, async (t) => {
+test("codex-pool: without a stored client key it says so and starts nothing, and default startCodex forwards exit code and reports ENOENT as 127", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "codex-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const err = [];
@@ -89,9 +89,24 @@ test("codex-pool as a process: without a stored client key it says so and starts
   assert.equal(status, 1);
   assert.equal(started, false);
   assert.match(err.join(""), /^codex-pool: no client key \(no key is saved as "cliproxyapi-client"\); is the proxy running\? `systemctl --user status cliproxyapi`\n$/);
+  // Default startCodex spawns a real process, forwards env and exit code, and maps ENOENT to 127.
+  const spawnErr = [];
+  const childCode = await startCodex(process.execPath, ["-e", `process.exit(process.env[${JSON.stringify(KEY_VARIABLE)}] === 'synthetic-client-key' ? 7 : 9)`], { [KEY_VARIABLE]: "synthetic-client-key" }, (line) => spawnErr.push(line));
+  assert.equal(childCode, 7);
+  assert.equal(spawnErr.join(""), "");
+  const missingErr = [];
+  const missingCode = await codexPoolMain([], {
+    home,
+    env: { PATH: "", HOME: home },
+    credStoreDir: null,
+    runSecretTool: () => "synthetic-client-key\n",
+    say: (line) => missingErr.push(line),
+  });
+  assert.equal(missingCode, 127);
+  assert.equal(missingErr.join(""), "codex-pool: could not start Codex (ENOENT)\n");
 });
 
-test("codex-pool as a process: a sign-in is refused before the key is read", { skip: notLinux }, async (t) => {
+test("codex-pool: a sign-in is refused before the key is read", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "codex-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const err = [];

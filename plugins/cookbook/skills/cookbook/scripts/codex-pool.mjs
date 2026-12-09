@@ -60,7 +60,7 @@ export function codexEnv(base, key, platform = process.platform) {
   return env;
 }
 
-function startCodex(codex, args, env, say) {
+export function startCodex(codex, args, env, say = (line) => process.stderr.write(line)) {
   const child = spawn(codex, args, { stdio: "inherit", env });
   process.on("SIGINT", () => {});
   process.on("SIGTERM", () => child.kill("SIGTERM"));

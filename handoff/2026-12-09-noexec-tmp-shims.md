@@ -31,7 +31,8 @@ In `TOKYO-BEANS/spine`, `template:claude-cookbook-node` was held as `pending-tmp
   - `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json`: `130 files (2 exempt) | hard_errors=0 | drift_or_new=0 | needs_audit=0 | bloat_warnings=0`.
   - `npm test` (with real Gitleaks in sandbox): `tests 914, pass 911, fail 0, skipped 3` (Windows-only skips).
   - `CI=true npm test` under `strace -f -e trace=execve,execveat,access,faccessat,faccessat2,openat`: `tests 914, pass 909, fail 0, skipped 5` (3 Windows-only + 2 CI-skipped Gitleaks tests), **0 successful `execve`/`execveat` calls targeting `/tmp` or `TMPDIR`** (only 4 expected negative `ENOENT`/`EACCES` spawn-failure tests), and **0 write opens targeting the repository workspace**.
-- GitHub Actions CI (`test`, `codeql`, `semgrep`) and Depot `ai-review` to run on the PR head commit.
+- GitHub Actions CI (`test`, `codeql`, `semgrep`) and Graphify (`No issues reported`, 5/5) all passed on first head `cabc4a1`; Depot `ai-review` (Opus 5.5) found 0 critical/high/medium and 2 low findings (default `startClaude`/`startCodex` spawn/Promise paths untested and `as a process` / `#!/bin/sh` test titles stale) — both fixed in the follow-up commit by exporting and directly testing `startClaude`/`startCodex` (via `process.execPath` plus missing-binary `127`/`ENOENT` via default `start`) and updating the test names.
+- GitHub Actions CI (`test`, `codeql`, `semgrep`) and Depot `ai-review` to run on the follow-up head commit.
 - Post-merge verification will run `release-maintenance` inline (release log will be written to `~/.local/share/claude-cookbook/evidence/release-2026-12-09-noexec-tmp-shims.log`).
 
 **Outstanding.**

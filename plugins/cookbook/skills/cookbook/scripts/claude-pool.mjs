@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { dropVariable, exitCode, isMain, readKey as readStored } from "./with-key.mjs";
 
-function startClaude(claude, argv, env, say) {
+export function startClaude(claude, argv, env, say = (line) => process.stderr.write(line)) {
   const child = spawn(claude, argv, { stdio: "inherit", env });
   process.on("SIGINT", () => {});
   return new Promise((done) => {
