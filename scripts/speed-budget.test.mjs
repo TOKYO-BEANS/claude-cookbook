@@ -731,6 +731,28 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     ]) {
       assert.ok(unicodeHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
     }
+
+    // HTML5 leading '=' attribute names, ASCII-only whitespace in tags/attributes, and non-nested srcset parens
+    const html5AttrHtml = scanHtmlDocument(
+      '</div =\'><script src="https://lead-eq-end.evil.test/a.js"></script>' +
+        '<div =="><!--"><script src="https://lead-eq-start.evil.test/b.js"></script>' +
+        '<div a=\u00A0\'><script src="https://nbsp-val.evil.test/c.js"></script>' +
+        '</div a=\u000B\'><script src="https://vt-end.evil.test/d.js"></script>' +
+        '<div a=x\u00A0b=\'><script src="https://nbsp-unquoted.evil.test/e.js"></script>' +
+        '<img srcset="https://example.com/ok.png ((1x), https://srcset-parens.evil.test/f.png 2x">' +
+        '<img srcset="https://example.com/ok.png\u00A0(1x, https://srcset-nbsp.evil.test/g.png 2x">',
+    );
+    for (const u of [
+      "https://lead-eq-end.evil.test/a.js",
+      "https://lead-eq-start.evil.test/b.js",
+      "https://nbsp-val.evil.test/c.js",
+      "https://vt-end.evil.test/d.js",
+      "https://nbsp-unquoted.evil.test/e.js",
+      "https://srcset-parens.evil.test/f.png",
+      "https://srcset-nbsp.evil.test/g.png",
+    ]) {
+      assert.ok(html5AttrHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
+    }
     const unicodeTextUrls = extractExplicitUrlsFromText('const city = "İstanbul"; fetch("https://unicode-js.evil.test/b.js");');
     assert.deepEqual(unicodeTextUrls, [{ url: "https://unicode-js.evil.test/b.js", isNamespaceContext: false }]);
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');

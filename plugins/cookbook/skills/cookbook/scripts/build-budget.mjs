@@ -1175,17 +1175,17 @@ export function scanCssDocument(rawCss) {
 function parseSrcsetUrls(srcset) {
   const out = [];
   if (typeof srcset !== "string") return out;
-  // WHATWG srcset candidate tokenizer (linear time):
+  // WHATWG HTML §4.8.4.3.7 srcset candidate tokenizer (linear time):
   //   1. Skip leading ASCII whitespace and commas.
-  //   2. Read URL up to whitespace. If the URL ends with ",", strip trailing commas (empty descriptor).
-  //   3. Otherwise, skip descriptor tokens (respecting parentheses) up to the next ",".
+  //   2. Read URL up to ASCII whitespace. If the URL ends with ",", strip trailing commas (empty descriptor).
+  //   3. Otherwise, skip descriptor tokens (non-nested `in parens` boolean state) up to the next ",".
   const len = srcset.length;
   let i = 0;
   while (i < len) {
-    while (i < len && (/[\s,]/.test(srcset[i]))) i += 1;
+    while (i < len && /[\t\n\f\r ,]/.test(srcset[i])) i += 1;
     if (i >= len) break;
     const urlStart = i;
-    while (i < len && !/\s/.test(srcset[i])) i += 1;
+    while (i < len && !/[\t\n\f\r ]/.test(srcset[i])) i += 1;
     let url = srcset.slice(urlStart, i);
     if (url.endsWith(",")) {
       while (url.endsWith(",")) url = url.slice(0, -1);
@@ -1193,13 +1193,15 @@ function parseSrcsetUrls(srcset) {
       continue;
     }
     if (url) out.push(url);
-    // Skip descriptor up to next comma (ignoring commas inside parentheses)
-    let paren = 0;
+    // Skip descriptor up to next comma (ignoring commas while in parens; '(' does not nest per spec)
+    let inParens = false;
     while (i < len) {
       const ch = srcset[i];
-      if (ch === "(") paren += 1;
-      else if (ch === ")" && paren > 0) paren -= 1;
-      else if (ch === "," && paren === 0) {
+      if (inParens) {
+        if (ch === ")") inParens = false;
+      } else if (ch === "(") {
+        inParens = true;
+      } else if (ch === ",") {
         i += 1;
         break;
       }
@@ -1383,29 +1385,31 @@ function asciiLower(str) {
 }
 
 function findTagClose(html, fromPos) {
-  // WHATWG HTML §13.2.5.32–38: only skip '>' inside quotes that immediately follow '=' + optional whitespace
+  // WHATWG HTML §13.2.5.32–38: ASCII whitespace only, leading '=' starts an attribute name,
+  // and only skip '>' inside quotes that immediately follow '=' + optional ASCII whitespace.
   const len = html.length;
   let pos = fromPos;
   while (pos < len) {
-    while (pos < len && /\s/.test(html[pos])) pos += 1;
+    while (pos < len && /[\t\n\f\r ]/.test(html[pos])) pos += 1;
     if (pos >= len) return -1;
     if (html[pos] === ">") return pos;
     if (html[pos] === "/") {
       pos += 1;
       continue;
     }
-    while (pos < len && !/[\s=/>]/.test(html[pos])) pos += 1;
-    while (pos < len && /\s/.test(html[pos])) pos += 1;
+    if (html[pos] === "=") pos += 1;
+    while (pos < len && !/[\t\n\f\r =/>]/.test(html[pos])) pos += 1;
+    while (pos < len && /[\t\n\f\r ]/.test(html[pos])) pos += 1;
     if (pos < len && html[pos] === "=") {
       pos += 1;
-      while (pos < len && /\s/.test(html[pos])) pos += 1;
+      while (pos < len && /[\t\n\f\r ]/.test(html[pos])) pos += 1;
       if (pos < len && (html[pos] === '"' || html[pos] === "'")) {
         const q = html[pos];
         const qEnd = html.indexOf(q, pos + 1);
         if (qEnd === -1) return -1;
         pos = qEnd + 1;
       } else {
-        while (pos < len && !/[\s>]/.test(html[pos])) pos += 1;
+        while (pos < len && !/[\t\n\f\r >]/.test(html[pos])) pos += 1;
       }
     }
   }
@@ -1659,33 +1663,34 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     while (pos < len && !/[\t\n\f\r />]/.test(html[pos])) pos += 1;
     const tagName = asciiLower(html.slice(lt + 1, pos));
 
-    // Parse attributes up to closing '>'
+    // Parse attributes up to closing '>' (WHATWG HTML §13.2.5.32–39: ASCII whitespace + leading '=' attribute name)
     const attrs = Object.create(null);
     let selfClosing = false;
     while (pos < len) {
-      while (pos < len && /\s/.test(html[pos])) pos += 1;
+      while (pos < len && /[\t\n\f\r ]/.test(html[pos])) pos += 1;
       if (pos >= len) break;
       if (html[pos] === ">") {
         pos += 1;
         break;
       }
-      if (html[pos] === "/" && html[pos + 1] === ">") {
-        selfClosing = true;
-        pos += 2;
-        break;
-      }
-      const nameStart = pos;
-      while (pos < len && !/[\s=/>]/.test(html[pos])) pos += 1;
-      const attrName = html.slice(nameStart, pos).toLowerCase();
-      if (!attrName) {
+      if (html[pos] === "/") {
+        if (html[pos + 1] === ">") {
+          selfClosing = true;
+          pos += 2;
+          break;
+        }
         pos += 1;
         continue;
       }
-      while (pos < len && /\s/.test(html[pos])) pos += 1;
+      const nameStart = pos;
+      if (html[pos] === "=") pos += 1;
+      while (pos < len && !/[\t\n\f\r =/>]/.test(html[pos])) pos += 1;
+      const attrName = asciiLower(html.slice(nameStart, pos));
+      while (pos < len && /[\t\n\f\r ]/.test(html[pos])) pos += 1;
       let attrVal = "";
       if (html[pos] === "=") {
         pos += 1;
-        while (pos < len && /\s/.test(html[pos])) pos += 1;
+        while (pos < len && /[\t\n\f\r ]/.test(html[pos])) pos += 1;
         if (html[pos] === '"' || html[pos] === "'") {
           const q = html[pos];
           pos += 1;
@@ -1700,7 +1705,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
           }
         } else {
           const vStart = pos;
-          while (pos < len && !/[\s>]/.test(html[pos])) pos += 1;
+          while (pos < len && !/[\t\n\f\r >]/.test(html[pos])) pos += 1;
           attrVal = html.slice(vStart, pos);
         }
       }
@@ -1726,9 +1731,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       if (attrs.href) resourceUrls.push({ url: attrs.href, source: "script[href]" });
       if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: "script[xlink:href]" });
     } else if (tagName === "link" && (attrs.href || attrs.imagesrcset)) {
-      const relTokens = String(attrs.rel ?? "")
-        .toLowerCase()
-        .split(/\s+/)
+      const relTokens = asciiLower(String(attrs.rel ?? ""))
+        .split(/[\t\n\f\r ]+/)
         .filter(Boolean);
       const asVal = String(attrs.as ?? "").toLowerCase();
       const isNonResource = relTokens.length > 0 && relTokens.every((r) => NON_RESOURCE_LINK_RELS.has(r));
@@ -1799,7 +1803,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     } else if (tagName === "a" || tagName === "area") {
       if (attrs.href) anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
       if (attrs.ping) {
-        for (const pingUrl of attrs.ping.split(/\s+/).filter(Boolean)) {
+        for (const pingUrl of attrs.ping.split(/[\t\n\f\r ]+/).filter(Boolean)) {
           resourceUrls.push({ url: pingUrl, source: `${tagName}[ping]` });
         }
       }
