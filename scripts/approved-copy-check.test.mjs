@@ -166,13 +166,25 @@ test("parseHtml handles deeply nested HTML, maxDepth=0, and unclosed END_TAG wit
   const clamped = parseHtml("<p>Safe</p>", { maxDepth: 0 });
   assert.ok(clamped.children.length > 0);
 
-  // ReDoS regression: unclosed end tag with 200k letters must finish linearly (<500ms).
+  // ReDoS regression: unclosed end tags (200k letters & repeated `</a ` with no `>`) must finish linearly (<500ms).
   const t0 = performance.now();
   const redosHtml = `<p>Start</p></${"a".repeat(200_000)}`;
   const parsed = extractTexts(redosHtml);
   const elapsed = performance.now() - t0;
   assert.ok(elapsed < 500, `END_TAG parsing took too long: ${elapsed}ms`);
   assert.ok(parsed.values.some((v) => v.value.includes("Start")));
+
+  const t1 = performance.now();
+  const repeatedUnclosed = `<p>Lead</p>${"</a ".repeat(25_000)}`;
+  const parsedRepeated = extractTexts(repeatedUnclosed);
+  const elapsedRepeated = performance.now() - t1;
+  assert.ok(elapsedRepeated < 500, `Repeated unclosed END_TAG took too long: ${elapsedRepeated}ms`);
+  assert.ok(parsedRepeated.values.some((v) => v.value === "Lead"));
+
+  // Prototype-key tag names (`<constructor>`, `<toString>`) must not crash IMPLIED_CLOSE lookup.
+  const protoParsed = extractTexts("<html><body><constructor>Safe proto</constructor><toString>Also safe</toString></body></html>");
+  assert.ok(protoParsed.values.some((v) => v.value === "Safe proto"));
+  assert.ok(protoParsed.values.some((v) => v.value === "Also safe"));
 });
 
 test("normalize, showsWhole, and createMatcher handle NFC Unicode, combining marks, stray quotes, and match modes", () => {
@@ -210,6 +222,9 @@ test("normalize, showsWhole, and createMatcher handle NFC Unicode, combining mar
   const subMatcher = createMatcher(["Alpha", "Beta"], { matchMode: "substring" });
   assert.equal(subMatcher("Alp"), true);
   assert.equal(subMatcher("Alpha Beta"), false);
+  // NUL bytes must never match or bridge across separate entries in substring mode.
+  assert.equal(subMatcher("\u0000"), false);
+  assert.equal(subMatcher("Alpha\u0000Beta"), false);
 });
 
 test("parseCopyMarkdown parses sections, bold-start paragraphs, bulleted labels, tables, and ignores notes/omitted", () => {
@@ -470,6 +485,13 @@ test("routePrefixes segment boundaries, role: required, shared.sources required,
     }));
     assert.throws(() => loadConfig(badPrefix), /HTTP status integer/);
 
+    const badProtoRoute = join(dir, "bad-proto-route.json");
+    writeFileSync(badProtoRoute, JSON.stringify({
+      routes: [{ path: "//evil.test/secret", page: "home" }],
+      pages: { home: { allowed: ["Hi"] } },
+    }));
+    assert.throws(() => loadConfig(badProtoRoute), /single "\/"/);
+
     const badSources = join(dir, "bad-sources.json");
     writeFileSync(badSources, JSON.stringify({
       routes: [{ path: "/", page: "home" }],
@@ -605,8 +627,10 @@ test("parseCliArgs validates required flags, empty --out, URL safety, routes syn
   assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--out", ""]), /--out must not be empty/);
   assert.throws(() => parseCliArgs(["--config", "a.json", "--url", "ftp://example.test"]), /http or https/);
   assert.throws(() => parseCliArgs(["--config", "a.json", "--url", "https://u:p@example.test"]), /embedded credentials/);
-  assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--routes", "about"]), /starting with "\/"/);
+  assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--routes", "about"]), /starting with a single "\/"/);
+  assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--routes", "//evil.test/secret"]), /starting with a single "\/"/);
   assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--year", "26"]), /4-digit year/);
+  assert.throws(() => joinUrl("https://example.test", "//evil.test/secret"), /protocol-relative/);
 });
 
 test("runCheck over fake HTTP fetch supports shared copy, JSON/TXT/MD sources, 404 status, and routePrefixes", async () => {

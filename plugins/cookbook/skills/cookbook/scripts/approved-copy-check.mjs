@@ -271,18 +271,18 @@ export function decodeEntities(text) {
 const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"]);
 const RAW_TEXT = new Set(["script", "style"]);
 const RCDATA = new Set(["title", "textarea"]);
-const RAW_TEXT_END = {
+const RAW_TEXT_END = Object.freeze(Object.assign(Object.create(null), {
   script: /<\/script[\s>]/gi,
   style: /<\/style[\s>]/gi,
   title: /<\/title[\s>]/gi,
   textarea: /<\/textarea[\s>]/gi,
-};
+}));
 const CLOSES_P = new Set([
   "address", "article", "aside", "blockquote", "details", "div", "dl", "fieldset", "figcaption",
   "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "main", "menu",
   "nav", "ol", "p", "pre", "section", "table", "ul",
 ]);
-const IMPLIED_CLOSE = {
+const IMPLIED_CLOSE = Object.freeze(Object.assign(Object.create(null), {
   li: ["li"],
   dt: ["dt", "dd"],
   dd: ["dt", "dd"],
@@ -290,16 +290,20 @@ const IMPLIED_CLOSE = {
   tr: ["td", "th", "tr"],
   td: ["td", "th"],
   th: ["td", "th"],
-};
+}));
 
-const START_TAG = /<([A-Za-z][^\s/>]*)/y;
-// Disjoint separator [\s/] before [^>]* eliminates quadratic ReDoS on unclosed `</aaaa...`.
-const END_TAG = /<\/([A-Za-z][^\s/>]*)(?:[\s/][^>]*)?>/y;
+const START_TAG = /<([A-Za-z][^\s/<>]*)/y;
+// Disjoint separator [\s/] and [^<>]* stop at the next '<', preventing O(N^2) scans on unclosed `</a </a ...`.
+const END_TAG = /<\/([A-Za-z][^\s/<>]*)(?:[\s/][^<>]*)?>/y;
 const ATTRIBUTE = /([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/y;
 
 const makeElement = (tag, attrs, parent, depth) => ({ tag, attrs, children: [], parent, depth });
 const pushText = (parent, text) => {
-  if (text) parent.children.push({ text: decodeEntities(text) });
+  if (!text) return;
+  const decoded = decodeEntities(text);
+  const last = parent.children[parent.children.length - 1];
+  if (last && last.text !== undefined) last.text += decoded;
+  else parent.children.push({ text: decoded });
 };
 
 /** Lightweight, depth-bounded HTML tokenizer building a DOM-like tree for deterministic text extraction. */
@@ -401,7 +405,7 @@ export function parseHtml(html, { maxDepth = MAX_PARSE_DEPTH } = {}) {
     i = j;
 
     if (CLOSES_P.has(tag) && current.tag === "p") current = current.parent;
-    if (IMPLIED_CLOSE[tag]?.includes(current.tag)) current = current.parent;
+    if (Object.hasOwn(IMPLIED_CLOSE, tag) && IMPLIED_CLOSE[tag].includes(current.tag)) current = current.parent;
 
     // Depth cap: attach under current.parent without exceeding safeMaxDepth so tree walks cannot stack-overflow.
     const parent = current.depth >= safeMaxDepth && current.parent ? current.parent : current;
@@ -461,7 +465,7 @@ function textOf(node) {
 function collect(root, includeHidden, { attributeKinds, skipAttrSet }) {
   const blocks = [];
   const attributes = [];
-  const state = { run: "", where: "", svg: 0 };
+  const state = { run: "", hasNonWs: false, where: "", svg: 0 };
   const ownTextCache = new WeakMap();
 
   const ownText = (node) => {
@@ -485,13 +489,17 @@ function collect(root, includeHidden, { attributeKinds, skipAttrSet }) {
     const text = normalize(state.run);
     if (text) blocks.push({ text, where: state.where });
     state.run = "";
+    state.hasNonWs = false;
   };
 
   const walk = (node) => {
     let proseHere;
     for (const child of node.children) {
       if (child.text !== undefined) {
-        if (!state.run.trim() && child.text.trim()) state.where = describeNode(node);
+        if (!state.hasNonWs && /\S/.test(child.text)) {
+          state.where = describeNode(node);
+          state.hasNonWs = true;
+        }
         state.run += child.text;
         continue;
       }
@@ -592,14 +600,13 @@ export function createMatcher(corpus, { matchMode = "whole-phrase" } = {}) {
   }
   const normalizedEntries = unique(corpus.map((s) => normalize(s)).filter(Boolean));
   const exactSet = new Set(normalizedEntries);
-  const haystack = matchMode === "substring" ? `\u0000${normalizedEntries.join("\u0000")}\u0000` : "";
 
   return (value) => {
     const text = normalize(value);
     if (text === "") return true;
     if (exactSet.has(text)) return true;
     if (matchMode === "exact") return false;
-    if (matchMode === "substring") return haystack.includes(text);
+    if (matchMode === "substring") return normalizedEntries.some((entry) => entry.includes(text));
     // In whole-phrase mode, punctuation-only strings require an exact entry in the corpus.
     if (!WORD_CHARACTER.test(text)) return false;
     return normalizedEntries.some((entry) => entry.length >= text.length && showsWhole(entry, text));
@@ -1001,8 +1008,8 @@ export function loadConfig(configPath) {
 
   const routes = cfg.routes.map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`routes[${idx}] must be an object.`);
-    if (typeof entry.path !== "string" || !entry.path.startsWith("/")) {
-      throw new Error(`routes[${idx}].path must start with "/": ${String(entry.path)}`);
+    if (typeof entry.path !== "string" || !entry.path.startsWith("/") || entry.path.startsWith("//")) {
+      throw new Error(`routes[${idx}].path must start with a single "/": ${String(entry.path)}`);
     }
     if (typeof entry.page !== "string" || !Object.hasOwn(cfg.pages, entry.page)) {
       throw new Error(`routes[${idx}].page "${entry.page}" is not defined in pages.`);
@@ -1022,8 +1029,8 @@ export function loadConfig(configPath) {
   }
   const routePrefixes = (cfg.routePrefixes ?? []).map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`routePrefixes[${idx}] must be an object.`);
-    if (typeof entry.prefix !== "string" || !entry.prefix.startsWith("/")) {
-      throw new Error(`routePrefixes[${idx}].prefix must start with "/".`);
+    if (typeof entry.prefix !== "string" || !entry.prefix.startsWith("/") || entry.prefix.startsWith("//")) {
+      throw new Error(`routePrefixes[${idx}].prefix must start with a single "/".`);
     }
     if (typeof entry.page !== "string" || !Object.hasOwn(cfg.pages, entry.page)) {
       throw new Error(`routePrefixes[${idx}].page "${entry.page}" is not defined in pages.`);
@@ -1128,8 +1135,15 @@ export function buildPageTexts(config, pageKey, { year = new Date().getFullYear(
 
 /** Joins a base URL (preserving any sub-path and query string) with a route path. */
 export function joinUrl(baseUrl, route) {
+  if (typeof route !== "string" || route.startsWith("//")) {
+    throw new Error(`Unsafe protocol-relative route: ${String(route)}`);
+  }
   const base = new URL(baseUrl);
-  const routeUrl = new URL(route.startsWith("/") ? route : `/${route}`, "https://placeholder.invalid");
+  const normalizedRoute = route.startsWith("/") ? route : `/${route}`;
+  if (normalizedRoute.startsWith("//")) {
+    throw new Error(`Unsafe protocol-relative route: ${route}`);
+  }
+  const routeUrl = new URL(normalizedRoute, "https://placeholder.invalid");
   const basePath = base.pathname.replace(/\/+$/, "");
   const next = new URL(base.origin);
   next.pathname = `${basePath}${routeUrl.pathname}` || "/";
@@ -1481,9 +1495,9 @@ export function parseCliArgs(argv) {
   const routes = values.routes !== undefined
     ? values.routes.split(",").map((x) => x.trim()).filter(Boolean)
     : null;
-  if (routes && (routes.length === 0 || routes.some((r) => !r.startsWith("/")))) {
+  if (routes && (routes.length === 0 || routes.some((r) => !r.startsWith("/") || r.startsWith("//")))) {
     const hint = /^[A-Za-z]:[\\/]/.test(values.routes) ? " (Git Bash rewrote the path: run with MSYS_NO_PATHCONV=1)" : "";
-    throw new Error(`--routes must be a comma-separated list of paths starting with "/": ${values.routes}${hint}`);
+    throw new Error(`--routes must be a comma-separated list of paths starting with a single "/": ${values.routes}${hint}`);
   }
   let year = new Date().getFullYear();
   if (values.year !== undefined) {
