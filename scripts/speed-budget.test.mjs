@@ -668,6 +668,17 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     assert.ok(htmlEdge.inlineScripts.some((s) => s.includes("https://fo.evil.test/a.js")));
     assert.ok(htmlEdge.inlineScripts.some((s) => s.includes("https://breakout.evil.test/b.js")));
     assert.ok(htmlEdge.inlineScripts.some((s) => s.includes("https://double-esc.evil.test/d.js")));
+
+    // Foreign <svg> <style>/<script> Data/XML decoding + comments/CDATA, script <!--> abrupt escape, on* handlers, a[ping], and srcdoc font links
+    const foreignHtml = scanHtmlDocument(
+      '<svg><style>/* ok */body{background:url("https&#58;//svg-style-ent.evil.test/bg.png")}</style><script><!-- </script> --><![CDATA[fetch("https://svg-cdata.evil.test/c.js");]]>fetch("https&#58;//svg-script-ent.evil.test/s.js")</script></svg><script>var a = "<!--><script>";</script><img src="https&#58;//after-abrupt-script.evil.test/a.png" onload="fetch(\'https://onload.evil.test/o.js\')"><a href="/ok" ping="https://ping.evil.test/p">ok</a><iframe srcdoc=\'<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Srcdoc">\'></iframe><script></script>',
+    );
+    assert.ok(foreignHtml.inlineStyles.some((s) => s.includes("https://svg-style-ent.evil.test/bg.png")));
+    assert.ok(foreignHtml.inlineScripts.some((s) => s.includes("https://svg-cdata.evil.test/c.js") && s.includes("https://svg-script-ent.evil.test/s.js")));
+    assert.ok(foreignHtml.inlineScripts.some((s) => s.includes("https://onload.evil.test/o.js")));
+    assert.ok(foreignHtml.resourceUrls.some((r) => r.url === "https://after-abrupt-script.evil.test/a.png"));
+    assert.ok(foreignHtml.resourceUrls.some((r) => r.url === "https://ping.evil.test/p"));
+    assert.ok(foreignHtml.stylesheetLinkRefs.includes("https://fonts.googleapis.com/css2?family=Srcdoc"));
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');
     assert.deepEqual(ipv6Text, [
       { url: "https://[2001:db8::2]/exfil", isNamespaceContext: false },

@@ -1383,8 +1383,77 @@ function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
   return -1;
 }
 
+function readForeignTextElement(html, lowerHtml, tagName, fromPos) {
+  // WHATWG HTML §13.2.6.5 & XML SVG: foreign <style>/<script> parse in Data/XML state
+  // (decoding HTML/XML character references outside <![CDATA[...]]>, skipping comments & nested tags).
+  const len = html.length;
+  const closeTag = `</${tagName}`;
+  let out = "";
+  let i = fromPos;
+  while (i < len) {
+    const lt = html.indexOf("<", i);
+    if (lt === -1) {
+      out += decodeHtmlEntities(html.slice(i));
+      return { text: out, next: len };
+    }
+    if (lt > i) {
+      out += decodeHtmlEntities(html.slice(i, lt));
+    }
+    if (html.startsWith("<![CDATA[", lt)) {
+      const end = html.indexOf("]]>", lt + 9);
+      if (end === -1) {
+        out += html.slice(lt + 9);
+        return { text: out, next: len };
+      }
+      out += html.slice(lt + 9, end);
+      i = end + 3;
+      continue;
+    }
+    if (html.startsWith("<!--", lt)) {
+      if (html[lt + 4] === ">") {
+        i = lt + 5;
+        continue;
+      }
+      if (html[lt + 4] === "-" && html[lt + 5] === ">") {
+        i = lt + 6;
+        continue;
+      }
+      const endStd = html.indexOf("-->", lt + 4);
+      const endBang = html.indexOf("--!>", lt + 4);
+      if (endStd === -1 && endBang === -1) return { text: out, next: len };
+      if (endBang !== -1 && (endStd === -1 || endBang < endStd)) i = endBang + 4;
+      else i = endStd + 3;
+      continue;
+    }
+    if (lowerHtml.startsWith(closeTag, lt)) {
+      const after = lt + closeTag.length;
+      if (after >= len || /[\t\n\f\r />]/.test(html[after])) {
+        const gt = html.indexOf(">", after);
+        return { text: out, next: gt === -1 ? len : gt + 1 };
+      }
+    }
+    // Skip nested tag (respecting quoted attributes so '>' inside attributes does not terminate early)
+    let p = lt + 1;
+    let q = null;
+    while (p < len) {
+      const ch = html[p];
+      if (q) {
+        if (ch === q) q = null;
+      } else if (ch === '"' || ch === "'") {
+        q = ch;
+      } else if (ch === ">") {
+        p += 1;
+        break;
+      }
+      p += 1;
+    }
+    i = p;
+  }
+  return { text: out, next: len };
+}
+
 function findScriptEndTag(html, lowerHtml, fromPos) {
-  // WHATWG HTML §13.2.5.20–29: linear-time script data / escaped / double-escaped end-tag finder.
+  // WHATWG HTML §13.2.5.19–29: linear-time script data / escaped / double-escaped end-tag finder.
   const len = html.length;
   let state = "data";
   let i = fromPos;
@@ -1393,8 +1462,15 @@ function findScriptEndTag(html, lowerHtml, fromPos) {
       const lt = html.indexOf("<", i);
       if (lt === -1) return -1;
       if (html.startsWith("<!--", lt)) {
-        state = "escaped";
-        i = lt + 4;
+        // WHATWG HTML §13.2.5.19/24: `<!-->` and `<!--->` return immediately to data state
+        let j = lt + 4;
+        while (j < len && html[j] === "-") j += 1;
+        if (j < len && html[j] === ">") {
+          i = j + 1;
+        } else {
+          state = "escaped";
+          i = j;
+        }
         continue;
       }
       if (lowerHtml.startsWith("</script", lt)) {
@@ -1487,6 +1563,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
   const inlineStyles = [];
   const inlineScripts = [];
   const initialRefs = { scripts: [], stylesheets: [], fonts: [] };
+  const fontLinkRefs = [];
+  const stylesheetLinkRefs = [];
 
   const len = html.length;
   const lowerHtml = html.toLowerCase();
@@ -1598,9 +1676,14 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       if (!(attrName in attrs)) attrs[attrName] = decodeHtmlEntities(attrVal);
     }
 
-    // Inline style attribute
+    // Inline style attribute and inline JS event-handler attributes (`on*`)
     if (attrs.style) {
       inlineStyles.push(attrs.style);
+    }
+    for (const [aName, aVal] of Object.entries(attrs)) {
+      if (aVal && /^on[a-z]{2,}$/.test(aName)) {
+        inlineScripts.push(aVal);
+      }
     }
 
     // Extract URLs by tag semantics
@@ -1631,12 +1714,18 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       if (attrs.href) {
         if (relTokens.includes("stylesheet")) {
           initialRefs.stylesheets.push(attrs.href);
+          stylesheetLinkRefs.push(attrs.href);
         } else if (relTokens.includes("modulepreload")) {
           initialRefs.scripts.push(attrs.href);
         } else if (relTokens.includes("preload")) {
           if (asVal === "script") initialRefs.scripts.push(attrs.href);
-          else if (asVal === "style") initialRefs.stylesheets.push(attrs.href);
-          else if (asVal === "font") initialRefs.fonts.push(attrs.href);
+          else if (asVal === "style") {
+            initialRefs.stylesheets.push(attrs.href);
+            stylesheetLinkRefs.push(attrs.href);
+          } else if (asVal === "font") {
+            initialRefs.fonts.push(attrs.href);
+            fontLinkRefs.push(attrs.href);
+          }
         }
       }
     } else if (tagName === "img" || tagName === "source") {
@@ -1654,6 +1743,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
         for (const u of nested.anchorUrls) anchorUrls.push({ url: u.url, source: `iframe[srcdoc]:${u.source}` });
         for (const s of nested.inlineStyles) inlineStyles.push(s);
         for (const s of nested.inlineScripts) inlineScripts.push(s);
+        for (const f of nested.fontLinkRefs) fontLinkRefs.push(f);
+        for (const s of nested.stylesheetLinkRefs) stylesheetLinkRefs.push(s);
       }
     } else if (tagName === "audio" || tagName === "embed" || tagName === "track") {
       if (attrs.src) resourceUrls.push({ url: attrs.src, source: `${tagName}[src]` });
@@ -1674,8 +1765,13 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     } else if (tagName === "image" || tagName === "feimage" || tagName === "use") {
       if (attrs.href) resourceUrls.push({ url: attrs.href, source: `${tagName}[href]` });
       if (attrs["xlink:href"]) resourceUrls.push({ url: attrs["xlink:href"], source: `${tagName}[xlink:href]` });
-    } else if ((tagName === "a" || tagName === "area") && attrs.href) {
-      anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
+    } else if (tagName === "a" || tagName === "area") {
+      if (attrs.href) anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
+      if (attrs.ping) {
+        for (const pingUrl of attrs.ping.split(/\s+/).filter(Boolean)) {
+          resourceUrls.push({ url: pingUrl, source: `${tagName}[ping]` });
+        }
+      }
     } else if (tagName === "meta" && String(attrs["http-equiv"] ?? "").toLowerCase() === "refresh" && attrs.content) {
       const refreshUrl = parseMetaRefreshUrl(attrs.content);
       if (refreshUrl) resourceUrls.push({ url: refreshUrl, source: "meta[http-equiv=refresh]" });
@@ -1702,6 +1798,15 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     // <script/>) and SVG <title> do not enter HTML raw-text skipping.
     const isStyleOrScript = (tagName === "style" || tagName === "script") && !(inForeign && selfClosing);
     const isRawSkip = !inForeign && HTML_RAW_SKIP_TAGS.has(tagName);
+    if (isStyleOrScript && inForeign) {
+      const foreignRes = readForeignTextElement(html, lowerHtml, tagName, pos);
+      const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
+      const shouldScanScript = !attrs.src && !NON_SCRIPT_MIME_TYPES.has(scriptType);
+      if (tagName === "style") inlineStyles.push(foreignRes.text);
+      else if (shouldScanScript) inlineScripts.push(foreignRes.text);
+      i = foreignRes.next;
+      continue;
+    }
     if (isStyleOrScript || isRawSkip) {
       const closeIdx =
         tagName === "script" && !inForeign
@@ -1727,7 +1832,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     i = pos;
   }
 
-  return { resourceUrls, anchorUrls, inlineStyles, inlineScripts, initialRefs };
+  return { resourceUrls, anchorUrls, inlineStyles, inlineScripts, initialRefs, fontLinkRefs, stylesheetLinkRefs };
 }
 
 const URL_STOP_CHARS = new Set(['"', "'", "`", " ", "\t", "\r", "\n", "<", ">", ")", "]", "}", ",", ";", "\\"]);
@@ -2389,8 +2494,8 @@ export function runBuildBudget({
     if (isHtml) {
       const parsed = scanHtmlDocument(text);
 
-      // Font preloads count as referenced local fonts
-      for (const fontHref of parsed.initialRefs.fonts) {
+      // Font preloads count as referenced local fonts; check external fonts including srcdoc links
+      for (const fontHref of parsed.fontLinkRefs) {
         const refFile = resolveLocalAssetRef(fontHref, file.relPath, fileByRel);
         if (refFile && refFile.category === "font") referencedFontRels.add(refFile.relPath);
         const normFontHref = normalizeWhatwgExternalUrl(fontHref);
@@ -2405,9 +2510,9 @@ export function runBuildBudget({
         }
       }
 
-      // Check stylesheet links pointing to Google Fonts / Typekit when forbidExternalFonts is true
+      // Check stylesheet links (including iframe[srcdoc]) pointing to Google Fonts / Typekit when forbidExternalFonts is true
       if (validated.fonts?.forbidExternalFonts) {
-        for (const cssHref of parsed.initialRefs.stylesheets) {
+        for (const cssHref of parsed.stylesheetLinkRefs) {
           const extFontUrl = checkExternalFontStylesheetUrl(cssHref);
           if (extFontUrl) {
             violations.push({
