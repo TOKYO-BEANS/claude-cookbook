@@ -629,8 +629,10 @@ test("parseCliArgs validates required flags, empty --out, URL safety, routes syn
   assert.throws(() => parseCliArgs(["--config", "a.json", "--url", "https://u:p@example.test"]), /embedded credentials/);
   assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--routes", "about"]), /starting with a single "\/"/);
   assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--routes", "//evil.test/secret"]), /starting with a single "\/"/);
+  assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--routes", "/\\evil.test/secret"]), /no backslashes/);
   assert.throws(() => parseCliArgs(["--config", "a.json", "--dir", "dist", "--year", "26"]), /4-digit year/);
-  assert.throws(() => joinUrl("https://example.test", "//evil.test/secret"), /protocol-relative/);
+  assert.throws(() => joinUrl("https://example.test", "//evil.test/secret"), /Unsafe route/);
+  assert.throws(() => joinUrl("https://example.test", "/\\evil.test/secret"), /Unsafe route/);
 });
 
 test("runCheck over fake HTTP fetch supports shared copy, JSON/TXT/MD sources, 404 status, and routePrefixes", async () => {

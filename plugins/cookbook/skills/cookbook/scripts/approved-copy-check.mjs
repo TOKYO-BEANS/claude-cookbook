@@ -1008,8 +1008,8 @@ export function loadConfig(configPath) {
 
   const routes = cfg.routes.map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`routes[${idx}] must be an object.`);
-    if (typeof entry.path !== "string" || !entry.path.startsWith("/") || entry.path.startsWith("//")) {
-      throw new Error(`routes[${idx}].path must start with a single "/": ${String(entry.path)}`);
+    if (typeof entry.path !== "string" || !entry.path.startsWith("/") || entry.path.startsWith("//") || entry.path.includes("\\")) {
+      throw new Error(`routes[${idx}].path must start with a single "/" and contain no backslashes: ${String(entry.path)}`);
     }
     if (typeof entry.page !== "string" || !Object.hasOwn(cfg.pages, entry.page)) {
       throw new Error(`routes[${idx}].page "${entry.page}" is not defined in pages.`);
@@ -1029,8 +1029,8 @@ export function loadConfig(configPath) {
   }
   const routePrefixes = (cfg.routePrefixes ?? []).map((entry, idx) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`routePrefixes[${idx}] must be an object.`);
-    if (typeof entry.prefix !== "string" || !entry.prefix.startsWith("/") || entry.prefix.startsWith("//")) {
-      throw new Error(`routePrefixes[${idx}].prefix must start with a single "/".`);
+    if (typeof entry.prefix !== "string" || !entry.prefix.startsWith("/") || entry.prefix.startsWith("//") || entry.prefix.includes("\\")) {
+      throw new Error(`routePrefixes[${idx}].prefix must start with a single "/" and contain no backslashes.`);
     }
     if (typeof entry.page !== "string" || !Object.hasOwn(cfg.pages, entry.page)) {
       throw new Error(`routePrefixes[${idx}].page "${entry.page}" is not defined in pages.`);
@@ -1135,8 +1135,8 @@ export function buildPageTexts(config, pageKey, { year = new Date().getFullYear(
 
 /** Joins a base URL (preserving any sub-path and query string) with a route path. */
 export function joinUrl(baseUrl, route) {
-  if (typeof route !== "string" || route.startsWith("//")) {
-    throw new Error(`Unsafe protocol-relative route: ${String(route)}`);
+  if (typeof route !== "string" || route.startsWith("//") || route.includes("\\")) {
+    throw new Error(`Unsafe route path: ${String(route)}`);
   }
   const base = new URL(baseUrl);
   const normalizedRoute = route.startsWith("/") ? route : `/${route}`;
@@ -1144,6 +1144,9 @@ export function joinUrl(baseUrl, route) {
     throw new Error(`Unsafe protocol-relative route: ${route}`);
   }
   const routeUrl = new URL(normalizedRoute, "https://placeholder.invalid");
+  if (routeUrl.origin !== "https://placeholder.invalid") {
+    throw new Error(`Unsafe route path: ${route}`);
+  }
   const basePath = base.pathname.replace(/\/+$/, "");
   const next = new URL(base.origin);
   next.pathname = `${basePath}${routeUrl.pathname}` || "/";
@@ -1495,9 +1498,9 @@ export function parseCliArgs(argv) {
   const routes = values.routes !== undefined
     ? values.routes.split(",").map((x) => x.trim()).filter(Boolean)
     : null;
-  if (routes && (routes.length === 0 || routes.some((r) => !r.startsWith("/") || r.startsWith("//")))) {
+  if (routes && (routes.length === 0 || routes.some((r) => !r.startsWith("/") || r.startsWith("//") || r.includes("\\")))) {
     const hint = /^[A-Za-z]:[\\/]/.test(values.routes) ? " (Git Bash rewrote the path: run with MSYS_NO_PATHCONV=1)" : "";
-    throw new Error(`--routes must be a comma-separated list of paths starting with a single "/": ${values.routes}${hint}`);
+    throw new Error(`--routes must be a comma-separated list of paths starting with a single "/" and containing no backslashes: ${values.routes}${hint}`);
   }
   let year = new Date().getFullYear();
   if (values.year !== undefined) {
