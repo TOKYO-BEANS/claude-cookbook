@@ -15,7 +15,7 @@
 //            [--note "..."] [--init] [--file <path>] [--json]
 
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
@@ -245,7 +245,7 @@ export function withQueueLock(filePath, fn, { timeoutMs = LOCK_TIMEOUT_MS, stale
       if (Date.now() >= deadline) {
         throw new Error(`timed out waiting for queue lock: ${lockPath}`);
       }
-      const waitMs = 15 + (randomBytes(1)[0] % 25);
+      const waitMs = randomInt(15, 40);
       Atomics.wait(sleepBuf, 0, 0, waitMs);
     }
   }
