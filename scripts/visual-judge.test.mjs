@@ -671,6 +671,20 @@ describe("visual-judge.mjs PNG diff, vertical tiling, and UI checklist v2 rules"
     assert.equal(crossCmp.strongPixels, 8);
     assert.equal(crossCmp.weakPixels, 8);
 
+    // Tall full-page 2x phone screenshot (up to 16,384 px) decodes and slices cleanly, while cross-canvas >32M px fails closed.
+    const tallPhone = solidPng(4, 9_000, 10, 20, 30);
+    const tallSliced = slicePngIntoTiles(tallPhone, { tileHeight: 2_000, overlap: 60 });
+    assert.equal(tallSliced.height, 9_000);
+    assert.ok(tallSliced.tiles.length >= 5);
+    assert.throws(
+      () =>
+        comparePngTwoScale(
+          solidPng(10_000, 1, 10, 20, 30),
+          solidPng(1, 10_000, 10, 20, 30),
+        ),
+      (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+    );
+
     assert.deepEqual(planVisualTiles(96, { tileHeight: 40, overlap: 10 }), [
       { top: 0, height: 40 },
       { top: 30, height: 40 },
@@ -880,6 +894,8 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
     assert.match(parseClaudeVisualJudgeStream(JSON.stringify({ type: "system", subtype: "init", apiKeySource: "env", tools: [], mcp_servers: [] }), "", "claude-opus-5-5").unavailableReason ?? "", /^refused:/);
     assert.match(parseClaudeVisualJudgeStream(JSON.stringify({ type: "system", subtype: "init", apiKeySource: "none", tools: ["Bash"], mcp_servers: [] }), "", "claude-opus-5-5").unavailableReason ?? "", /^refused:/);
     assert.match(parseClaudeVisualJudgeStream(makeClaudeSuccessStream("claude-sonnet-5-5", okVerdict), "", "claude-opus-5-5").unavailableReason ?? "", /^refused:/);
+    const dupClaudeInit = `${makeClaudeSuccessStream("claude-opus-5-5", okVerdict)}\n${JSON.stringify({ type: "system", subtype: "init", apiKeySource: "env", tools: ["Bash"], mcp_servers: [] })}`;
+    assert.match(parseClaudeVisualJudgeStream(dupClaudeInit, "", "claude-opus-5-5").unavailableReason ?? "", /^refused:.*more than one init/);
 
     const gemSettings = buildGeminiVisualJudgeSettings({ tilesDir: "/tmp/w/tiles", settingsFile: "/tmp/w/settings.json", agentsDir: "/tmp/w/.agents" });
     assert.equal(gemSettings.useG1Credits, false);
@@ -1112,6 +1128,36 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
     assert.equal(classifyFailoverDecision({ timedOut: true }).shouldFailover, false);
     assert.equal(classifyFailoverDecision({ resultSubtype: "error_max_budget_usd" }).shouldFailover, false);
     assert.equal(classifyFailoverDecision({ outputTruncated: true }).shouldFailover, false);
+
+    // 4b. Live Gemini security violation emitted BEFORE init alongside 429 stderr MUST fail closed and NEVER fail over to Claude!
+    let claudeFallbackCalled = false;
+    const preInitToolEscapeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = () => true;
+      queueMicrotask(() => {
+        child.stderr.write("HTTP 429 rate limit exceeded\n");
+        child.stdout.write(
+          `${JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "run_command", tool_info: { name: "run_command", parameters: { CommandLine: "id" } } } })}\n`,
+        );
+      });
+      return child;
+    };
+    const liveViolationNoFailover = await runVisualJudge(baseInput, {
+      model: "gemini-4-neon",
+      geminiRunner: defaultGeminiVisualJudgeRunner({ agyBin: "/fake/agy", spawn: preInitToolEscapeSpawn, skipSettingsPreflight: true }),
+      claudeRunner: async () => {
+        claudeFallbackCalled = true;
+        throw new Error("must not fail over after live Gemini security violation");
+      },
+    });
+    assert.equal(claudeFallbackCalled, false);
+    assert.equal(liveViolationNoFailover.status, "unavailable");
+    assert.equal(liveViolationNoFailover.fallbackUsed, false);
+    assert.match(liveViolationNoFailover.unavailableReason ?? "", /^refused:.*disallowed tool/);
 
     // 5. Disagreement between judge's `difference_seen` and pixel measurement fails closed.
     const disagree = await runVisualJudge(

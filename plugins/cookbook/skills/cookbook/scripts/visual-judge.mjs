@@ -106,7 +106,7 @@ function isValidIsoDay(v) {
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
 const JPEG_EOI = Buffer.from([0xff, 0xd9]);
-const MAX_PNG_DIMENSION = 8_192;
+const MAX_PNG_DIMENSION = 16_384;
 const MAX_PNG_PIXELS = 32_000_000;
 const MAX_PNG_COMPRESSED_BYTES = 64 * 1024 * 1024;
 const MAX_VISUAL_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -1034,6 +1034,9 @@ export function diffRgbaTwoScale(before, after, options = {}) {
   }
   const width = Math.max(before.width, after.width);
   const height = Math.max(before.height, after.height);
+  if (width * height > MAX_PNG_PIXELS) {
+    throw new VisualJudgeError("INVALID_INPUT", `combined diff canvas ${width}x${height} exceeds safe pixel limit`);
+  }
   const blocksWide = Math.ceil(width / blockSize);
   const blocksHigh = Math.ceil(height / blockSize);
   const blockSum = new Float64Array(blocksWide * blocksHigh * 3);
@@ -2597,7 +2600,11 @@ export function parseClaudeVisualJudgeStream(stdout, stderr, expectedModel) {
 
   const rateLimit = [...events].reverse().find((e) => e.type === "rate_limit_event")?.rate_limit_info;
   const rateRejected = rateLimit?.status === "rejected";
-  const init = events.find((e) => e.type === "system" && e.subtype === "init");
+  const initEvents = events.filter((e) => e.type === "system" && e.subtype === "init");
+  if (initEvents.length > 1) {
+    return { ok: false, unavailableReason: "refused: the judge emitted more than one init event" };
+  }
+  const init = initEvents[0];
   if (!init) {
     return {
       ok: false,
@@ -3263,17 +3270,35 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
           if (typeof ev !== "object" || ev === null || Array.isArray(ev)) return;
           if (ev.event === "init") {
             const initObj = typeof ev.init === "object" && ev.init !== null && !Array.isArray(ev.init) ? ev.init : null;
-            if (seenInit || validateGeminiVisualInit(initObj, req.model)) {
+            const violation = seenInit
+              ? "refused: gemini visual judge emitted more than one init event"
+              : validateGeminiVisualInit(initObj, req.model);
+            if (violation) {
               killProcessGroup(child, "SIGKILL");
-              finish({ stdout: `${completedLines.join("\n")}\n`, stderr: Buffer.concat(stderrChunks).toString("utf8"), exitCode: null, timedOut: false });
+              finish({
+                stdout: `${completedLines.join("\n")}\n`,
+                stderr: Buffer.concat(stderrChunks).toString("utf8"),
+                exitCode: null,
+                timedOut: false,
+                liveRefusalReason: violation,
+              });
               return;
             }
             seenInit = true;
           } else if (ev.event === "step_update") {
             const su = typeof ev.step_update === "object" && ev.step_update !== null && !Array.isArray(ev.step_update) ? ev.step_update : null;
-            if (su?.step_type === "tool" && validateGeminiVisualToolStep(su, allowedSet).violation) {
-              killProcessGroup(child, "SIGKILL");
-              finish({ stdout: `${completedLines.join("\n")}\n`, stderr: Buffer.concat(stderrChunks).toString("utf8"), exitCode: null, timedOut: false });
+            if (su?.step_type === "tool") {
+              const check = validateGeminiVisualToolStep(su, allowedSet);
+              if (check.violation) {
+                killProcessGroup(child, "SIGKILL");
+                finish({
+                  stdout: `${completedLines.join("\n")}\n`,
+                  stderr: Buffer.concat(stderrChunks).toString("utf8"),
+                  exitCode: null,
+                  timedOut: false,
+                  liveRefusalReason: check.violation,
+                });
+              }
             }
           }
         };
@@ -3439,6 +3464,14 @@ export async function runVisualJudge(input, options = {}) {
         });
         if (res.timedOut) {
           return { parsed: { ok: false, unavailableReason: "the gemini visual judge timed out" }, timedOut: true, stderr: res.stderr, durationMs: Date.now() - attemptStart };
+        }
+        if (typeof res.liveRefusalReason === "string" && res.liveRefusalReason.trim().length > 0) {
+          return {
+            parsed: { ok: false, unavailableReason: res.liveRefusalReason.trim() },
+            timedOut: false,
+            stderr: res.stderr,
+            durationMs: Date.now() - attemptStart,
+          };
         }
         const uniqueAllowed = new Set((res.allowedTilePaths ?? []).map((p) => resolve(p)));
         if (uniqueAllowed.size !== built.stagedTiles.length) {
