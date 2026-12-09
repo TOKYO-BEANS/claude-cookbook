@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { deflateSync, inflateSync } from "node:zlib";
@@ -604,7 +605,7 @@ export function planVisualJudgeModels({
   const models = explicitModels ? sanitizeModelsMap(explicitModels) : parsedBudget.models;
   const allowedProviders = normalizeRecordedProviders(recordedJudgeProviders);
   const geminiRepoAllowed =
-    tokyoBeansRepo === false ? false : repo !== undefined ? isTokyoBeansRepo(repo) : true;
+    tokyoBeansRepo === false ? false : repo !== undefined ? isTokyoBeansRepo(repo) : tokyoBeansRepo === true;
   const geminiGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("gemini");
   const claudeGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("claude");
 
@@ -686,7 +687,13 @@ export function planVisualJudgeModels({
   }
 
   if (eligible.length === 0) {
-    const waits = [parsedBudget.claudeWaitUntil, parsedBudget.geminiWaitUntil].filter((n) => typeof n === "number");
+    const claudeEligibleProvider =
+      claudeGateAllowed && [models.opus.model, models.fable.model].some((m) => modelFamilyOf(m) !== builderFamily);
+    const geminiEligibleProvider = geminiRepoAllowed && geminiGateAllowed && builderFamily !== "gemini";
+    const waits = [
+      claudeEligibleProvider ? parsedBudget.claudeWaitUntil : null,
+      geminiEligibleProvider ? parsedBudget.geminiWaitUntil : null,
+    ].filter((n) => typeof n === "number");
     return {
       ok: false,
       primaryModel: null,
@@ -1037,7 +1044,7 @@ export function diffRgbaTwoScale(before, after, options = {}) {
     for (let x = 0; x < width; x++) {
       const inBefore = x < before.width && y < before.height;
       const inAfter = x < after.width && y < after.height;
-      let delta = 255;
+      let delta = inBefore !== inAfter ? 255 : 0;
       if (inBefore && inAfter) {
         const bi = (y * before.width + x) * 4;
         const ai = (y * after.width + x) * 4;
@@ -1355,8 +1362,20 @@ export function verifyClockProof(sample, { proofPressMs = DEFAULT_UI_TIMING.proo
 
 export function chooseTimingClock(presses) {
   if (!Array.isArray(presses) || presses.length === 0) return null;
-  if (presses.every((p) => verifyClockProof({ ms: p.eventMs, arrivedMs: p.eventArrivedMs }).ok)) return "event-timing";
-  if (presses.every((p) => verifyClockProof({ ms: p.frameMs, arrivedMs: p.frameArrivedMs }).ok)) return "frame";
+  if (
+    presses.every(
+      (p) => p && typeof p === "object" && verifyClockProof({ ms: p.eventMs, arrivedMs: p.eventArrivedMs, worked: p.worked }).ok,
+    )
+  ) {
+    return "event-timing";
+  }
+  if (
+    presses.every(
+      (p) => p && typeof p === "object" && verifyClockProof({ ms: p.frameMs, arrivedMs: p.frameArrivedMs, worked: p.worked }).ok,
+    )
+  ) {
+    return "frame";
+  }
   return null;
 }
 
@@ -1849,25 +1868,34 @@ export function decideVisualCheck(input) {
   const reasons = [];
   const layers = { capture: "pass", pixels: "pass", layoutRules: "pass", judge: "pass", uiRules: "pass" };
   const routes = Array.isArray(input?.routes) ? input.routes : [];
+  const declaredRoutes = new Set();
 
   if (routes.length === 0) {
     layers.capture = "not-measured";
     reasons.push("no routes were measured");
   }
   for (const r of routes) {
-    if (r.status === "not-measured") {
+    const routeName = typeof r?.route === "string" && r.route.trim() ? r.route : "<unknown route>";
+    if (r?.status === "same") {
+      // unchanged route as expected
+    } else if (r?.status === "changed-as-declared") {
+      declaredRoutes.add(routeName);
+    } else if (r?.status === "not-measured") {
       if (layers.capture === "pass") layers.capture = "not-measured";
-      reasons.push(`${r.route}: not measured (${(r.errors ?? []).join("; ") || "no comparison"})`);
-    } else if (r.status === "changed-undeclared") {
+      reasons.push(`${routeName}: not measured (${(r.errors ?? []).join("; ") || "no comparison"})`);
+    } else if (r?.status === "changed-undeclared") {
       layers.pixels = "fail";
-      reasons.push(`${r.route}: differs after the change, but the change did not name it (${(r.differingScreens ?? []).join(", ")})`);
-    } else if (r.status === "declared-but-identical") {
+      reasons.push(`${routeName}: differs after the change, but the change did not name it (${(r.differingScreens ?? []).join(", ")})`);
+    } else if (r?.status === "declared-but-identical") {
       layers.pixels = "fail";
-      reasons.push(`${r.route}: named as changed, but looks identical before and after on every screen; "after" may not be the intended build`);
+      reasons.push(`${routeName}: named as changed, but looks identical before and after on every screen; "after" may not be the intended build`);
+    } else {
+      if (layers.capture === "pass") layers.capture = "not-measured";
+      reasons.push(`${routeName}: unrecognized capture/route status '${String(r?.status ?? "missing")}'`);
     }
-    if (Array.isArray(r.newBrokenImages) && r.newBrokenImages.length > 0) {
+    if (Array.isArray(r?.newBrokenImages) && r.newBrokenImages.length > 0) {
       layers.capture = "fail";
-      reasons.push(`${r.route}: ${r.newBrokenImages.length} image(s) failed to load after the change (${r.newBrokenImages.slice(0, 3).join(", ")})`);
+      reasons.push(`${routeName}: ${r.newBrokenImages.length} image(s) failed to load after the change (${r.newBrokenImages.slice(0, 3).join(", ")})`);
     }
   }
 
@@ -1875,31 +1903,66 @@ export function decideVisualCheck(input) {
   if (!layoutRules) {
     layers.layoutRules = "not-measured";
     reasons.push("layout rules layer was not measured");
+  } else if (layoutRules.status === "pass") {
+    layers.layoutRules = "pass";
   } else if (layoutRules.status === "skipped") {
-    layers.layoutRules = "skipped";
-  } else if (layoutRules.status !== "pass") {
-    layers.layoutRules = layoutRules.status;
-    reasons.push(...(layoutRules.reasons ?? []));
+    if (declaredRoutes.size > 0) {
+      layers.layoutRules = "partial";
+      reasons.push(`layout rules layer was skipped despite declared changed route(s): ${[...declaredRoutes].join(", ")}`);
+    } else {
+      layers.layoutRules = "skipped";
+    }
+  } else if (layoutRules.status === "fail") {
+    layers.layoutRules = "fail";
+    reasons.push(...(layoutRules.reasons?.length ? layoutRules.reasons : ["layout rules layer failed"]));
+  } else {
+    layers.layoutRules = layoutRules.status === "not-measured" ? "not-measured" : "partial";
+    reasons.push(
+      ...(layoutRules.reasons?.length
+        ? layoutRules.reasons
+        : [`layout rules layer did not pass (status=${String(layoutRules.status ?? "missing")})`]),
+    );
   }
 
   const judgedRoutes = Array.isArray(input?.judgedRoutes) ? input.judgedRoutes : [];
+  const judgedSet = new Set(judgedRoutes);
+  const missingJudged = [...declaredRoutes].filter((r) => !judgedSet.has(r));
   const judge = input?.judge;
-  if (judgedRoutes.length === 0) {
+  if (declaredRoutes.size === 0 && judgedRoutes.length === 0) {
     layers.judge = "skipped";
+  } else if (missingJudged.length > 0) {
+    layers.judge = "partial";
+    reasons.push(`visual judge skipped declared changed route(s): ${missingJudged.join(", ")}`);
   } else if (!judge) {
     layers.judge = "not-measured";
     reasons.push("visual judge layer was not measured");
-  } else if (judge.status !== "pass") {
-    layers.judge = judge.status;
-    reasons.push(...(judge.reasons ?? []));
+  } else if (judge.status === "pass") {
+    layers.judge = "pass";
+  } else if (judge.status === "fail") {
+    layers.judge = "fail";
+    reasons.push(...(judge.reasons?.length ? judge.reasons : ["visual judge layer failed"]));
+  } else {
+    layers.judge = judge.status === "not-measured" ? "not-measured" : "partial";
+    reasons.push(
+      ...(judge.reasons?.length ? judge.reasons : [`visual judge layer did not pass (status=${String(judge.status ?? "missing")})`]),
+    );
   }
 
   if (!input?.uiRules) {
     layers.uiRules = "not-measured";
     reasons.push("UI quality checklist layer was not measured");
-  } else if (input.uiRules.status !== "pass") {
-    layers.uiRules = input.uiRules.status;
-    reasons.push(...(input.uiRules.reasons ?? []));
+  } else if (input.uiRules.status === "pass") {
+    layers.uiRules = "pass";
+  } else if (input.uiRules.status === "fail") {
+    layers.uiRules = "fail";
+    reasons.push(...(input.uiRules.reasons?.length ? input.uiRules.reasons : ["UI quality checklist layer failed"]));
+  } else {
+    layers.uiRules = input.uiRules.status === "not-measured" ? "not-measured" : "partial";
+    reasons.push(
+      ...(input.uiRules.reasons?.length
+        ? input.uiRules.reasons
+        : [`UI quality checklist layer did not pass (status=${String(input.uiRules.status ?? "missing")})`]),
+    );
   }
 
   const partialNotes = Array.isArray(input?.partial) ? input.partial : [];
@@ -1907,9 +1970,14 @@ export function decideVisualCheck(input) {
 
   const statuses = Object.values(layers);
   if (statuses.includes("fail")) return { verdict: "fail", exitCode: 1, layers, reasons };
-  if (statuses.includes("partial") || statuses.includes("not-measured") || partialNotes.length > 0) {
-    return { verdict: "partial", exitCode: 2, layers, reasons };
-  }
+  const allPassed =
+    partialNotes.length === 0 &&
+    layers.capture === "pass" &&
+    layers.pixels === "pass" &&
+    layers.uiRules === "pass" &&
+    (layers.layoutRules === "pass" || layers.layoutRules === "skipped") &&
+    (layers.judge === "pass" || layers.judge === "skipped");
+  if (!allPassed) return { verdict: "partial", exitCode: 2, layers, reasons };
   return { verdict: "pass", exitCode: 0, layers, reasons };
 }
 
@@ -2916,8 +2984,10 @@ function validateGeminiVisualInit(initObj, expectedModel) {
         : "missing";
     return `refused: gemini visual judge permission_mode must be "request-review" or "strict" (got "${gotMode}")`;
   }
-  if (typeof initObj.agent === "string" && initObj.agent.trim().length > 0 && initObj.agent.trim() !== GEMINI_VISUAL_JUDGE_AGENT) {
-    return `refused: gemini visual judge ran unexpected agent "${redactThenCap(initObj.agent, 80)}"`;
+  if (typeof initObj.agent !== "string" || initObj.agent.trim() !== GEMINI_VISUAL_JUDGE_AGENT) {
+    const gotAgent =
+      typeof initObj.agent === "string" && initObj.agent.trim().length > 0 ? redactThenCap(initObj.agent, 80) : "missing";
+    return `refused: gemini visual judge ran unexpected agent "${gotAgent}"`;
   }
   if (typeof initObj.model !== "string" || !matchesExpectedGeminiModel(initObj.model, expectedModel)) {
     return `refused: gemini visual judge was not served by ${expectedModel}`;
@@ -3129,6 +3199,7 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
         const stdoutChunks = [];
         const stderrChunks = [];
         const completedLines = [];
+        const liveDecoder = new StringDecoder("utf8");
         let liveLineBuf = "";
 
         const finish = (res) => {
@@ -3179,7 +3250,7 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
 
         child.stdout.on("data", (chunk) => {
           stdoutChunks.push(chunk);
-          liveLineBuf += chunk.toString("utf8");
+          liveLineBuf += liveDecoder.write(chunk);
           let nl;
           while ((nl = liveLineBuf.indexOf("\n")) !== -1) {
             const line = liveLineBuf.slice(0, nl);
@@ -3190,6 +3261,7 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
         child.stderr.on("data", (chunk) => stderrChunks.push(chunk));
         child.on("error", fail);
         child.on("close", (exitCode) => {
+          liveLineBuf += liveDecoder.end();
           if (liveLineBuf) inspectLiveLine(liveLineBuf);
           finish({
             stdout: Buffer.concat(stdoutChunks).toString("utf8"),

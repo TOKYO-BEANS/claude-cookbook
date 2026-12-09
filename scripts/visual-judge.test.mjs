@@ -363,7 +363,22 @@ describe("visual-judge.mjs flagship model policy and model-budget routing", () =
     assert.equal(claudePlan.primaryModel, DEFAULT_MODELS.fable.model);
     assert.equal(claudePlan.failoverModel, DEFAULT_MODELS.opus.model);
 
-    // 6. Both drained -> fails closed with earliest waitUntil.
+    // 3b. Omitting repo (without tokyoBeansRepo: true) fails closed on Gemini boundary.
+    const omittedRepoBlocked = planVisualJudgeModels({
+      builderModel: "claude-opus-5-6",
+      budget: claudeSpentGeminiOk,
+    });
+    assert.equal(omittedRepoBlocked.ok, false);
+    assert.match(omittedRepoBlocked.reason, /TOKYO-BEANS\/\*/);
+    const explicitOptIn = planVisualJudgeModels({
+      builderModel: "claude-opus-5-6",
+      budget: claudeSpentGeminiOk,
+      tokyoBeansRepo: true,
+    });
+    assert.equal(explicitOptIn.ok, true);
+    assert.equal(explicitOptIn.primaryModel, "gemini-5-neon");
+
+    // 6. Both drained -> fails closed with earliest waitUntil across ELIGIBLE providers only.
     const bothDrained = {
       source: "t3",
       decision: {
@@ -374,9 +389,33 @@ describe("visual-judge.mjs flagship model policy and model-budget routing", () =
         gemini: { available: false, drained: true, wait: { until: 5_000 }, target: null },
       },
     };
-    const waitPlan = planVisualJudgeModels({ builderModel: "claude-opus-5-5", budget: bothDrained });
+    // Eligible TOKYO-BEANS repo -> min(8000, 5000) = 5000.
+    const waitPlan = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: bothDrained,
+      repo: "TOKYO-BEANS/example-site",
+    });
     assert.equal(waitPlan.ok, false);
     assert.equal(waitPlan.waitUntil, 5_000);
+    // Ineligible Gemini (non-TOKYO-BEANS, omitted repo, Claude-only gate, or Gemini builder) -> ignores Gemini's 5000 reset.
+    assert.equal(planVisualJudgeModels({ builderModel: "claude-opus-5-5", budget: bothDrained }).waitUntil, 8_000);
+    assert.equal(
+      planVisualJudgeModels({
+        builderModel: "claude-opus-5-5",
+        budget: bothDrained,
+        repo: "TOKYO-BEANS/example-site",
+        recordedJudgeProviders: ["claude"],
+      }).waitUntil,
+      8_000,
+    );
+    assert.equal(
+      planVisualJudgeModels({
+        builderModel: "gemini-4-neon",
+        budget: bothDrained,
+        repo: "TOKYO-BEANS/example-site",
+      }).waitUntil,
+      8_000,
+    );
 
     // 7. Exit-1 shape from model-budget.mjs (no Claude sign-in, Gemini healthy) + banned models sanitized.
     const exit1Parsed = interpretModelBudget({
@@ -453,6 +492,93 @@ describe("visual-judge.mjs live-site stop/approval gate preservation", () => {
     });
     assert.equal(partialNoUi.exitCode, 2);
     assert.equal(evaluateLiveSiteGate(approvedGate, partialNoUi, { judgeProvider: "claude" }).stopLifted, false);
+
+    // Fail-closed decideVisualCheck regressions: unavailable/disagreement/unrecognized statuses and skipped layers on declared routes NEVER pass.
+    const judgeUnavailable = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "unavailable" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(judgeUnavailable.verdict, "partial");
+    assert.equal(judgeUnavailable.exitCode, 2);
+    assert.equal(evaluateLiveSiteGate(approvedGate, judgeUnavailable, { judgeProvider: "claude" }).stopLifted, false);
+
+    const judgeDisagreement = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "disagreement" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(judgeDisagreement.verdict, "partial");
+    assert.equal(judgeDisagreement.exitCode, 2);
+
+    const uiSkipped = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "skipped" },
+    });
+    assert.equal(uiSkipped.verdict, "partial");
+    assert.equal(uiSkipped.exitCode, 2);
+
+    const badRouteStatus = decideVisualCheck({
+      routes: [{ route: "/", status: "unknown-state" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(badRouteStatus.verdict, "partial");
+    assert.equal(badRouteStatus.exitCode, 2);
+
+    const skippedLayoutWithChange = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "skipped" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(skippedLayoutWithChange.verdict, "partial");
+    assert.equal(skippedLayoutWithChange.exitCode, 2);
+
+    const skippedJudgeWithChange = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: [],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(skippedJudgeWithChange.verdict, "partial");
+    assert.equal(skippedJudgeWithChange.exitCode, 2);
+    assert.equal(evaluateLiveSiteGate(approvedGate, skippedJudgeWithChange, { judgeProvider: "claude" }).stopLifted, false);
+
+    const missingOneJudgedRoute = decideVisualCheck({
+      routes: [
+        { route: "/", status: "changed-as-declared" },
+        { route: "/pricing", status: "changed-as-declared" },
+      ],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(missingOneJudgedRoute.verdict, "partial");
+    assert.equal(missingOneJudgedRoute.exitCode, 2);
+
+    // Unchanged routes (`same`) may cleanly skip layoutRules and judge when uiRules pass.
+    const unchangedPass = decideVisualCheck({
+      routes: [{ route: "/", status: "same" }],
+      layoutRules: { status: "skipped" },
+      judge: { status: "skipped" },
+      judgedRoutes: [],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(unchangedPass.verdict, "pass");
+    assert.equal(unchangedPass.exitCode, 0);
   });
 });
 
@@ -485,6 +611,14 @@ describe("visual-judge.mjs PNG diff, vertical tiling, and UI checklist v2 rules"
     const sizeCmp = comparePngTwoScale(base, taller);
     assert.equal(sizeCmp.sameSize, false);
     assert.equal(beyondVisualNoise(sizeCmp, { maxStrongPixels: 99999, maxWeakPixels: 99999, maxBlocks: 9999 }), true);
+
+    // Empty quadrant (!inBefore && !inAfter) when one image is wider and the other is taller must NOT count as diff pixels.
+    const wideShort = solidPng(4, 2, 20, 30, 40);
+    const narrowTall = solidPng(2, 4, 20, 30, 40);
+    const crossCmp = comparePngTwoScale(wideShort, narrowTall);
+    assert.equal(crossCmp.sameSize, false);
+    assert.equal(crossCmp.strongPixels, 8);
+    assert.equal(crossCmp.weakPixels, 8);
 
     assert.deepEqual(planVisualTiles(96, { tileHeight: 40, overlap: 10 }), [
       { top: 0, height: 40 },
@@ -527,6 +661,8 @@ describe("visual-judge.mjs PNG diff, vertical tiling, and UI checklist v2 rules"
     assert.equal(verifyClockProof({ ms: 62, arrivedMs: 85 }).ok, true);
     assert.equal(verifyClockProof({ ms: 40, arrivedMs: 85 }).ok, false);
     assert.equal(chooseTimingClock([{ eventMs: null, eventArrivedMs: null, frameMs: 65, frameArrivedMs: 90 }]), "frame");
+    assert.equal(chooseTimingClock([{ eventMs: 80, eventArrivedMs: 90, frameMs: 80, frameArrivedMs: 90, worked: false }]), null);
+    assert.equal(chooseTimingClock([null]), null);
 
     const budgetEval = evaluateInteractionBudget(
       { budgetMs: 100, steps: { inputDelay: 30, processing: 40, presentation: 30 } },
@@ -708,6 +844,11 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
     const tiles = ["/tmp/w/tiles/tile-001.png", "/tmp/w/tiles/tile-002.png"];
     assert.equal(parseGeminiVisualJudgeStream(makeGeminiSuccessStream(tiles, okVerdict), "", "gemini-4-neon", tiles).ok, true);
     assert.match(parseGeminiVisualJudgeStream(makeGeminiSuccessStream(tiles, okVerdict, { permissionMode: "always-proceed" }), "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:/);
+    assert.match(parseGeminiVisualJudgeStream(makeGeminiSuccessStream(tiles, okVerdict, { agent: "" }), "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:.*unexpected agent "missing"/);
+    const missingAgentStream = [
+      JSON.stringify({ event: "init", init: { model: "gemini-4-neon", permission_mode: "request-review" } }),
+    ].join("\n");
+    assert.match(parseGeminiVisualJudgeStream(missingAgentStream, "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:.*unexpected agent "missing"/);
     assert.match(parseGeminiVisualJudgeStream(makeGeminiSuccessStream(tiles, okVerdict, { model: "gemini-4-neon-low" }), "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:/);
     assert.match(parseGeminiVisualJudgeStream(makeGeminiSuccessStream([tiles[0]], okVerdict), "", "gemini-4-neon", tiles).unavailableReason ?? "", /^refused:.*inspected only 1 of 2/);
 
@@ -750,8 +891,19 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
         return true;
       };
       queueMicrotask(() => {
-        child.stdout.write(`${JSON.stringify({ event: "init", init: { model: "gemini-4-neon", agent: GEMINI_VISUAL_JUDGE_AGENT, permission_mode: "request-review" } })}\n`);
-        child.stdout.write(`${JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "/etc/passwd" } } } })}\n`);
+        const initLine = Buffer.from(
+          `${JSON.stringify({ event: "init", init: { model: "gemini-4-neon", agent: GEMINI_VISUAL_JUDGE_AGENT, permission_mode: "request-review" } })}\n`,
+          "utf8",
+        );
+        // Split a 3-byte UTF-8 character ("…") across two chunks to verify StringDecoder handling.
+        const escapeLine = Buffer.from(
+          `${JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "/etc/passwd", note: "split…utf8" } } } })}\n`,
+          "utf8",
+        );
+        const splitAt = escapeLine.indexOf(0xe2) + 1;
+        child.stdout.write(initLine);
+        child.stdout.write(escapeLine.subarray(0, splitAt));
+        child.stdout.write(escapeLine.subarray(splitAt));
       });
       return child;
     };
