@@ -1272,6 +1272,8 @@ const HTML_NAMED_ENTITIES = Object.freeze({
   tilde: "~",
 });
 
+const HTML_LEGACY_NO_SEMI_ENTITIES = new Set(["quot", "amp", "lt", "gt", "nbsp"]);
+
 export function decodeHtmlEntities(input) {
   if (typeof input !== "string" || !input.includes("&")) return input;
   let out = "";
@@ -1318,12 +1320,23 @@ export function decodeHtmlEntities(input) {
     }
     const nameStart = j;
     while (j < len && j - nameStart < 16 && /[A-Za-z0-9]/.test(input[j])) j += 1;
-    if (j > nameStart && j < len && input[j] === ";") {
+    if (j > nameStart) {
       const name = input.slice(nameStart, j).toLowerCase();
-      if (Object.hasOwn(HTML_NAMED_ENTITIES, name)) {
-        out += HTML_NAMED_ENTITIES[name];
-        i = j + 1;
-        continue;
+      if (j < len && input[j] === ";") {
+        if (Object.hasOwn(HTML_NAMED_ENTITIES, name)) {
+          out += HTML_NAMED_ENTITIES[name];
+          i = j + 1;
+          continue;
+        }
+      } else if (HTML_LEGACY_NO_SEMI_ENTITIES.has(name)) {
+        // WHATWG HTML §13.2.5.73: legacy named entities decode without ';' in attributes
+        // when not immediately followed by '=' or an ASCII alphanumeric character.
+        const nextCh = j < len ? input[j] : "";
+        if (!nextCh || (nextCh !== "=" && !/[A-Za-z0-9]/.test(nextCh))) {
+          out += HTML_NAMED_ENTITIES[name];
+          i = j;
+          continue;
+        }
       }
     }
     out += "&";
@@ -1335,6 +1348,23 @@ export function decodeHtmlEntities(input) {
 const NON_SCRIPT_MIME_TYPES = new Set(["application/ld+json", "application/json", "text/template", "text/html"]);
 const HTML_RAW_SKIP_TAGS = new Set(["title", "textarea", "xmp", "noembed", "noframes", "iframe"]);
 const FOREIGN_ROOT_TAGS = new Set(["svg", "math"]);
+const FOREIGN_HTML_INTEGRATION_TAGS = new Set([
+  "foreignobject",
+  "desc",
+  "title",
+  "mi",
+  "mo",
+  "mn",
+  "ms",
+  "mtext",
+  "annotation-xml",
+]);
+const FOREIGN_BREAKOUT_TAGS = new Set([
+  "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div", "dl", "dt", "em",
+  "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head", "hr", "i", "img", "li", "listing",
+  "menu", "meta", "nobr", "ol", "p", "pre", "ruby", "s", "small", "span", "strong", "strike",
+  "sub", "sup", "table", "tt", "u", "ul", "var",
+]);
 const MAX_SRCDOC_DEPTH = 3;
 
 function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
@@ -1353,6 +1383,104 @@ function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
   return -1;
 }
 
+function findScriptEndTag(html, lowerHtml, fromPos) {
+  // WHATWG HTML §13.2.5.20–29: linear-time script data / escaped / double-escaped end-tag finder.
+  const len = html.length;
+  let state = "data";
+  let i = fromPos;
+  while (i < len) {
+    if (state === "data") {
+      const lt = html.indexOf("<", i);
+      if (lt === -1) return -1;
+      if (html.startsWith("<!--", lt)) {
+        state = "escaped";
+        i = lt + 4;
+        continue;
+      }
+      if (lowerHtml.startsWith("</script", lt)) {
+        const after = lt + 8;
+        if (after >= len || /[\t\n\f\r />]/.test(html[after])) return lt;
+      }
+      i = lt + 1;
+    } else if (state === "escaped") {
+      const lt = html.indexOf("<", i);
+      const dash = html.indexOf("-->", i);
+      if (dash !== -1 && (lt === -1 || dash < lt)) {
+        state = "data";
+        i = dash + 3;
+        continue;
+      }
+      if (lt === -1) return -1;
+      if (lowerHtml.startsWith("</script", lt)) {
+        const after = lt + 8;
+        if (after >= len || /[\t\n\f\r />]/.test(html[after])) return lt;
+      } else if (lowerHtml.startsWith("<script", lt)) {
+        const after = lt + 7;
+        if (after < len && /[\t\n\f\r />]/.test(html[after])) {
+          state = "double-escaped";
+          i = after;
+          continue;
+        }
+      }
+      i = lt + 1;
+    } else {
+      // double-escaped state: `</script>` returns to escaped, `-->` returns to data
+      const lt = html.indexOf("<", i);
+      const dash = html.indexOf("-->", i);
+      if (dash !== -1 && (lt === -1 || dash < lt)) {
+        state = "data";
+        i = dash + 3;
+        continue;
+      }
+      if (lt === -1) return -1;
+      if (lowerHtml.startsWith("</script", lt)) {
+        const after = lt + 8;
+        if (after >= len || /[\t\n\f\r />]/.test(html[after])) {
+          state = "escaped";
+          i = after;
+          continue;
+        }
+      }
+      i = lt + 1;
+    }
+  }
+  return -1;
+}
+
+function parseMetaRefreshUrl(content) {
+  // WHATWG HTML §4.2.5.3 ("Shared declarative refresh steps")
+  if (typeof content !== "string") return "";
+  let i = 0;
+  const len = content.length;
+  while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
+  while (i < len && /[0-9.]/.test(content[i])) i += 1;
+  while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
+  if (i < len && (content[i] === ";" || content[i] === ",")) {
+    i += 1;
+    while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
+  } else if (i === 0) {
+    return "";
+  }
+  if (i >= len) return "";
+  // Optional case-insensitive `url` followed by optional ASCII whitespace and `=`
+  if (content.slice(i, i + 3).toLowerCase() === "url") {
+    let j = i + 3;
+    while (j < len && /[\t\n\f\r ]/.test(content[j])) j += 1;
+    if (j < len && content[j] === "=") {
+      i = j + 1;
+      while (i < len && /[\t\n\f\r ]/.test(content[i])) i += 1;
+    }
+  }
+  let rest = content.slice(i).trim();
+  if (!rest) return "";
+  if (rest[0] === '"' || rest[0] === "'") {
+    const q = rest[0];
+    const close = rest.indexOf(q, 1);
+    rest = close === -1 ? rest.slice(1) : rest.slice(1, close);
+  }
+  return rest.trim();
+}
+
 export function scanHtmlDocument(html, srcdocDepth = 0) {
   const resourceUrls = [];
   const anchorUrls = [];
@@ -1362,7 +1490,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
 
   const len = html.length;
   const lowerHtml = html.toLowerCase();
-  let foreignDepth = 0;
+  const modeStack = []; // entries: { mode: "foreign" | "html", tag: string }
+  const isForeignMode = () => modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign";
   let i = 0;
 
   while (i < len) {
@@ -1398,8 +1527,11 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
         let cPos = lt + 2;
         while (cPos < len && /[A-Za-z0-9:-]/.test(html[cPos])) cPos += 1;
         const closeName = html.slice(lt + 2, cPos).toLowerCase();
-        if (FOREIGN_ROOT_TAGS.has(closeName) && foreignDepth > 0) {
-          foreignDepth -= 1;
+        for (let s = modeStack.length - 1; s >= 0; s -= 1) {
+          if (modeStack[s].tag === closeName) {
+            modeStack.length = s;
+            break;
+          }
         }
       }
       const gt = html.indexOf(">", lt + 1);
@@ -1545,26 +1677,36 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     } else if ((tagName === "a" || tagName === "area") && attrs.href) {
       anchorUrls.push({ url: attrs.href, source: `${tagName}[href]` });
     } else if (tagName === "meta" && String(attrs["http-equiv"] ?? "").toLowerCase() === "refresh" && attrs.content) {
-      const lowerContent = attrs.content.toLowerCase();
-      const uIdx = lowerContent.indexOf("url=");
-      if (uIdx !== -1) {
-        const refreshUrl = attrs.content.slice(uIdx + 4).trim().replace(/^['"]|['"]$/g, "");
-        if (refreshUrl) resourceUrls.push({ url: refreshUrl, source: "meta[http-equiv=refresh]" });
-      }
+      const refreshUrl = parseMetaRefreshUrl(attrs.content);
+      if (refreshUrl) resourceUrls.push({ url: refreshUrl, source: "meta[http-equiv=refresh]" });
     }
 
+    // WHATWG HTML5 §13.2.6.5 foreign content mode transitions:
+    // - Breakout start tags inside foreign content pop foreign mode back to HTML.
+    // - <svg>/<math> push foreign mode; HTML integration points (<foreignObject>, <desc>, <title>, ...)
+    //   re-enter HTML mode until their matching closing tag.
+    if (isForeignMode() && FOREIGN_BREAKOUT_TAGS.has(tagName)) {
+      while (modeStack.length > 0 && modeStack[modeStack.length - 1].mode === "foreign") {
+        modeStack.pop();
+      }
+    }
+    const inForeign = isForeignMode();
     if (FOREIGN_ROOT_TAGS.has(tagName) && !selfClosing) {
-      foreignDepth += 1;
+      modeStack.push({ mode: "foreign", tag: tagName });
+    } else if (inForeign && FOREIGN_HTML_INTEGRATION_TAGS.has(tagName) && !selfClosing) {
+      modeStack.push({ mode: "html", tag: tagName });
     }
 
     // Raw text content for <style>, <script>, and HTML5 RCDATA/rawtext elements.
     // Inside foreign content (<svg>/<math>), self-closing tags (e.g. <title/>, <style/>,
     // <script/>) and SVG <title> do not enter HTML raw-text skipping.
-    const inForeign = foreignDepth > 0;
     const isStyleOrScript = (tagName === "style" || tagName === "script") && !(inForeign && selfClosing);
     const isRawSkip = !inForeign && HTML_RAW_SKIP_TAGS.has(tagName);
     if (isStyleOrScript || isRawSkip) {
-      const closeIdx = findHtmlEndTag(html, lowerHtml, tagName, pos);
+      const closeIdx =
+        tagName === "script" && !inForeign
+          ? findScriptEndTag(html, lowerHtml, pos)
+          : findHtmlEndTag(html, lowerHtml, tagName, pos);
       const closeTagLen = tagName.length + 2;
       if (isStyleOrScript) {
         const scriptType = String(attrs.type ?? "").trim().toLowerCase().split(";")[0].trim();
@@ -1608,11 +1750,13 @@ export function extractExplicitUrlsFromText(text) {
         bestPrefix = prefix;
       }
     }
-    // Also detect quoted protocol-relative URLs (`"//host.tld/..."`) without matching JS `//` comments
+    // Also detect quoted protocol-relative URLs (`"//host.tld/..."`, `"///host.tld/..."`) without matching JS `//` comments
     let protoIdx = lower.indexOf("//", pos);
     while (protoIdx !== -1 && (bestIdx === -1 || protoIdx < bestIdx)) {
       if (protoIdx > 0 && QUOTE_CHARS.has(text[protoIdx - 1])) {
-        const after = text[protoIdx + 2];
+        let hostStart = protoIdx + 2;
+        while (hostStart < len && text[hostStart] === "/") hostStart += 1;
+        const after = text[hostStart];
         if (after && (/[A-Za-z0-9]/.test(after) || after === "[")) {
           bestIdx = protoIdx;
           bestPrefix = "//";
@@ -1623,6 +1767,9 @@ export function extractExplicitUrlsFromText(text) {
     }
     if (bestIdx === -1) break;
     let end = bestIdx + bestPrefix.length;
+    if (bestPrefix === "//") {
+      while (end < len && text[end] === "/") end += 1;
+    }
     // Preserve bracketed IPv6 literal authority `[2001:db8::1]` before applying URL_STOP_CHARS
     if (text[end] === "[") {
       let v6 = end + 1;
@@ -1636,7 +1783,7 @@ export function extractExplicitUrlsFromText(text) {
     if (bestPrefix === "//") {
       // Only keep quoted protocol-relative candidates that have a real host (domain with '.', localhost, or IPv6)
       try {
-        const parsed = new URL(`https:${candidate}`);
+        const parsed = new URL(`https:${normalizeWhatwgExternalUrl(candidate)}`);
         const host = normalizeHostname(parsed.hostname);
         const looksLikeHost =
           host === "localhost" ||
@@ -1818,9 +1965,9 @@ export function normalizeWhatwgExternalUrl(rawUrl) {
   while (end > start && clean.charCodeAt(end - 1) <= 0x20) end -= 1;
   clean = clean.slice(start, end);
   if (!clean) return "";
-  // Normalize protocol-relative `\\host`, `/\host`, `\/host` -> `//host`
-  if (/^[/\\]{2}/.test(clean)) {
-    return `//${clean.slice(2)}`;
+  // Normalize protocol-relative `\\host`, `///host`, `/\host`, `\/host` -> `//host`
+  if (/^[/\\]{2,}/.test(clean)) {
+    return `//${clean.replace(/^[/\\]+/, "")}`;
   }
   // Normalize special-scheme slashes/backslashes (including slashless `http:host`, `https:\host`, `ws:host`) -> `scheme://host`
   const special = /^(https?|wss?):[/\\]*(.+)$/i.exec(clean);
@@ -2222,11 +2369,13 @@ export function runBuildBudget({
   for (const file of files) {
     const isHtml = file.category === "html";
     const isCss = file.category === "css";
+    const isSvg = file.ext === ".svg";
     const needHostScan = hostCfg && hostScanExtSet.has(file.ext);
     const shouldReadText =
       (isHtml && (hasInitialBudget || needFontCssScan || needHostScan)) ||
       (isCss && (needFontCssScan || needHostScan)) ||
-      (!isHtml && !isCss && needHostScan);
+      (isSvg && (needFontCssScan || needHostScan)) ||
+      (!isHtml && !isCss && !isSvg && needHostScan);
 
     if (!shouldReadText) continue;
     if (file.bytes > MAX_TEXT_SCAN_BYTES) {
@@ -2382,6 +2531,49 @@ export function runBuildBudget({
       }
     } else if (isCss) {
       inspectCssBlock(text, file.relPath, "css");
+    } else if (isSvg) {
+      const parsedSvg = scanHtmlDocument(text);
+      for (const styleBlock of parsedSvg.inlineStyles) {
+        inspectCssBlock(styleBlock, file.relPath, "svg:style");
+      }
+      if (needHostScan) {
+        for (const item of parsedSvg.resourceUrls) {
+          recordHostViolation(
+            evaluateExternalUrl(item.url, { fileRel: file.relPath, source: `svg:${item.source}`, allowedHosts: hostCfg }),
+          );
+        }
+        if (hostCfg.checkAnchorLinks) {
+          for (const item of parsedSvg.anchorUrls) {
+            recordHostViolation(
+              evaluateExternalUrl(item.url, { fileRel: file.relPath, source: `svg:${item.source}`, allowedHosts: hostCfg }),
+            );
+          }
+        }
+        if (hostCfg.scanScripts) {
+          for (const scriptBody of parsedSvg.inlineScripts) {
+            for (const found of extractExplicitUrlsFromText(scriptBody)) {
+              recordHostViolation(
+                evaluateExternalUrl(found.url, {
+                  fileRel: file.relPath,
+                  source: "svg:inline-script",
+                  allowedHosts: hostCfg,
+                  isNamespaceContext: found.isNamespaceContext,
+                }),
+              );
+            }
+          }
+        }
+        for (const found of extractExplicitUrlsFromText(decodeHtmlEntities(text))) {
+          recordHostViolation(
+            evaluateExternalUrl(found.url, {
+              fileRel: file.relPath,
+              source: "text:.svg",
+              allowedHosts: hostCfg,
+              isNamespaceContext: found.isNamespaceContext,
+            }),
+          );
+        }
+      }
     } else if (needHostScan) {
       if (file.category === "js" && !hostCfg.scanScripts) continue;
       for (const found of extractExplicitUrlsFromText(text)) {

@@ -81,9 +81,13 @@ const DISALLOWED_CHROME_FLAGS = new Set([
   "--gpu-launcher",
   "--renderer-cmd-prefix",
   "--utility-cmd-prefix",
+  "--zygote-cmd-prefix",
+  "--plugin-launcher",
   "--browser-subprocess-path",
   "--ppapi-plugin-launcher",
   "--nacl-loader-cmd-prefix",
+  "--load-extension",
+  "--disable-extensions-except",
 ]);
 const ROUTE_NAME_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const HOST_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -447,11 +451,18 @@ export function validateConfig(raw) {
   }
 
   let formFactors;
+  let hasExplicitOrThresholdFormFactors = false;
   if (raw.formFactors !== undefined) {
     formFactors = validateFormFactors(raw.formFactors, "config.formFactors");
+    hasExplicitOrThresholdFormFactors = true;
   } else if (isPlainObject(raw.thresholds)) {
     const inferred = Object.keys(raw.thresholds).filter((k) => VALID_FORM_FACTORS.includes(k));
-    formFactors = inferred.length > 0 ? inferred : ["mobile"];
+    if (inferred.length > 0) {
+      formFactors = inferred;
+      hasExplicitOrThresholdFormFactors = true;
+    } else {
+      formFactors = ["mobile"];
+    }
   } else {
     formFactors = ["mobile"];
   }
@@ -481,7 +492,11 @@ export function validateConfig(raw) {
       throw new SpeedBudgetError(`config.chromeFlags contains invalid flag "${String(flag)}"`);
     }
     const flagName = flag.split("=", 1)[0].toLowerCase();
-    if (DISALLOWED_CHROME_FLAGS.has(flagName)) {
+    if (
+      DISALLOWED_CHROME_FLAGS.has(flagName) ||
+      flagName.endsWith("-launcher") ||
+      flagName.endsWith("-cmd-prefix")
+    ) {
       throw new SpeedBudgetError(`config.chromeFlags disallows process-launcher flag "${flagName}"`);
     }
   }
@@ -520,7 +535,13 @@ export function validateConfig(raw) {
       } else if (isPlainObject(entry.thresholds)) {
         const inferredRouteFfs = Object.keys(entry.thresholds).filter((k) => VALID_FORM_FACTORS.includes(k));
         if (inferredRouteFfs.length > 0) {
-          routeFormFactors = inferredRouteFfs;
+          if (!hasExplicitOrThresholdFormFactors) {
+            routeFormFactors = inferredRouteFfs;
+          } else {
+            for (const ff of inferredRouteFfs) {
+              if (!routeFormFactors.includes(ff)) routeFormFactors.push(ff);
+            }
+          }
         }
       }
       if (entry.thresholds !== undefined) {
