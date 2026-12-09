@@ -75,9 +75,10 @@
         "scripts/atomic-io.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
-      "brief": "Publish a shared zero-dependency Node 24+ hardened I/O module (O_EXCL, O_NOFOLLOW, fchmodSync, fsync, atomic rename, bounded regular-file reads) reusable across Cookbook and other Node repositories, with thorough symlink and size-cap unit tests."
+      "brief": "Publish a shared zero-dependency Node 24+ hardened I/O module (O_EXCL, O_NOFOLLOW, fchmodSync, fsync, atomic rename, bounded regular-file reads) reusable across Cookbook and other Node repositories, with thorough symlink and size-cap unit tests.",
+      "note": "Added shared plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs with comprehensive unit tests in scripts/atomic-io.test.mjs."
     },
     {
       "id": "shared-repo-blueprint-templates",
