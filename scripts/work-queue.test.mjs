@@ -1,0 +1,683 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import {
+  addItem,
+  buildStatusReport,
+  findBoardOverlaps,
+  interpretBudget,
+  loadJsonFile,
+  loadLiveBoard,
+  loadLiveBudget,
+  markItem,
+  normalizeBoardClaims,
+  parseBoardLookOutput,
+  pickNextSlice,
+  runCli,
+  safeReadRegularFile,
+  selectTeammate,
+  validateQueue,
+  writeJsonAtomic,
+} from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL("../", import.meta.url)));
+
+function makeItem(overrides = {}) {
+  return {
+    id: "sample-slice",
+    title: "Sample slice",
+    repo: "TOKYO-BEANS/claude-cookbook",
+    targetMachine: "spine",
+    areas: ["cookbook/sample"],
+    ownedFiles: ["scripts/sample.mjs"],
+    dependsOn: [],
+    status: "ready",
+    preferredTeammate: "auto",
+    brief: "Implement sample slice with tests.",
+    ...overrides,
+  };
+}
+
+function makeQueue(items = [makeItem()], extra = {}) {
+  return {
+    schemaVersion: 1,
+    description: "Test work queue",
+    defaultMaxLanes: 4,
+    items,
+    ...extra,
+  };
+}
+
+function withTempDir(fn) {
+  const dir = mkdtempSync(join(tmpdir(), "cookbook-work-queue-test-"));
+  try {
+    return fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+describe("work-queue.mjs validation", () => {
+  it("validates Cookbook's committed docs/work-queue.json cleanly", () => {
+    const queuePath = join(REPO_ROOT, "docs", "work-queue.json");
+    const queue = loadJsonFile(queuePath, "Cookbook work queue");
+    const res = validateQueue(queue);
+    assert.equal(res.ok, true, `Expected valid queue, got errors: ${res.errors.join("; ")}`);
+    assert.equal(res.itemCount, 5);
+    for (const item of queue.items) {
+      assert.equal(item.repo, "TOKYO-BEANS/claude-cookbook");
+      assert.equal(item.status, "ready");
+    }
+  });
+
+  it("rejects duplicate IDs, unknown dependencies, self-dependencies, and cycles", () => {
+    const dup = validateQueue(makeQueue([makeItem({ id: "dup-id" }), makeItem({ id: "dup-id" })]));
+    assert.equal(dup.ok, false);
+    assert.match(dup.errors.join("\n"), /duplicate item id/i);
+
+    const unknownDep = validateQueue(makeQueue([makeItem({ id: "a-item", dependsOn: ["missing-id"] })]));
+    assert.equal(unknownDep.ok, false);
+    assert.match(unknownDep.errors.join("\n"), /unknown id 'missing-id'/);
+
+    const selfDep = validateQueue(makeQueue([makeItem({ id: "self-item", dependsOn: ["self-item"] })]));
+    assert.equal(selfDep.ok, false);
+    assert.match(selfDep.errors.join("\n"), /cannot depend on itself/);
+
+    const cyclic = validateQueue(
+      makeQueue([
+        makeItem({ id: "alpha", dependsOn: ["beta"] }),
+        makeItem({ id: "beta", dependsOn: ["gamma"] }),
+        makeItem({ id: "gamma", dependsOn: ["alpha"] }),
+      ]),
+    );
+    assert.equal(cyclic.ok, false);
+    assert.match(cyclic.errors.join("\n"), /dependency cycle detected: alpha -> beta -> gamma -> alpha/);
+  });
+
+  it("enforces schema enums, path safety, Stack-Atlas protection, and Gemini org boundary", () => {
+    const bad = validateQueue(
+      makeQueue([
+        makeItem({
+          id: "bad-item",
+          repo: "TOKYO-BEANS/Stack-Atlas",
+          status: "queued",
+          preferredTeammate: "sonnet",
+          targetMachine: "cloud",
+          priority: 0,
+          areas: ["a/../b"],
+          ownedFiles: [
+            "../escape.js",
+            " ../leading-space.js",
+            " /etc/passwd",
+            " C:/Windows/win.ini",
+            ".",
+            "Stack-Atlas/foo.yml",
+            "foo/Stack-Atlas",
+            " Stack-Atlas/bar.yml",
+          ],
+        }),
+      ]),
+    );
+    assert.equal(bad.ok, false);
+    const msg = bad.errors.join("\n");
+    assert.match(msg, /Stack-Atlas/);
+    assert.match(msg, /status must be one of/);
+    assert.match(msg, /preferredTeammate must be one of/);
+    assert.match(msg, /targetMachine must be one of/);
+    assert.match(msg, /priority must be an integer/);
+    assert.match(msg, /invalid area tag/);
+    assert.match(msg, /invalid path/);
+
+    // Verify every individual bypass attempt fails on its own
+    for (const badFile of [" /etc/passwd", " ../escape.js", " C:/Windows", ".", "./Stack-Atlas", "foo/Stack-Atlas", " Stack-Atlas/a.yml"]) {
+      const check = validateQueue(makeQueue([makeItem({ ownedFiles: [badFile] })]));
+      assert.equal(check.ok, false, `Expected '${badFile}' to fail validation`);
+    }
+
+    // Verify repo segment restrictions (no '.', '..', or leading '-')
+    for (const badRepo of ["TOKYO-BEANS/..", "TOKYO-BEANS/.", "TOKYO-BEANS/-flag", "-org/repo"]) {
+      const check = validateQueue(makeQueue([makeItem({ repo: badRepo })]));
+      assert.equal(check.ok, false, `Expected repo '${badRepo}' to fail validation`);
+    }
+
+    const extGemini = validateQueue(
+      makeQueue([
+        makeItem({
+          id: "external-gemini",
+          repo: "other-org/third-party",
+          preferredTeammate: "gemini",
+        }),
+      ]),
+    );
+    assert.equal(extGemini.ok, false);
+    assert.match(extGemini.errors.join("\n"), /cannot be 'gemini' for non-TOKYO-BEANS repo/);
+
+    const extAuto = validateQueue(
+      makeQueue([
+        makeItem({
+          id: "external-auto",
+          repo: "other-org/third-party",
+          preferredTeammate: "auto",
+        }),
+      ]),
+    );
+    assert.equal(extAuto.ok, true);
+  });
+});
+
+describe("work-queue.mjs safe atomic I/O", () => {
+  it("writes JSON atomically without leftover temp files and refuses symlinks", () => {
+    withTempDir((dir) => {
+      const target = join(dir, "work-queue.json");
+      const data = makeQueue();
+      writeJsonAtomic(target, data);
+      assert.deepEqual(JSON.parse(readFileSync(target, "utf8")), data);
+      assert.deepEqual(readdirSync(dir), ["work-queue.json"]);
+
+      if (process.platform !== "win32") {
+        const link = join(dir, "link.json");
+        symlinkSync(target, link);
+        assert.throws(() => safeReadRegularFile(link), /non-regular file/i);
+        assert.throws(() => writeJsonAtomic(link, data), /non-regular file/i);
+      }
+
+      assert.throws(() => safeReadRegularFile(target, 10), /exceeds 10 bytes/);
+      assert.throws(() => writeJsonAtomic(target, { blob: "x".repeat(1024 * 1024 + 10) }), /exceeding/);
+    });
+  });
+});
+
+describe("work-queue.mjs board parsing & overlap detection", () => {
+  it("parses board.mjs look output including STALE claims and detects area/file overlaps", () => {
+    const sampleLook = [
+      "Board (TOKYO-BEANS/Stack-Atlas, branch chat-board): 2 other active claims.",
+      "- working, updated 5 min ago, this machine. Says:",
+      "  chat mcp:launch:aaa11111 | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/visual-judge, cookbook/hooks | files plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+      "  what Build visual judge | why test | ETA 20m | waiting on -",
+      "- working, updated 20 h ago, STALE: may have ended without `done`. Says:",
+      "  chat mcp:launch:bbb22222 | machine laptop",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/atomic-io | files plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs",
+      "  what Old claim | why test | ETA 10m | waiting on -",
+    ].join("\n");
+
+    const parsed = parseBoardLookOutput(sampleLook);
+    assert.equal(parsed.length, 2);
+    assert.equal(parsed[0].stale, false);
+    assert.deepEqual(parsed[0].areas, ["cookbook/visual-judge", "cookbook/hooks"]);
+    assert.equal(parsed[1].stale, true);
+
+    const active = parsed.filter((c) => !c.stale);
+    // Prefix area overlap across repos
+    const crossRepoArea = makeItem({
+      id: "cross-area",
+      repo: "TOKYO-BEANS/other-repo",
+      areas: ["cookbook/visual-judge/sub"],
+      ownedFiles: [],
+    });
+    assert.equal(findBoardOverlaps(crossRepoArea, active).length, 1);
+
+    // Same file in same repo overlaps; same file in different repo does not
+    const sameRepoFile = makeItem({
+      id: "same-file",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["disjoint/area"],
+      ownedFiles: ["plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs"],
+    });
+    assert.equal(findBoardOverlaps(sameRepoFile, active).length, 1);
+
+    const diffRepoFile = makeItem({
+      id: "diff-file",
+      repo: "TOKYO-BEANS/another-repo",
+      areas: ["disjoint/area"],
+      ownedFiles: ["plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs"],
+    });
+    assert.equal(findBoardOverlaps(diffRepoFile, active).length, 0);
+  });
+
+  it("partitions active, stale, and expired claims from board JSON", () => {
+    const now = Date.parse("2026-12-09T14:00:00Z");
+    const { active, stale, expiredCount } = normalizeBoardClaims(
+      {
+        claims: [
+          { chat: "c-fresh", repo: "TOKYO-BEANS/claude-cookbook", areas: ["a"], updated: "2026-12-09T13:30:00Z" },
+          { chat: "c-stale", repo: "TOKYO-BEANS/claude-cookbook", areas: ["b"], updated: "2026-12-08T12:00:00Z" },
+          { chat: "c-drop", repo: "TOKYO-BEANS/claude-cookbook", areas: ["c"], updated: "2026-11-20T12:00:00Z" },
+        ],
+      },
+      now,
+    );
+    assert.equal(active.length, 1);
+    assert.equal(stale.length, 1);
+    assert.equal(expiredCount, 1);
+  });
+});
+
+describe("work-queue.mjs budget routing & teammate selection", () => {
+  const claudeFableBothOk = {
+    source: "live",
+    models: {
+      fable: { providerInstanceId: "claudeAgent", model: "claude-fable-5-2", label: "Fable 5.2 high", options: { effort: "high" } },
+      opus: { providerInstanceId: "claudeAgent", model: "claude-opus-5-6", label: "Opus 5.6 high", options: { effort: "high" } },
+      gemini: { providerInstanceId: "antigravity", model: "gemini-5-neon", label: "Gemini 5 Neon high", options: { thought_level: "high" } },
+    },
+    decision: {
+      model: "fable",
+      why: "Fable is on pace",
+      held: false,
+      claude: {
+        model: "fable",
+        available: true,
+        why: "Fable is on pace",
+        wait: null,
+        target: { providerInstanceId: "claudeAgent", model: "claude-fable-5-2", label: "Fable 5.2 high", options: { effort: "high" } },
+      },
+      gemini: {
+        available: true,
+        drained: false,
+        why: "Gemini has capacity",
+        wait: null,
+        target: { providerInstanceId: "antigravity", model: "gemini-5-neon", label: "Gemini 5 Neon high", options: { thought_level: "high" } },
+      },
+    },
+  };
+
+  it("lets Claude rejoin automatically when on pace and uses Gemini for fan-out lanes", () => {
+    const budget = interpretBudget(claudeFableBothOk);
+    const item = makeItem({ preferredTeammate: "auto" });
+
+    const lane0 = selectTeammate(item, budget, 0);
+    assert.equal(lane0.runnable, true);
+    assert.equal(lane0.teammate, "claude");
+    assert.equal(lane0.model, "claude-fable-5-2");
+    assert.equal(lane0.codexStartCheckRequired, false);
+
+    const lane2 = selectTeammate(item, budget, 2);
+    assert.equal(lane2.runnable, true);
+    assert.equal(lane2.teammate, "gemini");
+    assert.equal(lane2.model, "gemini-5-neon");
+    assert.equal(lane2.codexStartCheckRequired, true);
+
+    // Opus (ahead of pace): Claude leads at activeLanes=0, Gemini fans out at activeLanes>=1
+    const opusBudget = interpretBudget({
+      source: "live",
+      decision: {
+        model: "opus",
+        held: false,
+        why: "ahead of pace",
+        claude: { model: "opus", available: true, why: "ahead of pace", target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } } },
+        gemini: { available: true, drained: false, why: "Gemini has capacity", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
+      },
+    });
+    assert.equal(selectTeammate(item, opusBudget, 0).teammate, "claude");
+    assert.equal(selectTeammate(item, opusBudget, 1).teammate, "gemini");
+
+    // Gemini drained -> Claude failover for both preferredTeammate="gemini" and "auto"
+    const geminiDrainedBudget = interpretBudget({
+      source: "live",
+      decision: {
+        model: "fable",
+        held: false,
+        why: "on pace",
+        claude: { model: "fable", available: true, why: "on pace", target: { providerInstanceId: "claudeAgent", model: "claude-fable-5-2", label: "Fable 5.2 high", options: { effort: "high" } } },
+        gemini: { available: false, drained: true, why: "Gemini 5-hour limit is spent", wait: { until: 7000 }, target: null },
+      },
+    });
+    assert.equal(selectTeammate(makeItem({ preferredTeammate: "gemini" }), geminiDrainedBudget, 2).teammate, "claude");
+    assert.equal(selectTeammate(makeItem({ preferredTeammate: "auto" }), geminiDrainedBudget, 3).teammate, "claude");
+
+    // Banked reset pending owner redeem (!held) -> routes to Opus until redeemed
+    const redeemNotHeld = interpretBudget({
+      source: "live",
+      decision: {
+        model: "fable",
+        held: false,
+        redeem: { id: "r1", kind: "fable" },
+        why: "the fable reset refills Fable",
+      },
+    });
+    assert.equal(redeemNotHeld.claude.available, true);
+    assert.equal(redeemNotHeld.claude.modelKey, "opus");
+    assert.equal(redeemNotHeld.claude.target.model, "claude-opus-5-5");
+  });
+
+  it("fails over to Gemini when Claude is spent and returns wait only when both are drained", () => {
+    const claudeSpentGeminiOk = interpretBudget({
+      source: "t3",
+      decision: {
+        model: "gemini",
+        why: "the week is spent; Gemini has capacity",
+        held: true,
+        claude: { model: "wait", available: false, why: "the week is spent", wait: { until: 2000 }, target: null },
+        gemini: {
+          available: true,
+          drained: false,
+          why: "Gemini has capacity",
+          wait: null,
+          target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+        },
+      },
+    });
+
+    const autoChoice = selectTeammate(makeItem({ preferredTeammate: "auto" }), claudeSpentGeminiOk, 0);
+    assert.equal(autoChoice.runnable, true);
+    assert.equal(autoChoice.teammate, "gemini");
+
+    const claudeOnlyChoice = selectTeammate(makeItem({ preferredTeammate: "claude" }), claudeSpentGeminiOk, 0);
+    assert.equal(claudeOnlyChoice.runnable, false);
+    assert.equal(claudeOnlyChoice.waitUntil, 2000);
+
+    const externalChoice = selectTeammate(
+      makeItem({ repo: "external-org/dep", preferredTeammate: "auto" }),
+      claudeSpentGeminiOk,
+      0,
+    );
+    assert.equal(externalChoice.runnable, false);
+
+    const bothDrained = interpretBudget({
+      source: "t3",
+      decision: {
+        model: "wait",
+        why: "both Claude and Gemini are spent",
+        held: true,
+        claude: { model: "wait", available: false, why: "the week is spent", wait: { until: 5000 }, target: null },
+        gemini: { available: false, drained: true, why: "Gemini 5-hour limit is spent", wait: { until: 3000 }, target: null },
+      },
+    });
+    const waitChoice = selectTeammate(makeItem({ preferredTeammate: "auto" }), bothDrained, 0);
+    assert.equal(waitChoice.runnable, false);
+    assert.equal(waitChoice.waitUntil, 3000);
+  });
+
+  it("waits when Claude is drained and Gemini cache is explicitly missing/stale, and sanitizes banned models", () => {
+    const claudeSpentGeminiUnknown = interpretBudget({
+      source: "t3",
+      decision: {
+        model: "wait",
+        why: "the week is spent",
+        held: true,
+        claude: { model: "wait", available: false, why: "the week is spent", wait: { until: 9000 }, target: null },
+        gemini: { available: null, drained: null, why: "Gemini usage unknown", wait: null, target: null },
+      },
+    });
+    const res = selectTeammate(makeItem(), claudeSpentGeminiUnknown, 0);
+    assert.equal(res.runnable, false);
+    assert.equal(res.waitUntil, 9000);
+
+    // Banned models/low effort sanitized back to flagship defaults
+    const sanitized = interpretBudget({
+      source: "live",
+      models: {
+        opus: { providerInstanceId: "claudeAgent", model: "claude-sonnet-4-5", options: { effort: "low" } },
+        gemini: { providerInstanceId: "antigravity", model: "gemini-4-flash", options: { thought_level: "high" } },
+      },
+      decision: {
+        model: "opus",
+        held: false,
+        why: "ahead of pace",
+      },
+    });
+    assert.equal(sanitized.claude.target.model, "claude-opus-5-5");
+    assert.equal(sanitized.claude.target.options.effort, "high");
+    assert.equal(sanitized.gemini.target.model, "gemini-4-neon");
+  });
+
+  it("supports legacy model-budget.mjs output and exit-1 JSON with healthy Gemini", () => {
+    const legacySpent = interpretBudget({
+      source: "cache",
+      decision: { model: "wait", why: "the week is spent", held: true, wait: { until: 8000 } },
+    });
+    assert.equal(legacySpent.claude.available, false);
+    assert.equal(legacySpent.gemini.available, true);
+
+    const exit1WithGemini = loadLiveBudget("unused", () => ({
+      status: 1,
+      stdout: JSON.stringify({
+        error: "no Claude sign-in found",
+        geminiStatus: {
+          available: true,
+          drained: false,
+          why: "Gemini has capacity",
+          wait: null,
+          target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+        },
+      }),
+      stderr: "",
+      error: null,
+    }));
+    assert.equal(exit1WithGemini.claude.available, false);
+    assert.equal(exit1WithGemini.gemini.available, true);
+  });
+});
+
+describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
+  it("picks highest-priority unblocked non-overlapping slice and respects maxLanes cap", () => {
+    const queue = makeQueue([
+      makeItem({ id: "dep-root", status: "in-progress", priority: 5, areas: ["area/root"], ownedFiles: ["scripts/root.mjs"] }),
+      makeItem({ id: "blocked-by-dep", dependsOn: ["dep-root"], priority: 1, areas: ["area/blocked"], ownedFiles: ["scripts/blocked.mjs"] }),
+      makeItem({ id: "overlapping", priority: 2, areas: ["area/busy"], ownedFiles: ["scripts/busy.mjs"] }),
+      makeItem({ id: "low-prio", priority: 50, areas: ["area/low"], ownedFiles: ["scripts/low.mjs"] }),
+      makeItem({ id: "high-prio", priority: 10, areas: ["area/high"], ownedFiles: ["scripts/high.mjs"] }),
+    ]);
+
+    const budget = interpretBudget({
+      source: "live",
+      decision: { model: "wait", held: true, why: "week spent" },
+    });
+
+    const picked = pickNextSlice({
+      queue,
+      maxLanes: 4,
+      activeLanes: 1,
+      boardClaims: [{ chat: "chat-1", repo: "TOKYO-BEANS/claude-cookbook", areas: ["area/busy"], files: [] }],
+      budget,
+    });
+    assert.equal(picked.action, "launch");
+    assert.equal(picked.item.id, "high-prio");
+    assert.equal(picked.launchHint.omitDelegatedFrom, true);
+    assert.equal(picked.launchHint.startFromOrigin, true);
+    assert.equal(picked.launchHint.codexStartCheckRequired, true);
+    assert.equal(picked.skipped.length, 2);
+
+    const capped = pickNextSlice({ queue, maxLanes: 2, activeLanes: 2, boardClaims: [], budget });
+    assert.equal(capped.action, "cap-reached");
+    assert.equal(capped.item, null);
+  });
+
+  it("handles mark, add (without clobbering existing items), status, and unknown flags via CLI", () => {
+    withTempDir((dir) => {
+      const queuePath = join(dir, "docs", "work-queue.json");
+      const boardPath = join(dir, "board.json");
+      const budgetPath = join(dir, "budget.json");
+
+      // Bootstrap new queue with add --init
+      const add1 = runCli(
+        [
+          "add",
+          "--init",
+          "--file",
+          queuePath,
+          "--id",
+          "first-slice",
+          "--title",
+          "First slice",
+          "--repo",
+          "TOKYO-BEANS/claude-cookbook",
+          "--areas",
+          "cookbook/first",
+          "--files",
+          "scripts/first.mjs",
+          "--priority",
+          "20",
+          "--brief",
+          "Ship first slice.",
+          "--json",
+        ],
+        { cwd: dir },
+      );
+      assert.equal(add1.code, 0, add1.out);
+
+      // Append second slice without clobbering first
+      const add2 = runCli(
+        [
+          "add",
+          "--file",
+          queuePath,
+          "--id",
+          "second-slice",
+          "--title",
+          "Second slice",
+          "--repo",
+          "TOKYO-BEANS/claude-cookbook",
+          "--areas",
+          "cookbook/second",
+          "--depends-on",
+          "first-slice",
+          "--priority",
+          "10",
+          "--brief",
+          "Ship second slice after first.",
+          "--json",
+        ],
+        { cwd: dir },
+      );
+      assert.equal(add2.code, 0, add2.out);
+      assert.equal(JSON.parse(add2.out).total, 2);
+
+      // Reject duplicate ID without clobbering file
+      const dupAdd = runCli(
+        [
+          "add",
+          "--file",
+          queuePath,
+          "--id",
+          "first-slice",
+          "--title",
+          "Dup",
+          "--repo",
+          "TOKYO-BEANS/claude-cookbook",
+          "--areas",
+          "cookbook/dup",
+          "--brief",
+          "Dup.",
+        ],
+        { cwd: dir },
+      );
+      assert.equal(dupAdd.code, 1);
+
+      // Status reports 2 ready, 1 unblocked
+      const statusRes = runCli(["status", "--file", queuePath, "--json"], { cwd: dir });
+      assert.equal(statusRes.code, 0, statusRes.out);
+      const statusJson = JSON.parse(statusRes.out);
+      assert.equal(statusJson.counts.ready, 2);
+      assert.equal(statusJson.counts.readyUnblocked, 1);
+
+      // Mark first-slice done -> second-slice unblocks
+      const markRes = runCli(["mark", "first-slice", "done", "--file", queuePath, "--note", "Merged PR", "--json"], {
+        cwd: dir,
+      });
+      assert.equal(markRes.code, 0, markRes.out);
+      assert.equal(JSON.parse(markRes.out).item.note, "Merged PR");
+
+      writeFileSync(boardPath, JSON.stringify({ claims: [] }), "utf8");
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          source: "live",
+          decision: {
+            model: "opus",
+            held: false,
+            why: "ahead of pace",
+            claude: {
+              model: "opus",
+              available: true,
+              why: "ahead of pace",
+              target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+            },
+            gemini: {
+              available: true,
+              drained: false,
+              why: "Gemini has capacity",
+              target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+            },
+          },
+        }),
+        "utf8",
+      );
+
+      const nextRes = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--max-lanes", "4", "--json"],
+        { cwd: dir },
+      );
+      assert.equal(nextRes.code, 0, nextRes.out);
+      const nextJson = JSON.parse(nextRes.out);
+      assert.equal(nextJson.action, "launch");
+      assert.equal(nextJson.item.id, "second-slice");
+      assert.equal(nextJson.teammate.teammate, "claude");
+
+      // Unknown flag and __proto__ rejected
+      const badFlag = runCli(["next", "--file", queuePath, "--bogus-flag", "1"], { cwd: dir });
+      assert.equal(badFlag.code, 1);
+      assert.match(badFlag.out, /unknown flag --bogus-flag/);
+      const protoFlag = runCli(["next", "--file", queuePath, "--__proto__", "1"], { cwd: dir });
+      assert.equal(protoFlag.code, 1);
+      assert.match(protoFlag.out, /unknown flag --__proto__/);
+
+      // Clear note via --clear-note, test validate & --now, and verify idle/wait actions
+      const clearNote = runCli(["mark", "first-slice", "done", "--file", queuePath, "--clear-note", "--json"], { cwd: dir });
+      assert.equal(clearNote.code, 0, clearNote.out);
+      assert.equal(JSON.parse(clearNote.out).item.note, undefined);
+
+      const valRes = runCli(["validate", "--file", queuePath, "--json"], { cwd: dir });
+      assert.equal(valRes.code, 0);
+      assert.equal(JSON.parse(valRes.out).ok, true);
+
+      // Mark second-slice done -> action: idle
+      assert.equal(runCli(["mark", "second-slice", "done", "--file", queuePath], { cwd: dir }).code, 0);
+      const idleRes = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--now", "2026-12-09T14:00:00Z", "--json"],
+        { cwd: dir },
+      );
+      assert.equal(idleRes.code, 0);
+      assert.equal(JSON.parse(idleRes.out).action, "idle");
+    });
+  });
+
+  it("counts unclaimed in-progress queue items toward lanes and blocks overlapping ready slices", () => {
+    const queue = makeQueue([
+      makeItem({ id: "active-slice", status: "in-progress", areas: ["cookbook/shared"], ownedFiles: ["scripts/a.mjs"] }),
+      makeItem({ id: "overlapping-ready", status: "ready", areas: ["cookbook/shared/sub"], ownedFiles: ["scripts/b.mjs"] }),
+      makeItem({ id: "disjoint-ready", status: "ready", areas: ["cookbook/other"], ownedFiles: ["scripts/c.mjs"] }),
+    ]);
+    const budget = interpretBudget({ source: "live", decision: { model: "wait", held: true, why: "week spent" } });
+    // Even with empty board claims (e.g. board unreachable), in-progress item counts as 1 lane and blocks overlap
+    const picked = pickNextSlice({ queue, maxLanes: 4, boardClaims: [], budget });
+    assert.equal(picked.activeLanes, 1);
+    assert.equal(picked.action, "launch");
+    assert.equal(picked.item.id, "disjoint-ready");
+    assert.equal(picked.skipped.length, 1);
+    assert.equal(picked.skipped[0].id, "overlapping-ready");
+
+    // When active board claim ALREADY matches active-slice, it is NOT double-counted
+    const withBoard = pickNextSlice({
+      queue,
+      maxLanes: 4,
+      boardClaims: [{ chat: "chat-1", repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/shared"], files: [] }],
+      budget,
+    });
+    assert.equal(withBoard.activeLanes, 1);
+  });
+
+  it("surfaces a warning when live board.mjs is unreachable (exit 2)", () => {
+    const live = loadLiveBoard("unused", () => ({ status: 2, stdout: "", stderr: "", error: null }));
+    assert.deepEqual(live.active, []);
+    assert.match(live.warning, /board\.mjs unreachable/);
+
+    const status = buildStatusReport(makeQueue([makeItem({ status: "done" })]));
+    assert.equal(status.counts.done, 1);
+    assert.equal(status.counts.ready, 0);
+  });
+});

@@ -1,0 +1,103 @@
+{
+  "schemaVersion": 1,
+  "description": "Generic cross-repo capability promotions for TOKYO-BEANS/claude-cookbook (public repository — never add private client, product, or private repository names).",
+  "defaultMaxLanes": 4,
+  "items": [
+    {
+      "id": "shared-visual-judge-failover",
+      "title": "Reusable visual and UI-rules judge runner with Claude/Gemini failover",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "priority": 10,
+      "areas": [
+        "cookbook/visual-judge",
+        "cookbook/ui-rules"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+        "scripts/visual-judge.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Build a reusable zero-dependency visual and UI-rules judge runner in Cookbook with newest-flagship Claude/Gemini failover (reading model-budget.mjs) so repositories stop duplicating per-repo judge scripts while strictly preserving each repository's recorded live-site visual-check stop/approval gate."
+    },
+    {
+      "id": "shared-speed-budget-gates",
+      "title": "Reusable Lighthouse lab speed and build-output budget check scripts",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "priority": 20,
+      "areas": [
+        "cookbook/speed-budgets",
+        "cookbook/bundle-budgets"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/speed-budget.mjs",
+        "plugins/cookbook/skills/cookbook/scripts/build-budget.mjs",
+        "scripts/speed-budget.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Extract reusable Lighthouse lab speed budget checks and build-output bundle, font, and allowed-host budget checks into Cookbook with configurable per-repo JSON thresholds and unit tests."
+    },
+    {
+      "id": "shared-secure-env-guard",
+      "title": "Reusable .env* to OS keyring migration and fail-closed --check helper",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "priority": 30,
+      "areas": [
+        "cookbook/secure-env",
+        "cookbook/keyring-guard"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/secure-env.mjs",
+        "scripts/secure-env.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Provide one reusable Cookbook helper to migrate plaintext .env* secrets into the OS keyring (GNOME Keyring / secret-tool) and run a fail-closed --check guard that exits non-zero whenever plaintext secret files exist."
+    },
+    {
+      "id": "shared-atomic-io-helper",
+      "title": "Reusable hardened O_EXCL/O_NOFOLLOW, fchmodSync, bounded regular-file I/O helper",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "priority": 40,
+      "areas": [
+        "cookbook/atomic-io"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs",
+        "scripts/atomic-io.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Publish a shared zero-dependency Node 24+ hardened I/O module (O_EXCL, O_NOFOLLOW, fchmodSync, fsync, atomic rename, bounded regular-file reads) reusable across Cookbook and other Node repositories, with thorough symlink and size-cap unit tests."
+    },
+    {
+      "id": "shared-repo-blueprint-templates",
+      "title": "Reusable templates and recipes for Vision Boards, TRAPS.md, and approved-copy checks",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "priority": 50,
+      "areas": [
+        "cookbook/repo-blueprints",
+        "cookbook/vision-board-template"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/recipes/repo-blueprints.md",
+        "plugins/cookbook/skills/cookbook/scripts/approved-copy-check.mjs",
+        "scripts/approved-copy-check.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Add compressed Cookbook templates and a reusable script for modular Vision Boards (Markdown + HTML), domain TRAPS.md gotcha guides, and deterministic approved-copy verification checks across repositories."
+    }
+  ]
+}

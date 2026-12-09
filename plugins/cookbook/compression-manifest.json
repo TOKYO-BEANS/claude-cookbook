@@ -238,11 +238,11 @@
       "updated_at": "2026-12-03"
     },
     "skills/cookbook/recipes/board.md": {
-      "compressed_sha": "b76fec71d7772f31",
-      "bytes": 3770,
-      "est_tokens": 943,
+      "compressed_sha": "826e3a21fade35e8",
+      "bytes": 3952,
+      "est_tokens": 988,
       "audited": true,
-      "updated_at": "2026-12-05"
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/build-principles.md": {
       "compressed_sha": "ce4042ebc5486273",
@@ -894,6 +894,13 @@
       "est_tokens": 412,
       "audited": true,
       "updated_at": "2026-12-03"
+    },
+    "skills/cookbook/recipes/work-queue.md": {
+      "compressed_sha": "24b627a2e288e98e",
+      "bytes": 6516,
+      "est_tokens": 1629,
+      "audited": true,
+      "updated_at": "2026-12-09"
     },
     "skills/cookbook/recipes/workflows.md": {
       "compressed_sha": "c3d2cce74b97cb58",
