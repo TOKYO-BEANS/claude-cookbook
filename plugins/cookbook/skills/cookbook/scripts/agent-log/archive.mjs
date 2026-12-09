@@ -8,7 +8,7 @@
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 import { maskText, shapesIn } from "../agentshield/sanitize.mjs";
@@ -181,10 +181,23 @@ function* sourceFiles(source) {
   }
 }
 
+function ensurePrivateDir(dir, stopAt) {
+  const stop = resolve(stopAt);
+  const target = resolve(dir);
+  const rel = relative(stop, target);
+  if (rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(`archive path escapes destination: ${dir}`);
+  }
+  mkdirSync(target, { recursive: true, mode: 0o700 });
+  for (let cur = target; ; cur = dirname(cur)) {
+    chmodSync(cur, 0o700);
+    if (cur === stop || cur === dirname(cur)) break;
+  }
+}
+
 /** Copies each new or grown transcript. Returns { copied, skipped, bytesIn, bytesOut, counts }. */
 export function archiveAll({ sources = defaultSources(), dest = defaultDest() } = {}) {
-  mkdirSync(dest, { recursive: true, mode: 0o700 });
-  chmodSync(dest, 0o700);
+  ensurePrivateDir(dest, dest);
   const indexPath = join(dest, "index.json");
   const index = existsSync(indexPath) ? JSON.parse(readFileSync(indexPath, "utf8")) : {};
   const result = { copied: 0, skipped: 0, bytesIn: 0, bytesOut: 0, counts: {} };
@@ -194,8 +207,7 @@ export function archiveAll({ sources = defaultSources(), dest = defaultDest() } 
       if (index[key]?.size === size && index[key]?.mtimeMs === mtimeMs) { result.skipped += 1; continue; }
       const packed = zstdCompressSync(Buffer.from(cleanTranscript(readFileSync(file, "utf8"), result.counts)));
       const out = join(dest, `${key}.zst`);
-      mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
-      chmodSync(dirname(out), 0o700);
+      ensurePrivateDir(dirname(out), dest);
       writeFileSync(`${out}.tmp`, packed, { mode: 0o600 });
       renameSync(`${out}.tmp`, out);
       index[key] = { size, mtimeMs, archivedAt: new Date().toISOString() };

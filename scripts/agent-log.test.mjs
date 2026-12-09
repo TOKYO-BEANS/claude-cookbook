@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
 import { archiveAll, cleanTranscript, defaultSources, discoverAntigravitySources, parseArgs, scopeForRoot } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/archive.mjs";
 import { resolveArchive, run } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/agent-log-nightly.mjs";
-import { LONG_REPLY_CHARS, archivedSessions, buildDigest, digestParts, replyLengthStats, sessionSignals, signature } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
+import { LONG_REPLY_CHARS, STANDING_DIRECTIVE_PATTERNS, archivedSessions, buildDigest, digestParts, matchStandingDirectives, replyLengthStats, sessionSignals, signature, standingDirectives } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { shapesIn } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
 
 // Built at run time so no credential shape sits in this file.
@@ -378,7 +378,7 @@ test("parseArgs parses --dest and repeated --antigravity-root without swallowing
   assert.deepEqual(parseArgs(["--dest"]), { dest: undefined, antigravityRoots: [] });
 });
 
-test("digest parses archived Antigravity sessions alongside Claude while staying compatible with Codex archives", () => {
+test("digest parses archived Claude, Antigravity, and Codex sessions with provider tags and standing directives", () => {
   const home = mkdtempSync(join(tmpdir(), "agent-log-digest-"));
   try {
     // 1. Claude session
@@ -387,14 +387,44 @@ test("digest parses archived Antigravity sessions alongside Claude while staying
     writeFileSync(join(claudeProj, "claudes1.jsonl"), [
       assistant([{ type: "tool_use", id: "t1", name: "edit_file", input: {} }], { id: "cm1" }),
       user([{ type: "tool_result", tool_use_id: "t1", is_error: true, content: "Target not found in /tmp/demo/a.mjs at line 10" }]),
-      user("please fix the build"),
+      user("please fix the build and make sure tests always run"),
+      user("[T3 Code: the agent in T3 thread \"abc\" sent this message, not the user.] Never ignore this automated brief"),
+      user("Update on pull request #99 (https://github.com/org/repo/pull/99), which T3 Code is watching for you: always check"),
+      user("Pull request #99 (https://github.com/org/repo/pull/99) was merged into main by user as abc1234, so T3 Code stopped watching it."),
+      user("Delegated task node:delegated-task:123 (Run check) [completed]: Always clean up"),
+      user("Tool loaded."),
       assistant([{ type: "text", text: "Fixed and verified." }], { id: "cm2" }),
     ].join("\n"));
 
-    // 2. Codex session (archived, ignored gracefully by digest)
-    const codexDir = join(home, ".codex", "sessions", "2026");
+    // 2. Codex sessions (rollout JSONL with session_meta, tool error, event_msg + response_item dedupe, subagent skip, and unknown event)
+    const codexDir = join(home, ".codex", "sessions", "2026", "12", "08");
     mkdirSync(codexDir, { recursive: true });
-    writeFileSync(join(codexDir, "codex1.jsonl"), JSON.stringify({ type: "event", message: "hello" }));
+    writeFileSync(join(codexDir, "rollout-2026-12-08T10-00-00-codex01-uuid.jsonl"), [
+      JSON.stringify({ timestamp: "2026-12-08T10:00:00Z", type: "session_meta", payload: { id: "codex01-uuid", cwd: "/home/agent/Desktop/demo-codex/" } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:01Z", type: "event_msg", payload: { type: "user_message", message: "Remember to never skip CI checks" } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:01Z", type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>ctx</environment_context>\nRemember to never skip CI checks" }] } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:02Z", type: "response_item", payload: { type: "function_call", name: "run_command", call_id: "c1", arguments: "{}" } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:03Z", type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: JSON.stringify({ output: "Command exited with code 1.\n\nCommand output:\nmissing script", metadata: { exit_code: 1 } }) } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:04Z", type: "response_item", payload: { type: "function_call", name: "run_command", call_id: "c2", arguments: "{}" } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:05Z", type: "response_item", payload: { type: "function_call_output", call_id: "c2", output: JSON.stringify({ output: "all green", metadata: { exit_code: 0 } }) } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:06Z", type: "response_item", payload: { type: "message", role: "assistant", phase: "commentary", content: [{ type: "output_text", text: "Checking now." }] } }),
+      JSON.stringify({ timestamp: "2026-12-08T10:00:07Z", type: "response_item", payload: { type: "message", role: "assistant", phase: "final_answer", content: [{ type: "output_text", text: "Codex verification passed." }] } }),
+      JSON.stringify({ type: "event", message: "unknown legacy line tolerated" }),
+    ].join("\n"));
+    // Second Codex rollout (no session_meta.id -> stripped from rollout-timestamp prefix) + Codex subagent rollout (skipped).
+    writeFileSync(join(codexDir, "rollout-2026-12-08T11-00-00-codex02-uuid.jsonl"), [
+      JSON.stringify({ timestamp: "2026-12-08T11:00:00Z", type: "event_msg", payload: { type: "user_message", message: "Always verify rollout ids" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:01Z", type: "response_item", payload: { type: "local_shell_call", name: "shell", call_id: "ls1" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:02Z", type: "response_item", payload: { type: "local_shell_call_output", call_id: "ls1", output: "Exit code: 2\nOutput:\ncodex-only fail" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:03Z", type: "response_item", payload: { type: "local_shell_call", name: "shell", call_id: "ls2" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:04Z", type: "response_item", payload: { type: "local_shell_call_output", call_id: "ls2", output: "Exit code: 0\nOutput:\nCommand exited with code 1." } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:05Z", type: "response_item", payload: { type: "function_call", name: "shell", call_id: "ls3" } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:00:06Z", type: "response_item", payload: { type: "function_call_output", call_id: "ls3", output: JSON.stringify({ output: "Command exited with code 1." }) } }),
+    ].join("\n"));
+    writeFileSync(join(codexDir, "rollout-2026-12-08T11-30-00-codexsub-uuid.jsonl"), [
+      JSON.stringify({ timestamp: "2026-12-08T11:30:00Z", type: "session_meta", payload: { id: "codexsub-uuid", source: { subagent: { parent_id: "codex01-uuid" } } } }),
+      JSON.stringify({ timestamp: "2026-12-08T11:30:01Z", type: "event_msg", payload: { type: "user_message", message: "Never show subagent prompt" } }),
+    ].join("\n"));
 
     // 3. Two Antigravity sessions sharing a recurring edit_file error and run_command exit error
     const brain = join(home, ".t3", "userdata", "providers", "antigravity", "abc1234567890def0123456789abcdef", "antigravity-acp", "brain");
@@ -405,13 +435,19 @@ test("digest parses archived Antigravity sessions alongside Claude while staying
         type: "USER_INPUT",
         source: "USER_EXPLICIT",
         created_at: "2026-12-08T09:00:00Z",
-        content: "<USER_REQUEST><t3_code_instructions>Boilerplate mentions <user_request> tags</t3_code_instructions>\n<user_request>Update parser tests</user_request><runtime_info>meta</runtime_info></USER_REQUEST>",
+        content: "<USER_REQUEST><t3_code_instructions>Boilerplate mentions <user_request> tags</t3_code_instructions>\n<user_request>Update parser tests; from now on don't repeat this setup</user_request><runtime_info>meta</runtime_info></USER_REQUEST>",
       }),
       agRecord({
         type: "USER_INPUT",
         source: "USER_EXPLICIT",
         created_at: "2026-12-08T09:00:00Z",
         content: "The following is a <SYSTEM_MESSAGE> not actually sent by the user.",
+      }),
+      agRecord({
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        created_at: "2026-12-08T09:00:00Z",
+        content: "<USER_REQUEST><user_request>[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.] Always do X</user_request></USER_REQUEST>",
       }),
       agRecord({
         type: "PLANNER_RESPONSE",
@@ -442,34 +478,136 @@ test("digest parses archived Antigravity sessions alongside Claude while staying
 
     const dest = join(home, "archive");
     const archived = archiveAll({ sources: defaultSources(home), dest });
-    assert.equal(archived.copied, 4);
+    assert.equal(archived.copied, 6);
 
     const sessions = [...archivedSessions(dest, 0)];
-    assert.equal(sessions.length, 3, "Claude + 2 Antigravity sessions parsed; Codex skipped cleanly");
+    assert.equal(sessions.length, 5, "Claude + 2 Antigravity + 2 Codex sessions parsed; Codex subagent skipped");
+
+    const cl = sessions.find((s) => s.session === "claudes1");
+    assert.ok(cl);
+    assert.equal(cl.provider, "claude");
+    assert.deepEqual(cl.owner, ["please fix the build and make sure tests always run"]);
+    assert.deepEqual(cl.directives.map((d) => d.triggers), [["make sure", "always"]]);
+
+    const cx = sessions.find((s) => s.session === "codex01-uuid");
+    assert.ok(cx);
+    assert.equal(cx.provider, "codex");
+    assert.equal(cx.project, "demo-codex");
+    assert.deepEqual(cx.owner, ["Remember to never skip CI checks"]);
+    assert.deepEqual(cx.errors.map((e) => e.tool), ["run_command"]);
+    assert.equal(cx.replies.length, 1);
+    assert.equal(cx.replies[0].preview, "Codex verification passed.");
+    assert.deepEqual(cx.directives.map((d) => d.triggers), [["remember", "never"]]);
+
+    const cx2 = sessions.find((s) => s.session === "codex02-uuid");
+    assert.ok(cx2);
+    assert.equal(cx2.provider, "codex");
+    assert.equal(cx2.project, "codex");
+    assert.deepEqual(cx2.owner, ["Always verify rollout ids"]);
+    assert.deepEqual(cx2.errors.map((e) => e.tool), ["shell"], "exit-0 plain text and exitless JSON do not false-positive");
 
     const ag1 = sessions.find((s) => s.session === "agconv01-uuid");
     assert.ok(ag1);
+    assert.equal(ag1.provider, "antigravity");
     assert.equal(ag1.project, "antigravity/abc12345");
-    assert.deepEqual(ag1.owner, ["Update parser tests"]);
+    assert.deepEqual(ag1.owner, ["Update parser tests; from now on don't repeat this setup"]);
     assert.deepEqual(ag1.errors.map((e) => e.tool), ["edit_file", "run_command"]);
     assert.equal(ag1.replies.length, 1);
     assert.equal(ag1.replies[0].chars, longReply.length);
+    assert.deepEqual(ag1.directives.map((d) => d.triggers), [["from now on", "don't repeat"]]);
 
     const ag2 = sessions.find((s) => s.session === "agconv02-uuid");
     assert.ok(ag2);
+    assert.equal(ag2.provider, "antigravity");
     assert.deepEqual(ag2.owner, ["Run verification suite"]);
     assert.deepEqual(ag2.errors.map((e) => e.tool), ["run_command"]);
     assert.equal(ag2.replies.length, 1);
+    assert.equal(ag2.directives.length, 0);
 
     const md = buildDigest(sessions, { days: 7, now: Date.parse("2026-12-08T12:00:00Z") });
-    // edit_file error clusters across Claude + Antigravity; run_command clusters across both Antigravity sessions.
+    assert.match(md, /5 sessions \(claude: 1, antigravity: 2, codex: 2\)/);
+    // edit_file error clusters across Claude + Antigravity; run_command clusters across Antigravity + Codex.
     assert.match(md, /2 sessions, 2 times.*edit_file: target not found/);
-    assert.match(md, /2 sessions, 2 times.*run_command: command exited with code #/);
-    assert.match(md, /3 owner-facing replies:/);
-    assert.match(md, /antigravity\/abc12345 agconv01/);
-    assert.match(md, /- Update parser tests/);
+    assert.match(md, /3 sessions, 3 times.*run_command: command exited with code #/);
+    assert.match(md, /4 owner-facing replies:/);
+    assert.match(md, /`antigravity\/abc12345 agconv01` \[antigravity\]/);
+    assert.match(md, /## Owner standing directives \(never-repeat-yourself check\)/);
+    assert.match(md, /4 candidate standing directives across 4 sessions/);
+    assert.match(md, /\[claude\] `demo-proj claudes1` \(make sure, always\): please fix the build and make sure tests always run/);
+    assert.match(md, /\[codex\] `demo-codex codex01-` \(remember, never\): Remember to never skip CI checks/);
+    assert.match(md, /\[codex\] `codex codex02-` \(always\): Always verify rollout ids/);
+    assert.match(md, /\[antigravity\] `antigravity\/abc12345 agconv01` \(from now on, don't repeat\): Update parser tests/);
+    assert.match(md, /\[antigravity\] antigravity\/abc12345 agconv01/);
+    assert.match(md, /\[codex\] demo-codex codex01-/);
     assert.match(md, /- Run verification suite/);
     assert.doesNotMatch(md, /Boilerplate instructions/);
+    assert.doesNotMatch(md, /automated brief/);
+    assert.doesNotMatch(md, /Always do X/);
+    assert.doesNotMatch(md, /Never show subagent prompt/);
+    assert.doesNotMatch(md, /rollout-/);
+
+    // Recurring error across 2 Codex sessions sharing a prefix still clusters when full session IDs differ.
+    const twoCodexMd = buildDigest([
+      { provider: "codex", project: "p", session: "samepref-1111", start: "2026-12-08", errors: [{ tool: "shell", text: "Exit code: 2", sig: signature("shell", "Exit code: 2") }], owner: [] },
+      { provider: "codex", project: "p", session: "samepref-2222", start: "2026-12-08", errors: [{ tool: "shell", text: "Exit code: 2", sig: signature("shell", "Exit code: 2") }], owner: [] },
+    ], { days: 7, now: Date.parse("2026-12-08T12:00:00Z") });
+    assert.match(twoCodexMd, /2 sessions, 2 times.*shell: exit code: #/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("matchStandingDirectives and standingDirectives detect all standing-rule cues without false positives", () => {
+  assert.equal(STANDING_DIRECTIVE_PATTERNS.length, 6);
+  assert.deepEqual(matchStandingDirectives("Please make sure this always runs and remember never to skip it"), ["make sure", "always", "remember", "never"]);
+  assert.deepEqual(matchStandingDirectives("From now on do not repeat that mistake"), ["from now on", "don't repeat"]);
+  assert.deepEqual(matchStandingDirectives("Don’t repeat this prompt"), ["don't repeat"]);
+  assert.deepEqual(matchStandingDirectives("Fix the typo in README"), []);
+  assert.deepEqual(matchStandingDirectives(""), []);
+  assert.deepEqual(matchStandingDirectives(null), []);
+
+  // Fallback extraction when synthetic session objects omit precomputed `directives`.
+  const dirs = standingDirectives([
+    { provider: "claude", project: "p", session: "11111111", start: "2026-12-09T10:00:00Z", owner: ["always check mobile view", "ok thanks"] },
+    { provider: "codex", project: "q", session: "22222222", start: "2026-12-08T10:00:00Z", owner: ["make sure tests pass"] },
+  ]);
+  assert.equal(dirs.length, 2);
+  assert.equal(dirs[0].provider, "codex");
+  assert.deepEqual(dirs[0].triggers, ["make sure"]);
+  assert.equal(dirs[1].provider, "claude");
+  assert.deepEqual(dirs[1].triggers, ["always"]);
+});
+
+test("sessionSignals handles legacy Codex records, response_item user fallback, plain-text exit codes, and private intermediate dirs", () => {
+  const s = sessionSignals([
+    { timestamp: "2026-12-08T08:00:00Z", type: "message", role: "user", content: [{ type: "input_text", text: "# AGENTS.md instructions for /repo\n<INSTRUCTIONS>ignore</INSTRUCTIONS>" }] },
+    { timestamp: "2026-12-08T08:00:01Z", type: "message", role: "user", content: [{ type: "input_text", text: "<environment_context>cwd</environment_context>\nMake sure linting runs" }] },
+    { timestamp: "2026-12-08T08:00:02Z", type: "function_call", name: "shell", call_id: "fc1" },
+    { timestamp: "2026-12-08T08:00:03Z", type: "function_call_output", call_id: "fc1", output: "Exit code: 2\nWall time: 0.1s\nOutput:\nlint failed" },
+    { timestamp: "2026-12-08T08:00:03Z", type: "function_call", name: "exec_command", call_id: "fc2" },
+    { timestamp: "2026-12-08T08:00:03Z", type: "function_call_output", call_id: "fc2", output: JSON.stringify({ output: "", metadata: { exit_code: 1 } }) },
+    { timestamp: "2026-12-08T08:00:04Z", type: "event_msg", payload: { type: "agent_message", message: "Lint fixed." } },
+  ], { project: "codex", session: "legacy1" });
+  assert.equal(s.provider, "codex");
+  assert.deepEqual(s.owner, ["Make sure linting runs"]);
+  assert.deepEqual(s.errors.map((e) => e.tool), ["shell", "exec_command"]);
+  assert.equal(s.errors[1].text, "exit code 1");
+  assert.equal(s.replies.length, 1);
+  assert.equal(s.replies[0].preview, "Lint fixed.");
+  assert.deepEqual(s.directives.map((d) => d.triggers), [["make sure"]]);
+
+  const home = mkdtempSync(join(tmpdir(), "agent-log-perms-"));
+  try {
+    const dest = join(home, "archive");
+    mkdirSync(join(dest, "antigravity"), { recursive: true, mode: 0o755 });
+    const brain = join(home, "app", "brain");
+    writeAgTranscript(brain, "permconv1", [agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", content: "hi" })]);
+    archiveAll({ sources: [{ name: "antigravity", root: brain }], dest });
+    assert.equal(statSync(join(dest, "antigravity")).mode & 0o777, 0o700, "intermediate provider dir hardened to 0700");
+
+    // Containment guard refuses traversal source names before creating or chmodding outside dest.
+    const rawRoot = join(home, "raw");
+    mkdirSync(rawRoot, { recursive: true });
+    writeFileSync(join(rawRoot, "s1.jsonl"), user("hi"));
+    assert.throws(() => archiveAll({ sources: [{ name: "../escape", root: rawRoot }], dest }), /escapes destination/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

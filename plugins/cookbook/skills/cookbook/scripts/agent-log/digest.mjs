@@ -1,14 +1,14 @@
-// The weekly review's input (recipes/learning-loop.md): from the archived Claude Code and
-// Antigravity/Gemini sessions of the last N days, the signals a lesson is made of, in
-// Markdown files small enough for one read each: tool errors that came back in more than
-// one session, assistant reply-length outliers (recipes/owner-replies.md), and what the
-// owner typed.
+// The weekly review's input (recipes/learning-loop.md): from the archived Claude Code,
+// Antigravity/Gemini, and Codex sessions of the last N days, the signals a lesson is made
+// of, in Markdown files small enough for one read each: tool errors that came back in more
+// than one session, assistant reply-length outliers (recipes/owner-replies.md), owner
+// standing directives (never-repeat-yourself check), and what the owner typed.
 // A week too long for one file goes on in `<date>-2.md` and on, split between sessions; the
 // script prints every file's path. Nothing is cut away (a cut first lost three days).
-// It reads the archive (already masked), never ~/.claude or ~/.t3. No model takes part.
+// It reads the archive (already masked), never ~/.claude, ~/.t3, or ~/.codex. No model takes part.
 // Usage: node digest.mjs [--days 7] [--archive <folder>] [--out <file>]
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { defaultDest } from "./archive.mjs";
@@ -16,10 +16,26 @@ import { defaultDest } from "./archive.mjs";
 const DAY = 86_400_000;
 /** Review spotlight threshold (chars) for Weekly lessons — NOT a hard reply limit. */
 export const LONG_REPLY_CHARS = 1_500;
+/** Owner phrases that signal a standing rule or preference worth promoting across all teammates. */
+export const STANDING_DIRECTIVE_PATTERNS = [
+  { label: "make sure", re: /\bmake\s+sure\b/i },
+  { label: "always", re: /\balways\b/i },
+  { label: "remember", re: /\bremember\b/i },
+  { label: "never", re: /\bnever\b/i },
+  { label: "from now on", re: /\bfrom\s+now\s+on\b/i },
+  { label: "don't repeat", re: /\b(?:don['’]?t|do\s+not)\s+repeat\b/i },
+];
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 const oneLine = (s) => s.replace(/\s+/g, " ").trim();
 const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (b?.type === "text" ? b.text : "")).join("\n") : "");
+const codexTextOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.map((b) => (b && (b.type === "text" || b.type === "input_text" || b.type === "output_text") && typeof b.text === "string" ? b.text : "")).join("\n") : "");
 const pct = (sorted, q) => (sorted.length ? sorted[Math.max(0, Math.min(sorted.length - 1, Math.ceil(sorted.length * q) - 1))] : 0);
+
+/** Standing-directive cue labels matched in an owner message (deterministic, no model). */
+export function matchStandingDirectives(text) {
+  if (typeof text !== "string" || !text.trim()) return [];
+  return STANDING_DIRECTIVE_PATTERNS.filter(({ re }) => re.test(text)).map(({ label }) => label);
+}
 
 /** An error's signature: the same failure in other words (numbers, paths, ids, quoted values) counts as one. */
 export function signature(tool, text) {
@@ -32,7 +48,7 @@ export function signature(tool, text) {
   return `${tool}: ${clip(t, 140)}`;
 }
 
-const HARNESS_PREFIX = /^(<|\[Request interrupted|Caveat:|This session is being continued|The following is a <SYSTEM_MESSAGE>)/;
+const HARNESS_PREFIX = /^(<|\[Request interrupted|\[T3 Code:|\[User attached |Caveat:|This session is being continued|The following is a <SYSTEM_MESSAGE>|# AGENTS\.md instructions|Update on pull request #\d+|Pull request #\d+ \(|Delegated task node:|Note: the T3 server restarted,|Continue where you left off\. Your last turn was cut short,|The user linked .+ Pass environmentId |Tool loaded\.$)/;
 
 function stripTag(s, tag) {
   const open = `<${tag}>`, close = `</${tag}>`;
@@ -74,18 +90,113 @@ function extractCommandExitError(content) {
   return "";
 }
 
-/** Signals of one session's records: { project, session, start, errors: [{tool, text, sig}], owner: [text], replies: [{chars, lines, preview}] }. */
-export function sessionSignals(records, { project = "", session = "" } = {}) {
+function extractCodexToolError(output) {
+  if (output && typeof output === "object") {
+    const code = output.metadata?.exit_code ?? output.exit_code;
+    if (typeof code === "number" && code !== 0) {
+      const text = typeof output.output === "string" ? output.output.trim() : "";
+      return text || `exit code ${code}`;
+    }
+    return "";
+  }
+  if (typeof output !== "string") return "";
+  const trimmed = output.trim();
+  if (!trimmed) return "";
+  if (trimmed.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object") {
+        const code = parsed.metadata?.exit_code ?? parsed.exit_code;
+        if (typeof code === "number" && code !== 0) {
+          const text = typeof parsed.output === "string" ? parsed.output.trim() : "";
+          return text || `exit code ${code}`;
+        }
+        return "";
+      }
+    } catch { /* fall through to plain-text exit check */ }
+  }
+  const m = /^(?:Exit code:\s*(\d+)|(?:Process|Command) exited with code (\d+)\.?)/m.exec(trimmed);
+  if (!m) return "";
+  const code = m[1] ?? m[2];
+  return code === "0" ? "" : trimmed.slice(m.index);
+}
+
+/** Signals of one session's records: { provider, project, session, start, errors, owner, replies, directives }. */
+export function sessionSignals(records, { provider = "", project = "", session = "" } = {}) {
   const tools = new Map();
   let pendingTools = [];
   const assistantTurns = new Map();
   const assistantOrder = [];
-  const out = { project, session, start: null, errors: [], owner: [], replies: [] };
+  const codexEventUsers = [];
+  const codexResponseUsers = [];
+  const codexResponseReplies = [];
+  const codexEventReplies = [];
+  let inferredProvider = provider;
+  const out = { provider, project, session, start: null, errors: [], owner: [], replies: [], directives: [] };
+  const handleCodexItem = (item) => {
+    if (!item || typeof item !== "object") return;
+    if (item.type === "function_call" || item.type === "custom_tool_call" || item.type === "local_shell_call") {
+      if (item.call_id) tools.set(item.call_id, typeof item.name === "string" && item.name.trim() ? item.name.trim() : "shell");
+      return;
+    }
+    if (item.type === "function_call_output" || item.type === "custom_tool_call_output" || item.type === "local_shell_call_output") {
+      const errText = extractCodexToolError(item.output);
+      if (errText) {
+        const tool = tools.get(item.call_id) ?? "shell";
+        out.errors.push({ tool, text: clip(oneLine(errText), 300), sig: signature(tool, errText) });
+      }
+      return;
+    }
+    if (item.type === "message") {
+      if (item.role === "assistant" && item.phase !== "commentary") {
+        const text = codexTextOf(item.content).trim();
+        if (text) codexResponseReplies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
+      } else if (item.role === "user") {
+        const cleaned = stripTag(stripTag(codexTextOf(item.content), "environment_context"), "INSTRUCTIONS");
+        const typed = oneLine(cleaned);
+        if (typed && !HARNESS_PREFIX.test(typed)) codexResponseUsers.push(clip(typed, 400));
+      }
+    }
+  };
   for (let i = 0; i < records.length; i += 1) {
     const r = records[i];
     if (!r || typeof r !== "object") continue;
     if (!out.start && (r.timestamp || r.created_at)) out.start = r.timestamp || r.created_at;
+    if (r.type === "session_meta") {
+      if (!inferredProvider) inferredProvider = "codex";
+      if (!out.start && r.payload?.timestamp) out.start = r.payload.timestamp;
+      if (typeof r.payload?.id === "string" && r.payload.id.trim()) out.session = r.payload.id.trim();
+      if (r.payload?.source && typeof r.payload.source === "object" && r.payload.source.subagent) out.isSubagent = true;
+      if ((!out.project || out.project === "codex") && typeof r.payload?.cwd === "string" && r.payload.cwd.trim()) {
+        const dirName = basename(r.payload.cwd.replace(/[\\/]+$/, ""));
+        if (dirName && dirName !== "." && dirName !== "..") out.project = dirName;
+      }
+      continue;
+    }
+    if (r.type === "response_item") {
+      if (!inferredProvider) inferredProvider = "codex";
+      handleCodexItem(r.payload);
+      continue;
+    }
+    if (r.type === "event_msg") {
+      if (!inferredProvider) inferredProvider = "codex";
+      const p = r.payload;
+      if (p?.type === "user_message" && typeof p.message === "string") {
+        const typed = oneLine(p.message);
+        if (typed && !HARNESS_PREFIX.test(typed)) codexEventUsers.push(clip(typed, 400));
+      } else if (p?.type === "agent_message" && typeof p.message === "string" && p.phase !== "commentary") {
+        const text = p.message.trim();
+        if (text) codexEventReplies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
+      }
+      continue;
+    }
+    if (r.type === "function_call" || r.type === "function_call_output" || r.type === "custom_tool_call" || r.type === "custom_tool_call_output" || r.type === "local_shell_call" || r.type === "local_shell_call_output" || r.type === "message") {
+      if (!inferredProvider) inferredProvider = "codex";
+      handleCodexItem(r);
+      continue;
+    }
     if (r.type === "PLANNER_RESPONSE") {
+      if (!inferredProvider) inferredProvider = "antigravity";
       const calls = Array.isArray(r.tool_calls) ? r.tool_calls : [];
       pendingTools = calls.map((tc) => (typeof tc?.name === "string" && tc.name.trim() ? tc.name.trim() : "unknown"));
       if (r.status !== "ERROR" && r.status !== "CANCELED" && calls.length === 0 && typeof r.content === "string" && r.content.trim()) {
@@ -95,6 +206,7 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
       continue;
     }
     if (r.type === "GENERIC") {
+      if (!inferredProvider) inferredProvider = "antigravity";
       const tool = pendingTools.length ? pendingTools.shift() : "unknown";
       if (r.status === "ERROR" || (typeof r.error === "string" && r.error.trim())) {
         const text = typeof r.error === "string" && r.error.trim() ? r.error : stripAntigravityHeader(r.content);
@@ -109,6 +221,7 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
       continue;
     }
     if (r.type === "USER_INPUT") {
+      if (!inferredProvider) inferredProvider = "antigravity";
       if (r.source === "SYSTEM") continue;
       const typed = oneLine(extractAntigravityUserText(r.content));
       if (!typed || HARNESS_PREFIX.test(typed)) continue;
@@ -117,6 +230,7 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
     }
     const content = r.message?.content;
     if (r.type === "assistant") {
+      if (!inferredProvider) inferredProvider = "claude";
       if (Array.isArray(content)) {
         for (const b of content) if (b?.type === "tool_use") tools.set(b.id, b.name);
       }
@@ -137,6 +251,7 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
       continue;
     }
     if (r.type !== "user" || r.isSidechain || r.isMeta) continue;
+    if (!inferredProvider) inferredProvider = "claude";
     if (Array.isArray(content) && content.some((b) => b?.type === "tool_result")) {
       for (const b of content) {
         if (b?.type !== "tool_result" || !b.is_error) continue;
@@ -157,6 +272,12 @@ export function sessionSignals(records, { project = "", session = "" } = {}) {
     const text = turn.texts.join("\n");
     out.replies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
   }
+  out.owner.push(...(codexEventUsers.length ? codexEventUsers : codexResponseUsers));
+  out.replies.push(...(codexResponseReplies.length ? codexResponseReplies : codexEventReplies));
+  out.provider = inferredProvider;
+  out.directives = out.owner
+    .map((text) => ({ triggers: matchStandingDirectives(text), text }))
+    .filter((d) => d.triggers.length > 0);
   return out;
 }
 
@@ -166,19 +287,25 @@ function parseArchiveKey(key) {
   if (parts.some((p) => !p || p === "." || p === "..")) return null;
   if (key.startsWith("claude/")) {
     if (parts.length < 3 || !parts.at(-1).endsWith(".jsonl")) return null;
-    return { project: parts[1], session: parts.at(-1).replace(/\.jsonl$/, "") };
+    return { provider: "claude", project: parts[1], session: parts.at(-1).replace(/\.jsonl$/, "") };
+  }
+  if (key.startsWith("codex/")) {
+    if (parts.length < 2 || !parts.at(-1).endsWith(".jsonl")) return null;
+    const rawName = parts.at(-1).replace(/\.jsonl$/, "");
+    const stripped = rawName.replace(/^rollout-(?:\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-)?/, "");
+    return { provider: "codex", project: "codex", session: stripped || rawName };
   }
   if (key.startsWith("antigravity/")) {
     if (parts.length === 3) {
       const [, scope, file] = parts;
       if (!file.endsWith(".jsonl")) return null;
-      if (file === "transcript.jsonl") return { project: "antigravity", session: scope };
+      if (file === "transcript.jsonl") return { provider: "antigravity", project: "antigravity", session: scope };
       const label = scope === "default" ? "antigravity" : `antigravity/${scope.length > 16 ? scope.slice(0, 8) : scope}`;
-      return { project: label, session: file.replace(/\.jsonl$/, "") };
+      return { provider: "antigravity", project: label, session: file.replace(/\.jsonl$/, "") };
     }
     if (parts.length > 3 && parts.at(-1) === "transcript.jsonl") {
       const sg = parts.indexOf(".system_generated");
-      return { project: "antigravity", session: sg > 1 ? parts[sg - 1] : parts[1] };
+      return { provider: "antigravity", project: "antigravity", session: sg > 1 ? parts[sg - 1] : parts[1] };
     }
   }
   return null;
@@ -193,7 +320,9 @@ export function* archivedSessions(archive, since) {
     const text = zstdDecompressSync(readFileSync(join(archive, `${key}.zst`))).toString("utf8");
     const records = [];
     for (const line of text.split("\n")) { try { if (line) records.push(JSON.parse(line)); } catch { /* a cut line */ } }
-    yield sessionSignals(records, parsed);
+    const sig = sessionSignals(records, parsed);
+    if (sig.isSubagent) continue;
+    yield sig;
   }
 }
 
@@ -202,7 +331,14 @@ export function replyLengthStats(sessions, { longReplyChars = LONG_REPLY_CHARS }
   const all = [];
   for (const s of sessions) {
     for (const rep of s.replies ?? []) {
-      all.push({ project: String(s.project ?? ""), session: String(s.session ?? "").slice(0, 8), chars: rep.chars, lines: rep.lines, preview: rep.preview ?? "" });
+      all.push({
+        provider: String(s.provider ?? ""),
+        project: String(s.project ?? ""),
+        session: String(s.session ?? "").slice(0, 8),
+        chars: rep.chars,
+        lines: rep.lines,
+        preview: rep.preview ?? "",
+      });
     }
   }
   const lengths = all.map((r) => r.chars).sort((a, b) => a - b);
@@ -218,35 +354,78 @@ export function replyLengthStats(sessions, { longReplyChars = LONG_REPLY_CHARS }
   };
 }
 
+/** Candidate owner standing directives across sessions, sorted chronologically. */
+export function standingDirectives(sessions) {
+  const out = [];
+  for (const s of sessions) {
+    const provider = String(s.provider ?? "");
+    const project = String(s.project ?? "");
+    const fullSession = String(s.session ?? "");
+    const session = fullSession.slice(0, 8);
+    const start = String(s.start ?? "").slice(0, 10);
+    const list = Array.isArray(s.directives)
+      ? s.directives
+      : (s.owner ?? []).map((text) => ({ triggers: matchStandingDirectives(text), text })).filter((d) => d.triggers.length > 0);
+    for (const d of list) out.push({ start, provider, project, session, fullSession, triggers: d.triggers, text: d.text });
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start) || a.provider.localeCompare(b.provider) || a.fullSession.localeCompare(b.fullSession));
+}
+
 /** The digest as Markdown, whole. */
 export function buildDigest(sessions, { days, now = Date.now(), longReplyChars = LONG_REPLY_CHARS } = {}) {
   const repeats = new Map();
   for (const s of sessions) for (const e of s.errors) {
-    const r = repeats.get(e.sig) ?? { sig: e.sig, count: 0, sessions: new Set(), example: e.text };
-    r.count += 1; r.sessions.add(s.session.slice(0, 8)); repeats.set(e.sig, r);
+    const r = repeats.get(e.sig) ?? { sig: e.sig, count: 0, sessions: new Map(), example: e.text };
+    r.count += 1;
+    const fullKey = `${s.provider ?? ""}:${s.session}`;
+    if (!r.sessions.has(fullKey)) r.sessions.set(fullKey, String(s.session).slice(0, 8));
+    repeats.set(e.sig, r);
   }
   const repeated = [...repeats.values()].filter((r) => r.sessions.size > 1).sort((a, b) => b.sessions.size - a.sessions.size || b.count - a.count);
+  const byProvider = new Map();
+  for (const s of sessions) if (s.provider) byProvider.set(s.provider, (byProvider.get(s.provider) ?? 0) + 1);
+  const providerOrder = ["claude", "antigravity", "codex"];
+  const providerSummary = [...byProvider.entries()]
+    .sort((a, b) => {
+      const ia = providerOrder.indexOf(a[0]);
+      const ib = providerOrder.indexOf(b[0]);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a[0].localeCompare(b[0]);
+    })
+    .map(([p, n]) => `${p}: ${n}`)
+    .join(", ");
+  const sessionSummary = providerSummary ? `${sessions.length} sessions (${providerSummary})` : `${sessions.length} sessions`;
   const replyStats = replyLengthStats(sessions, { longReplyChars });
   const shownNote = replyStats.longCount > replyStats.outliers.length ? `, top ${replyStats.outliers.length} shown` : "";
   const replySection = replyStats.count
     ? [
       `${replyStats.count} owner-facing replies: median ${replyStats.median} chars, p90 ${replyStats.p90} chars, max ${replyStats.max} chars (${replyStats.longCount} >= ${replyStats.threshold} chars${shownNote}; review signal, not a hard cap).`,
       ...(replyStats.outliers.length
-        ? replyStats.outliers.map((r) => `- **${r.chars} chars (${r.lines} lines)** \`${r.project} ${r.session}\` — ${r.preview}`)
+        ? replyStats.outliers.map((r) => `- **${r.chars} chars (${r.lines} lines)** \`${r.project} ${r.session}\`${r.provider ? ` [${r.provider}]` : ""} — ${r.preview}`)
         : [`No replies >= ${replyStats.threshold} chars.`]),
     ]
     : ["No owner-facing assistant replies recorded."];
+  const directives = standingDirectives(sessions);
+  const directiveSessions = new Set(directives.map((d) => `${d.provider}:${d.project}:${d.fullSession}`)).size;
+  const directiveSection = directives.length
+    ? [
+      `${directives.length} candidate standing directives across ${directiveSessions} sessions (promote unpromoted standing rules to a shared check, rule, or recipe — never leave as a one-time chat note):`,
+      ...directives.map((d) => `- **${d.start || "unknown-date"}**${d.provider ? ` [${d.provider}]` : ""} \`${d.project} ${d.session}\` (${d.triggers.join(", ")}): ${d.text}`),
+    ]
+    : ["No candidate standing directives recorded."];
   const lines = [
     `# Agent log digest: ${days} days to ${new Date(now).toISOString().slice(0, 10)}`, "",
-    `${sessions.length} sessions, ${sessions.reduce((n, s) => n + s.errors.length, 0)} tool errors, ${sessions.reduce((n, s) => n + s.owner.length, 0)} owner messages.`, "",
+    `${sessionSummary}, ${sessions.reduce((n, s) => n + s.errors.length, 0)} tool errors, ${sessions.reduce((n, s) => n + s.owner.length, 0)} owner messages.`, "",
     "## Errors that came back in more than one session", "",
-    ...repeated.slice(0, 40).map((r) => `- **${r.sessions.size} sessions, ${r.count} times** \`${r.sig}\` (${[...r.sessions].slice(0, 6).join(", ")})\n  - e.g. ${r.example}`),
+    ...repeated.slice(0, 40).map((r) => `- **${r.sessions.size} sessions, ${r.count} times** \`${r.sig}\` (${[...r.sessions.values()].slice(0, 6).join(", ")})\n  - e.g. ${r.example}`),
     "", "## Assistant reply lengths (owner-replies check)", "",
     ...replySection,
+    "", "## Owner standing directives (never-repeat-yourself check)", "",
+    ...directiveSection,
     "", "## What the owner typed, by session", "",
   ];
   for (const s of [...sessions].filter((x) => x.owner.length).sort((a, b) => String(a.start).localeCompare(String(b.start)))) {
-    lines.push(`### ${String(s.start).slice(0, 16)} ${s.project} ${s.session.slice(0, 8)} (${s.errors.length} errors)`, ...s.owner.map((m) => `- ${m}`), "");
+    const ptag = s.provider ? `[${s.provider}] ` : "";
+    lines.push(`### ${String(s.start).slice(0, 16)} ${ptag}${s.project} ${s.session.slice(0, 8)} (${s.errors.length} errors)`, ...s.owner.map((m) => `- ${m}`), "");
   }
   return lines.join("\n");
 }
@@ -273,7 +452,7 @@ export function digestParts(md, maxBytes = 80_000) {
   return parts.length < 2 ? parts : parts.map((p, i) => `${i ? `(Part ${i + 1} of ${parts.length}.)\n` : ""}${p}${i < parts.length - 1 ? `\n\n(Part ${i + 1} of ${parts.length}: read part ${i + 2} next.)\n` : ""}`);
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
   const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
   const days = Number(arg("--days", "7"));
   const archive = arg("--archive", defaultDest());
