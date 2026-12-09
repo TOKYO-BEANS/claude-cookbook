@@ -1436,14 +1436,23 @@ function findHtmlEndTag(html, lowerHtml, tagName, fromPos) {
   return -1;
 }
 
+function nextNeedle(haystack, needle, cachedIdx, fromPos) {
+  if (cachedIdx === -1) return -1;
+  if (cachedIdx >= fromPos) return cachedIdx;
+  return haystack.indexOf(needle, fromPos);
+}
+
 function findScriptEndTag(html, lowerHtml, fromPos) {
-  // WHATWG HTML §13.2.5.19–29: linear-time script data / escaped / double-escaped end-tag finder.
+  // WHATWG HTML §13.2.5.19–29: strictly O(N) script data / escaped / double-escaped end-tag finder.
   const len = html.length;
   let state = "data";
   let i = fromPos;
+  let nextLt = -2;
+  let nextDash = -2;
   while (i < len) {
     if (state === "data") {
-      const lt = html.indexOf("<", i);
+      nextLt = nextNeedle(html, "<", nextLt, i);
+      const lt = nextLt;
       if (lt === -1) return -1;
       if (html.startsWith("<!--", lt)) {
         // WHATWG HTML §13.2.5.19/24: `<!-->` and `<!--->` return immediately to data state
@@ -1463,8 +1472,10 @@ function findScriptEndTag(html, lowerHtml, fromPos) {
       }
       i = lt + 1;
     } else if (state === "escaped") {
-      const lt = html.indexOf("<", i);
-      const dash = html.indexOf("-->", i);
+      nextLt = nextNeedle(html, "<", nextLt, i);
+      nextDash = nextNeedle(html, "-->", nextDash, i);
+      const lt = nextLt;
+      const dash = nextDash;
       if (dash !== -1 && (lt === -1 || dash < lt)) {
         state = "data";
         i = dash + 3;
@@ -1485,8 +1496,10 @@ function findScriptEndTag(html, lowerHtml, fromPos) {
       i = lt + 1;
     } else {
       // double-escaped state: `</script>` returns to escaped, `-->` returns to data
-      const lt = html.indexOf("<", i);
-      const dash = html.indexOf("-->", i);
+      nextLt = nextNeedle(html, "<", nextLt, i);
+      nextDash = nextNeedle(html, "-->", nextDash, i);
+      const lt = nextLt;
+      const dash = nextDash;
       if (dash !== -1 && (lt === -1 || dash < lt)) {
         state = "data";
         i = dash + 3;
@@ -1575,6 +1588,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     }
   };
   let i = 0;
+  let nextCommentEndStd = -2;
+  let nextCommentEndBang = -2;
 
   while (i < len) {
     const lt = html.indexOf("<", i);
@@ -1586,7 +1601,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
       appendForeignText(html.slice(i, lt), true);
     }
 
-    // HTML5 comment: abrupt-closing `<!-->` / `<!--->` plus `-->` and `--!>`
+    // HTML5 comment: abrupt-closing `<!-->` / `<!--->` plus `-->` and `--!>` (cached lookaheads for strict O(N))
     if (html.startsWith("<!--", lt)) {
       if (html[lt + 4] === ">") {
         i = lt + 5;
@@ -1596,8 +1611,10 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
         i = lt + 6;
         continue;
       }
-      const endStd = html.indexOf("-->", lt + 4);
-      const endBang = html.indexOf("--!>", lt + 4);
+      nextCommentEndStd = nextNeedle(html, "-->", nextCommentEndStd, lt + 4);
+      nextCommentEndBang = nextNeedle(html, "--!>", nextCommentEndBang, lt + 4);
+      const endStd = nextCommentEndStd;
+      const endBang = nextCommentEndBang;
       if (endStd === -1 && endBang === -1) {
         i = len;
       } else if (endBang !== -1 && (endStd === -1 || endBang < endStd)) {
@@ -1648,14 +1665,18 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
                 flushForeignFramesAbove(modeStack.length);
                 break;
               }
-              if (frame.tag === closeName) {
-                modeStack.length = s;
+              // WHATWG HTML §13.2.6 / §13.2.6.4.7: an open HTML child inside an integration point
+              // blocks unmatched end tags (including the integration point's own closing tag and </svg>/</math>).
+              break;
+            }
+            if (frame.mode === "foreign" && frame.openTags.length > 0) {
+              const openIdx = frame.openTags.lastIndexOf(closeName);
+              if (openIdx !== -1) {
+                frame.openTags.length = openIdx;
+                modeStack.length = s + 1;
                 flushForeignFramesAbove(modeStack.length);
                 break;
               }
-              // WHATWG HTML §13.2.6.4.7: an open HTML child inside an integration point
-              // blocks unmatched end tags (like </svg> or </math>) from popping ancestor foreign modes.
-              break;
             }
             if (frame.tag === closeName) {
               modeStack.length = s;
@@ -1852,8 +1873,20 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
     }
     const curMode = topMode();
     const inForeign = curMode?.mode === "foreign";
-    if (FOREIGN_ROOT_TAGS.has(tagName) && !selfClosing) {
-      modeStack.push({ mode: "foreign", ns: tagName, tag: tagName });
+    let pushedModeFrame = false;
+    const isSvgInMathAnnotationXml =
+      inForeign &&
+      curMode.ns === "math" &&
+      tagName === "svg" &&
+      curMode.openTags.length > 0 &&
+      curMode.openTags[curMode.openTags.length - 1] === "annotation-xml";
+    if (
+      FOREIGN_ROOT_TAGS.has(tagName) &&
+      !selfClosing &&
+      (!inForeign || curMode.ns === tagName || isSvgInMathAnnotationXml)
+    ) {
+      modeStack.push({ mode: "foreign", ns: tagName, tag: tagName, openTags: [] });
+      pushedModeFrame = true;
     } else if (inForeign && !selfClosing) {
       const entersHtml =
         (curMode.ns === "svg" && SVG_HTML_INTEGRATION_TAGS.has(tagName)) ||
@@ -1863,6 +1896,7 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
               ANNOTATION_XML_HTML_ENCODINGS.has(String(attrs.encoding ?? "").trim().toLowerCase()))));
       if (entersHtml) {
         modeStack.push({ mode: "html", tag: tagName, htmlOpenTags: [] });
+        pushedModeFrame = true;
       }
     }
 
@@ -1925,6 +1959,8 @@ export function scanHtmlDocument(html, srcdocDepth = 0) {
 
     if (!inForeign && curMode?.mode === "html" && !FOREIGN_ROOT_TAGS.has(tagName) && !HTML_VOID_TAGS.has(tagName)) {
       curMode.htmlOpenTags.push(tagName);
+    } else if (inForeign && !selfClosing && !pushedModeFrame) {
+      curMode.openTags.push(tagName);
     }
 
     i = pos;
@@ -1945,18 +1981,21 @@ export function extractExplicitUrlsFromText(text) {
   const lower = asciiLower(text);
   const len = text.length;
   let pos = 0;
+  const nextSchemeIdx = new Array(SCHEMES_PREFIXES.length).fill(-2);
+  let nextProtoIdx = -2;
   while (pos < len) {
     let bestIdx = -1;
     let bestPrefix = "";
-    for (const prefix of SCHEMES_PREFIXES) {
-      const idx = lower.indexOf(prefix, pos);
+    for (let s = 0; s < SCHEMES_PREFIXES.length; s += 1) {
+      const idx = nextNeedle(lower, SCHEMES_PREFIXES[s], nextSchemeIdx[s], pos);
+      nextSchemeIdx[s] = idx;
       if (idx !== -1 && (bestIdx === -1 || idx < bestIdx)) {
         bestIdx = idx;
-        bestPrefix = prefix;
+        bestPrefix = SCHEMES_PREFIXES[s];
       }
     }
     // Also detect quoted protocol-relative URLs (`"//host.tld/..."`, `"///host.tld/..."`) without matching JS `//` comments
-    let protoIdx = lower.indexOf("//", pos);
+    let protoIdx = nextNeedle(lower, "//", nextProtoIdx, pos);
     while (protoIdx !== -1 && (bestIdx === -1 || protoIdx < bestIdx)) {
       if (protoIdx > 0 && QUOTE_CHARS.has(text[protoIdx - 1])) {
         let hostStart = protoIdx + 2;
@@ -1970,6 +2009,7 @@ export function extractExplicitUrlsFromText(text) {
       }
       protoIdx = lower.indexOf("//", protoIdx + 2);
     }
+    nextProtoIdx = protoIdx;
     if (bestIdx === -1) break;
     let end = bestIdx + bestPrefix.length;
     if (bestPrefix === "//") {
