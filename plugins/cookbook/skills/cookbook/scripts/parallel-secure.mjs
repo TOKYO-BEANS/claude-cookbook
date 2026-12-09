@@ -8,9 +8,13 @@
 // imports; the `#!/bin/sh` launcher `parallel-cli` there calls it (recipes/keys.md).
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { main } from "./with-key.mjs";
+import { isMain, main } from "./with-key.mjs";
 
-// The package's install script unpacks parallel-cli.exe on Windows and parallel-cli elsewhere.
-const EXE = join(homedir(), ".local", "share", "parallel-cli", "node_modules", "parallel-web-cli", "vendor", "parallel-cli", process.platform === "win32" ? "parallel-cli.exe" : "parallel-cli");
+export async function run(argv = process.argv.slice(2), deps = {}) {
+  const { home = homedir(), platform = process.platform } = deps;
+  // The package's install script unpacks parallel-cli.exe on Windows and parallel-cli elsewhere.
+  const exe = join(home, ".local", "share", "parallel-cli", "node_modules", "parallel-web-cli", "vendor", "parallel-cli", platform === "win32" ? "parallel-cli.exe" : "parallel-cli");
+  return main(["parallel", "PARALLEL_API_KEY", exe, ...argv], { ...deps, home, platform });
+}
 
-process.exit(await main(["parallel", "PARALLEL_API_KEY", EXE, ...process.argv.slice(2)]));
+if (isMain(import.meta.url)) process.exit(await run());

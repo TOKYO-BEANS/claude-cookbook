@@ -108,6 +108,7 @@ test("writeConfig and removeConfig: the config is written from the template and 
 import { spawnSync } from "node:child_process";
 import { mkdirSync, statSync, chmodSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { main as claudePoolMain } from "../plugins/cookbook/skills/cookbook/scripts/claude-pool.mjs";
 import { PANEL_NOTE, PATHS, STORE_ARGS, ownerOnly, startProblem, storeClientKey } from "../plugins/cookbook/skills/cookbook/scripts/cliproxyapi.mjs";
 
 const SCRIPTS = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/", import.meta.url));
@@ -170,40 +171,65 @@ test("panel's note names where the secret is and no clipboard", () => {
   assert.match(PANEL_NOTE, /Proton Pass \(vault "Claude", item key\/cliproxyapi-management\)/);
 });
 
-test("claude-pool as a process: Claude Code gets the proxy's address, the stored client key and the caller's own home", { skip: notLinux }, (t) => {
+test("claude-pool as a process: Claude Code gets the proxy's address, the stored client key and the caller's own home", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "cpa-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const bin = join(home, ".local", "bin");
-  const tools = join(home, "tools");
-  mkdirSync(bin, { recursive: true });
-  mkdirSync(tools);
-  // A stand-in keyring that holds only the client key, and a stand-in Claude Code that prints what it got.
-  writeFileSync(join(tools, "secret-tool"), '#!/bin/sh\n[ "$*" = "lookup service claude-keys name cliproxyapi-client" ] && printf %s synthetic-client-key && exit 0\nexit 1\n', { mode: 0o755 });
-  writeFileSync(join(bin, "claude"), '#!/bin/sh\necho "url=$ANTHROPIC_BASE_URL token=$ANTHROPIC_AUTH_TOKEN home=$CLAUDE_CONFIG_DIR api=${ANTHROPIC_API_KEY:-none} oauth=${CLAUDE_CODE_OAUTH_TOKEN:-none} args=$*"\nexit 7\n', { mode: 0o755 });
-  const env = { PATH: `${tools}:${process.env.PATH}`, HOME: home, ANTHROPIC_API_KEY: "must-not-pass", CLAUDE_CODE_OAUTH_TOKEN: "must-not-pass", ANTHROPIC_BASE_URL: "https://elsewhere.example", CLAUDE_CONFIG_DIR: "/elsewhere" };
-  const r = spawnSync(process.execPath, [join(SCRIPTS, "claude-pool.mjs"), "-p", "hi"], { env, encoding: "utf8", timeout: 30_000 });
+  const expectedClaude = join(home, ".local", "bin", "claude");
+  const readFromKeyring = (args) => {
+    assert.deepEqual(args, ["lookup", "service", "claude-keys", "name", "cliproxyapi-client"]);
+    return "synthetic-client-key\n";
+  };
+  const runFakeClaude = (claude, args, childEnv) => {
+    assert.equal(claude, expectedClaude);
+    const probe = 'const e = process.env; process.stdout.write(`url=${e.ANTHROPIC_BASE_URL ?? ""} token=${e.ANTHROPIC_AUTH_TOKEN ?? ""} home=${e.CLAUDE_CONFIG_DIR ?? ""} api=${e.ANTHROPIC_API_KEY || "none"} oauth=${e.CLAUDE_CODE_OAUTH_TOKEN || "none"} args=${process.argv.slice(1).join(" ")}\\n`); process.exit(7);';
+    return spawnSync(process.execPath, ["-e", probe, "--", ...args], { env: childEnv, encoding: "utf8", timeout: 30_000 });
+  };
+  const run = async (argv, baseEnv) => {
+    const err = [];
+    let child = null;
+    const status = await claudePoolMain(argv, {
+      home,
+      env: baseEnv,
+      credStoreDir: null,
+      runSecretTool: readFromKeyring,
+      say: (line) => err.push(line),
+      start: (claude, args, childEnv) => { child = runFakeClaude(claude, args, childEnv); return child.status; },
+    });
+    return { status, stdout: child?.stdout ?? "", stderr: err.join("") + (child?.stderr ?? "") };
+  };
+  const env = { PATH: process.env.PATH, HOME: home, ANTHROPIC_API_KEY: "must-not-pass", CLAUDE_CODE_OAUTH_TOKEN: "must-not-pass", ANTHROPIC_BASE_URL: "https://elsewhere.example", CLAUDE_CONFIG_DIR: "/elsewhere" };
+  const r = await run(["-p", "hi"], env);
   assert.equal(r.stderr, "");
   // The home T3 Code set for the instance passes through: T3 reads the thread's history there.
   assert.equal(r.stdout, `url=http://127.0.0.1:8317 token=synthetic-client-key home=/elsewhere api=none oauth=none args=-p hi\n`);
   assert.equal(r.status, 7, "Claude Code's own exit code");
   // No home given: none is set, so Claude Code uses ~/.claude.
   const { CLAUDE_CONFIG_DIR: _, ...withoutHome } = env;
-  const r2 = spawnSync(process.execPath, [join(SCRIPTS, "claude-pool.mjs")], { env: withoutHome, encoding: "utf8", timeout: 30_000 });
+  const r2 = await run([], withoutHome);
   assert.match(r2.stdout, / home= api=none /);
 });
 
-test("claude-pool as a process: without a stored client key it says so and starts nothing", { skip: notLinux }, (t) => {
+test("claude-pool as a process: without a stored client key it says so and starts nothing", { skip: notLinux }, async (t) => {
   const home = mkdtempSync(join(tmpdir(), "cpa-pool-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
-  const tools = join(home, "tools");
-  mkdirSync(join(home, ".local", "bin"), { recursive: true });
-  mkdirSync(tools);
-  writeFileSync(join(tools, "secret-tool"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  writeFileSync(join(home, ".local", "bin", "claude"), "#!/bin/sh\necho started\n", { mode: 0o755 });
-  const r = spawnSync(process.execPath, [join(SCRIPTS, "claude-pool.mjs")], { env: { PATH: `${tools}:${process.env.PATH}`, HOME: home }, encoding: "utf8", timeout: 30_000 });
-  assert.equal(r.status, 1);
-  assert.equal(r.stdout, "");
-  assert.match(r.stderr, /^claude-pool: no client key \(no key is saved as "cliproxyapi-client"\); is the proxy running\? `systemctl --user status cliproxyapi`\n$/);
+  const err = [];
+  let started = false;
+  const status = await claudePoolMain([], {
+    home,
+    env: { PATH: "", HOME: home },
+    credStoreDir: null,
+    runSecretTool: () => { throw Object.assign(new Error("no such item"), { status: 1 }); },
+    say: (line) => err.push(line),
+    start: () => { started = true; return 0; },
+  });
+  assert.equal(status, 1);
+  assert.equal(started, false);
+  assert.match(err.join(""), /^claude-pool: no client key \(no key is saved as "cliproxyapi-client"\); is the proxy running\? `systemctl --user status cliproxyapi`\n$/);
+  // Real subprocess entry point also exits 1 with no stdout when the key cannot be read.
+  const proc = spawnSync(process.execPath, [join(SCRIPTS, "claude-pool.mjs")], { env: { PATH: "", HOME: home }, encoding: "utf8", timeout: 30_000 });
+  assert.equal(proc.status, 1);
+  assert.equal(proc.stdout, "");
+  assert.match(proc.stderr, /^claude-pool: no client key \(/);
 });
 
 test("startProblem: no start without the pinned console, or with a .env the proxy would load", (t) => {

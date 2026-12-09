@@ -238,8 +238,8 @@ export function exitCode(code, signal) {
   return number ? 128 + number : 1;
 }
 
-export function startProgram(program, args, env) {
-  const failed = (e) => { process.stderr.write(`with-key: could not start ${program} (${String(e?.code ?? "error")})\n`); return NOT_STARTED; };
+export function startProgram(program, args, env, say = (line) => process.stderr.write(line)) {
+  const failed = (e) => { say(`with-key: could not start ${program} (${String(e?.code ?? "error")})\n`); return NOT_STARTED; };
   let child;
   // a launcher: starts the program its local user names, no shell (owner's dismissal 18 Nov 2026)
   // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
@@ -274,7 +274,7 @@ export async function main(argv, deps = {}) {
   } catch (e) {
     say(`with-key: could not read key "${name}" (${reason(e)}); continuing without ${envVar}\n`);
   }
-  return start(program, args, env);
+  return start(program, args, env, say);
 }
 
 // Run only as a program, not when a test imports this file. Node gives the script's full

@@ -9,19 +9,29 @@
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { dropVariable, exitCode, readKey } from "./with-key.mjs";
+import { dropVariable, exitCode, isMain, readKey as readStored } from "./with-key.mjs";
 
-const HOME = homedir();
-const CLAUDE = join(HOME, ".local", "bin", "claude");
-const env = { ...process.env };
-for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"]) dropVariable(env, name, process.platform);
+function startClaude(claude, argv, env, say) {
+  const child = spawn(claude, argv, { stdio: "inherit", env });
+  process.on("SIGINT", () => {});
+  return new Promise((done) => {
+    child.on("error", (e) => { say(`claude-pool: could not start Claude Code (${e.code ?? e})\n`); done(127); });
+    child.on("exit", (code, signal) => done(exitCode(code, signal)));
+  });
+}
 
-let key;
-try { ({ key } = await readKey("cliproxyapi-client")); }
-catch (e) { process.stderr.write(`claude-pool: no client key (${e.message ?? e}); is the proxy running? \`systemctl --user status cliproxyapi\`\n`); process.exit(1); }
+export async function main(argv, deps = {}) {
+  const { env: base = process.env, platform = process.platform, home = homedir(), readKey = readStored, say = (line) => process.stderr.write(line), start = startClaude } = deps;
+  const claude = join(home, ".local", "bin", "claude");
+  const env = { ...base };
+  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_BASE_URL"]) dropVariable(env, name, platform);
 
-Object.assign(env, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8317", ANTHROPIC_AUTH_TOKEN: key });
-const child = spawn(CLAUDE, process.argv.slice(2), { stdio: "inherit", env });
-process.on("SIGINT", () => {});
-child.on("error", (e) => { process.stderr.write(`claude-pool: could not start Claude Code (${e.code ?? e})\n`); process.exit(127); });
-child.on("exit", (code, signal) => process.exit(exitCode(code, signal)));
+  let key;
+  try { ({ key } = await readKey("cliproxyapi-client", deps)); }
+  catch (e) { say(`claude-pool: no client key (${e.message ?? e}); is the proxy running? \`systemctl --user status cliproxyapi\`\n`); return 1; }
+
+  Object.assign(env, { ANTHROPIC_BASE_URL: "http://127.0.0.1:8317", ANTHROPIC_AUTH_TOKEN: key });
+  return start(claude, argv, env, say);
+}
+
+if (isMain(import.meta.url)) process.exit(await main(process.argv.slice(2)));

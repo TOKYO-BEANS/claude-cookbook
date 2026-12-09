@@ -82,7 +82,7 @@ shopt -u dotglob nullglob
 echo "files $(find "$V/copy" -type f | wc -l), $(du -sm "$V/copy" | cut -f1) MB; lockfiles in lock/: $(ls -A "$V/lock" | tr '\n' ' ')"
 osv-scanner scan source --no-ignore --config "$V/cfg/osv.toml" --x-plugins lockfile,sbom,directory,go/binary,rust/cargoauditable \
   -r "$V/copy" "$V/lock" --format json > "$V/out/osv.json" 2> "$V/out/osv.log"; echo "osv exit $?"
-env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML gitleaks dir "$V/copy" --config "$V/cfg/gitleaks.toml" --gitleaks-ignore-path "$V/cfg/empty" --ignore-gitleaks-allow --report-format json --report-path "$V/out/gitleaks.json" --no-banner --redact > "$V/out/gitleaks.log" 2>&1; echo "gitleaks exit $?"
+(unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML; gitleaks dir "$V/copy" --config "$V/cfg/gitleaks.toml" --gitleaks-ignore-path "$V/cfg/empty" --ignore-gitleaks-allow --report-format json --report-path "$V/out/gitleaks.json" --no-banner --redact) > "$V/out/gitleaks.log" 2>&1; echo "gitleaks exit $?"
 trivy rootfs --scanners vuln,secret --format json --output "$V/out/trivy.json" "$V/copy" > "$V/out/trivy.log" 2>&1; echo "trivy exit $?"
 node -e '
 const fs=require("fs"),path=require("path");const real=p=>{try{return fs.realpathSync(p)}catch(e){return p}};const V=real(process.argv[1]);const O=V+"/out/";

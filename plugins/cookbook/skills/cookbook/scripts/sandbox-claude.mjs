@@ -184,52 +184,69 @@ export function unpack(base64, dir) {
   }
 }
 
-async function main(argv) {
+function defaultRunSandbox(runnerArgs) {
+  const runner = join(fileURLToPath(new URL(".", import.meta.url)), "sandbox-run.mjs");
+  const chunks = [];
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [runner, ...runnerArgs], { stdio: ["ignore", "pipe", "inherit"] });
+    child.stdout.on("data", (d) => chunks.push(d));
+    child.on("close", (c, signal) => done({ code: c ?? (signal ? 130 : 1), stdout: Buffer.concat(chunks).toString("utf8") }));
+  });
+}
+
+export async function main(argv, deps = {}) {
+  const {
+    readClaudeVersion = () => spawnSync("claude", ["--version"], { encoding: "utf8" }).stdout ?? "",
+    runSandbox = defaultRunSandbox,
+    scanFiles = scan,
+    runsDir = RUNS,
+    tmpRoot = tmpdir(),
+    out = (text) => process.stdout.write(text),
+    err = (line) => console.error(line),
+  } = deps;
   const job = parseArgs(argv);
   if (job.error) {
-    console.error(`${SAY}: not started: ${job.error}`);
+    err(`${SAY}: not started: ${job.error}`);
     return NOT_STARTED;
   }
   const prompt = job.promptFile !== null ? readFileSync(job.promptFile, "utf8") : job.prompt;
-  const version = localVersion(spawnSync("claude", ["--version"], { encoding: "utf8" }).stdout ?? "");
+  const version = localVersion(readClaudeVersion());
   if (!version) {
-    console.error(`${SAY}: not started: Claude Code's version on this laptop could not be read`);
+    err(`${SAY}: not started: Claude Code's version on this laptop could not be read`);
     return NOT_STARTED;
   }
-  const dir = join(RUNS, new Date().toISOString().replace(/[:.]/g, "-"));
+  const dir = join(runsDir, new Date().toISOString().replace(/[:.]/g, "-"));
   mkdirSync(dir, { recursive: true });
-  const runner = join(fileURLToPath(new URL(".", import.meta.url)), "sandbox-run.mjs");
-  const chunks = [];
-  const code = await new Promise((done) => {
-    const child = spawn(process.execPath, [runner, ...runArgs(job, version, prompt)], { stdio: ["ignore", "pipe", "inherit"] });
-    child.stdout.on("data", (d) => chunks.push(d));
-    child.on("close", (c, signal) => done(c ?? (signal ? 130 : 1)));
-  });
-  const { text, files } = splitOutput(Buffer.concat(chunks).toString("utf8"));
-  if (text.trim()) process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
+  const { code, stdout } = await runSandbox(runArgs(job, version, prompt));
+  const { text, files } = splitOutput(stdout);
+  if (text.trim()) out(text.endsWith("\n") ? text : `${text}\n`);
   if (files === null) {
-    console.error(`${SAY}: no files came back (exit ${code})`);
+    err(`${SAY}: no files came back (exit ${code})`);
     return code;
   }
   const bad = unpack(files, dir);
   if (bad) {
-    console.error(`${SAY}: ${bad}; nothing kept`);
+    err(`${SAY}: ${bad}; nothing kept`);
     return code || 1;
   }
   const summary = { ...summarize(readFileSync(join(dir, "stream.jsonl"), "utf8")), exit: code, version, effort: EFFORT, budgetUsd: job.budget, push: job.push ? resolve(job.push) : null };
   writeFileSync(join(dir, "summary.json"), `${JSON.stringify(summary, null, 2)}\n`);
-  const tmp = mkdtempSync(join(tmpdir(), "sandbox-claude-scan-"));
-  const scanned = scan(dir, tmp);
-  rmSync(tmp, { recursive: true, force: true });
-  if (summary.result) process.stdout.write(`${summary.result}\n`);
+  const tmp = mkdtempSync(join(tmpRoot, "sandbox-claude-scan-"));
+  let scanned;
+  try {
+    scanned = scanFiles(dir, tmp);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  if (summary.result) out(`${summary.result}\n`);
   const patch = join(dir, "changes.patch");
   const changed = existsSync(patch) && readFileSync(patch, "utf8").trim() !== "";
-  console.error(`${SAY}: ${summary.model ?? "no model"} (${EFFORT}), ${summary.planLogin === true ? "on the plan login" : summary.planLogin === false ? "NOT on the plan login" : "login unknown"}, ${summary.turns ?? "?"} turns, USD ${summary.costUsd ?? "?"} at API list rates (on the plan)`);
+  err(`${SAY}: ${summary.model ?? "no model"} (${EFFORT}), ${summary.planLogin === true ? "on the plan login" : summary.planLogin === false ? "NOT on the plan login" : "login unknown"}, ${summary.turns ?? "?"} turns, USD ${summary.costUsd ?? "?"} at API list rates (on the plan)`);
   if (!scanned.ok) {
-    console.error(`${SAY}: the secret scan of the returned files: ${scanned.reason}. Do not apply the patch; a finding goes to the owner (files in ${dir})`);
+    err(`${SAY}: the secret scan of the returned files: ${scanned.reason}. Do not apply the patch; a finding goes to the owner (files in ${dir})`);
     return SCAN_FAILED;
   }
-  console.error(`${SAY}: files in ${dir}${changed ? `; changes: read ${patch}, then git apply it` : "; no changes"}`);
+  err(`${SAY}: files in ${dir}${changed ? `; changes: read ${patch}, then git apply it` : "; no changes"}`);
   return code;
 }
 

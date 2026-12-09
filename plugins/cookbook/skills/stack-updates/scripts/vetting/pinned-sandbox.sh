@@ -19,7 +19,13 @@ if [ "$MODE" = cmd ]; then FOLDER="$1"; VER="$2"; START="$3"; else FOLDER="$1"; 
 SHARE="${VETTING_SHARE:-$HOME/.local/share}"
 V="$SHARE/vetting/$FOLDER-$VER"
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
-if [ -n "${VETTING_RUNNER:-}" ]; then RUN=("$VETTING_RUNNER"); RUNNER="$VETTING_RUNNER"
+if [ -n "${VETTING_RUNNER:-}" ]; then
+  RUNNER="$VETTING_RUNNER"
+  case "$RUNNER" in
+    *.sh) RUN=(bash "$RUNNER") ;;
+    *.mjs|*.js) RUN=(node "$RUNNER") ;;
+    *) RUN=("$RUNNER") ;;
+  esac
 else RUNNER="$TOOLS/../../../cookbook/scripts/sandbox-run.mjs"; RUN=(node "$RUNNER"); fi
 if [ "$MODE" = cmd ]; then
   [ -n "${START:-}" ] || { echo "SANDBOX: no result (no start command)"; exit 2; }

@@ -47,7 +47,7 @@ fi
 cp -r node_modules "$V/copy/packages"
 echo "files $(find "$V/copy/packages" -type f | wc -l), $(du -sm "$V/copy/packages" | cut -f1) MB"
 osv-scanner scan source --no-ignore --config "$V/cfg/osv.toml" -L "$V/lock/package-lock.json" --format json > "$V/out/osv.json" 2> "$V/out/osv.log"; echo "osv exit $?"
-env -u GITLEAKS_CONFIG -u GITLEAKS_CONFIG_TOML gitleaks dir "$V/copy/packages" --config "$V/cfg/gitleaks.toml" --gitleaks-ignore-path "$V/cfg/empty" --report-format json --report-path "$V/out/gitleaks.json" --no-banner --redact > "$V/out/gitleaks.log" 2>&1; echo "gitleaks exit $?"
+(unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML; gitleaks dir "$V/copy/packages" --config "$V/cfg/gitleaks.toml" --gitleaks-ignore-path "$V/cfg/empty" --report-format json --report-path "$V/out/gitleaks.json" --no-banner --redact) > "$V/out/gitleaks.log" 2>&1; echo "gitleaks exit $?"
 trivy fs --scanners vuln,secret --format json --output "$V/out/trivy.json" "$V/lock" > "$V/out/trivy.log" 2>&1; echo "trivy exit $?"
 node -e '
 const fs=require("fs");const V=process.argv[1]+"/out/";const rd=f=>{try{return JSON.parse(fs.readFileSync(V+f,"utf8"))}catch(e){return null}};
