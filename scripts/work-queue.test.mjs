@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -8,7 +20,12 @@ import { fileURLToPath } from "node:url";
 import {
   addItem,
   buildStatusReport,
+  claimState,
+  countQueueActiveLanes,
   findBoardOverlaps,
+  isStackAtlasRepo,
+  isValidRepo,
+  normalizeRepo,
   interpretBudget,
   loadJsonFile,
   loadLiveBoard,
@@ -195,6 +212,75 @@ describe("work-queue.mjs safe atomic I/O", () => {
       assert.throws(() => writeJsonAtomic(target, { blob: "x".repeat(1024 * 1024 + 10) }), /exceeding/);
     });
   });
+
+  it("delegates file read and atomic write to the shared lib/atomic-io.mjs", () => {
+    const source = readFileSync(WORK_QUEUE_SCRIPT, "utf8");
+    assert.match(
+      source,
+      /import \{ safeReadRegularFileNoFollow, writeFileAtomic \} from "\.\/lib\/atomic-io\.mjs";/,
+    );
+    // No second inline copy of the temp-file + rename writer.
+    assert.doesNotMatch(source, /\brenameSync\b/);
+    assert.doesNotMatch(source, /\bfsyncSync\b/);
+  });
+
+  it("refuses directories and missing files, and keeps an existing file's mode", () => {
+    withTempDir((dir) => {
+      const sub = join(dir, "sub");
+      mkdirSync(sub);
+      assert.throws(() => safeReadRegularFile(sub), /non-regular file/i);
+      assert.throws(() => safeReadRegularFile(join(dir, "missing.json")), (err) => err.code === "ENOENT");
+      assert.throws(() => writeJsonAtomic(sub, {}), /non-regular file/i);
+
+      const target = join(dir, "work-queue.json");
+      writeJsonAtomic(target, makeQueue());
+      if (process.platform !== "win32") {
+        assert.equal(statSync(target).mode & 0o777, 0o644);
+        chmodSync(target, 0o600);
+        writeJsonAtomic(target, makeQueue([]));
+        assert.equal(statSync(target).mode & 0o777, 0o600);
+      }
+      assert.deepEqual(loadJsonFile(target, "queue").items, []);
+      assert.deepEqual(readdirSync(dir).sort(), ["sub", "work-queue.json"]);
+    });
+  });
+});
+
+describe("work-queue.mjs .git-suffix repository guard", () => {
+  it("rejects .git suffixes in repo validation and still flags Stack-Atlas as protected", () => {
+    assert.equal(isValidRepo("TOKYO-BEANS/claude-cookbook"), true);
+    for (const repo of ["TOKYO-BEANS/claude-cookbook.git", "TOKYO-BEANS/claude-cookbook.GIT", "TOKYO-BEANS.git/claude-cookbook"]) {
+      assert.equal(isValidRepo(repo), false, repo);
+    }
+    for (const repo of ["TOKYO-BEANS/Stack-Atlas", "tokyo-beans/stack-atlas.git", "TOKYO-BEANS/Stack-Atlas.GIT.git", " TOKYO-BEANS/Stack-Atlas.git "]) {
+      assert.equal(isStackAtlasRepo(repo), true, repo);
+    }
+    assert.equal(normalizeRepo("TOKYO-BEANS/Claude-Cookbook.git"), "tokyo-beans/claude-cookbook");
+
+    for (const repo of ["TOKYO-BEANS/Stack-Atlas.git", "TOKYO-BEANS/stack-atlas.Git"]) {
+      const result = validateQueue(makeQueue([makeItem({ repo })]));
+      assert.equal(result.ok, false);
+      assert.ok(result.errors.some((e) => /Stack-Atlas is protected/.test(e)), result.errors.join("; "));
+    }
+    const suffixed = validateQueue(makeQueue([makeItem({ repo: "TOKYO-BEANS/claude-cookbook.git" })]));
+    assert.equal(suffixed.ok, false);
+    assert.ok(suffixed.errors.some((e) => /'\.git' suffix/.test(e)), suffixed.errors.join("; "));
+  });
+
+  it("rejects ownedFiles with a Stack-Atlas.git path segment", () => {
+    for (const f of ["vendor/Stack-Atlas.git/ci.yml", "stack-atlas.git"]) {
+      const result = validateQueue(makeQueue([makeItem({ ownedFiles: [f] })]));
+      assert.equal(result.ok, false, f);
+      assert.ok(result.errors.some((e) => /Stack-Atlas path/.test(e)), result.errors.join("; "));
+    }
+  });
+
+  it("matches same-repo file claims across .git suffix and case", () => {
+    const item = makeItem({ areas: ["disjoint/area"], ownedFiles: ["scripts/sample.mjs"] });
+    const claim = { chat: "c1", repo: "tokyo-beans/Claude-Cookbook.git", areas: [], files: ["scripts/sample.mjs"] };
+    assert.equal(findBoardOverlaps(item, [claim]).length, 1);
+    assert.equal(countQueueActiveLanes(makeQueue([item]), [{ ...claim, files: [] }]), 1);
+  });
 });
 
 describe("work-queue.mjs board parsing & overlap detection", () => {
@@ -260,6 +346,93 @@ describe("work-queue.mjs board parsing & overlap detection", () => {
     assert.equal(active.length, 1);
     assert.equal(stale.length, 1);
     assert.equal(expiredCount, 1);
+  });
+});
+
+describe("work-queue.mjs waiting board claims and activeLanes", () => {
+  const LOOK = [
+    "Board (TOKYO-BEANS/Stack-Atlas, branch chat-board): 3 other active claims.",
+    "- SAME REPO, working, updated 5 min ago. Says:",
+    "  chat c-work | machine spine",
+    "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/alpha | files -",
+    "  what Working lane | why test | ETA 20m | waiting on -",
+    "- OVERLAP, waiting, updated 4 h ago. Says:",
+    "  chat c-park | machine spine",
+    "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/beta | files -",
+    "  what Parked lane | why test | ETA - | waiting on owner answer",
+    "- waiting, updated 1 h ago. Says:",
+    "  chat c-snooze | machine laptop",
+    "  repo TOKYO-BEANS/other-repo | areas other/gamma | files -",
+    "  what Snoozed lane | why test | ETA - | waiting on limit reset",
+  ].join("\n");
+
+  it("parses working vs waiting state from look headers and the waiting field", () => {
+    const parsed = parseBoardLookOutput(LOOK);
+    assert.deepEqual(
+      parsed.map((c) => [c.chat, c.state]),
+      [
+        ["c-work", "working"],
+        ["c-park", "waiting"],
+        ["c-snooze", "waiting"],
+      ],
+    );
+    // A non-empty waiting field alone also means waiting, even if the header word is missing.
+    const headerless = parseBoardLookOutput(LOOK.replace("- OVERLAP, waiting,", "- OVERLAP,"));
+    assert.equal(headerless[1].state, "waiting");
+    assert.equal(claimState({ waiting: "" }), "working");
+    assert.equal(claimState({ waiting: "  " }), "working");
+    assert.equal(claimState({ state: "waiting" }), "waiting");
+
+    const now = Date.parse("2026-12-10T12:00:00Z");
+    const { active } = normalizeBoardClaims(
+      [
+        { chat: "a", repo: "TOKYO-BEANS/claude-cookbook", areas: ["x"], updated: now },
+        { chat: "b", repo: "TOKYO-BEANS/claude-cookbook", areas: ["y"], waiting: "owner", updated: now },
+        { chat: "c", repo: "TOKYO-BEANS/claude-cookbook", areas: ["z"], state: "waiting", updated: now },
+      ],
+      now,
+    );
+    assert.deepEqual(active.map((c) => c.state), ["working", "waiting", "waiting"]);
+  });
+
+  it("counts only working claims as lanes, skips in-progress items held by a waiting claim, and still blocks overlap", () => {
+    const claims = parseBoardLookOutput(LOOK);
+    const queue = makeQueue([
+      makeItem({ id: "alpha", areas: ["cookbook/alpha"], ownedFiles: [], status: "in-progress" }),
+      makeItem({ id: "beta", areas: ["cookbook/beta"], ownedFiles: [], status: "in-progress" }),
+      makeItem({ id: "beta-next", areas: ["cookbook/beta/sub"], ownedFiles: [], status: "ready" }),
+      makeItem({ id: "delta", areas: ["cookbook/delta"], ownedFiles: [], status: "ready" }),
+    ]);
+    // Before the fix all 3 claims counted; now: c-work only. beta is parked (waiting claim),
+    // alpha is already counted through c-work.
+    assert.equal(countQueueActiveLanes(queue, claims), 1);
+    // Unclaimed in-progress items still count.
+    assert.equal(countQueueActiveLanes(queue, []), 2);
+
+    const result = pickNextSlice({
+      queue,
+      maxLanes: 2,
+      boardClaims: claims,
+      budget: interpretBudget(null),
+    });
+    assert.equal(result.activeLanes, 1);
+    assert.equal(result.activeBoardClaims, 3);
+    assert.equal(result.waitingBoardClaims, 2);
+    assert.notEqual(result.action, "cap-reached");
+    const betaNext = result.skipped.find((s) => s.id === "beta-next");
+    assert.ok(betaNext, JSON.stringify(result.skipped));
+    assert.match(betaNext.reason, /c-park/);
+    // The waiting claim still blocks the overlapping area directly too.
+    const parked = claims.find((c) => c.chat === "c-park");
+    assert.equal(findBoardOverlaps(queue.items[2], [parked]).length, 1);
+  });
+
+  it("reaches cap only from working lanes", () => {
+    const claims = parseBoardLookOutput(LOOK.replaceAll("waiting on owner answer", "waiting on -").replace("- OVERLAP, waiting,", "- OVERLAP, working,"));
+    const queue = makeQueue([makeItem({ id: "delta", areas: ["cookbook/delta"], ownedFiles: [], status: "ready" })]);
+    assert.equal(countQueueActiveLanes(queue, claims), 2);
+    const result = pickNextSlice({ queue, maxLanes: 2, boardClaims: claims, budget: interpretBudget(null) });
+    assert.equal(result.action, "cap-reached");
   });
 });
 

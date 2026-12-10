@@ -136,7 +136,7 @@
       "dependsOn": [
         "shared-atomic-io-helper"
       ],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Close the .git-suffix protected-repository bypass in plugins/cookbook/skills/cookbook/scripts/work-queue.mjs (normalize and reject .git suffixes in repo validation, same-repo claim matching, and protected-path segment checks) and replace its duplicated inline file read and atomic JSON write helpers with imports from shared plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs, adding regression tests for .git-suffix rejection and countQueueActiveLanes.",
       "priority": 20
