@@ -14,7 +14,7 @@ export const RECIPE = fileURLToPath(new URL("../skills/cookbook/recipes/intake.m
 export const INTAKE_NOTE = [
   `Intake (the Cookbook, read it now: ${RECIPE}): this chat is the Inbox. The owner picked no project and no model; do not do the job here and change no file.`,
   "1. Find the repository that owns the job from the message, its screenshots and `t3_project_list`; a chat that already holds the job gets it instead (`t3_thread_list`, `t3_thread_send`). Ask one question only when two repositories fit equally.",
-  `2. Judge the fit (standard, hard, neon) and run \`node "${INTAKE}" plan --fit <fit> --repo TOKYO-BEANS/<name>\`: it prints the model, the workspace and the brief's first lines.`,
+  `2. Judge the fit (standard, hard, neon) and run \`node "${INTAKE}" plan --fit <fit> --repo TOKYO-BEANS/<name> --provider claude\` (this hook runs in Claude chats only): it prints the model, the workspace and the brief's first lines.`,
   `3. Write the brief (the recipe's shape; the owner's words quoted as written), forward the attachments (\`node "${INTAKE}" attachments\`), launch with the printed \`modelSelection\` and \`workspaceStrategy\`.`,
   "4. Reply with the new chat's link, then settle this chat. A question no repository owns is answered here.",
 ].join("\n");

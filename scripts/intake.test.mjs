@@ -316,6 +316,8 @@ const T3 = { T3CODE_THREAD_ID: "3f2a9c1e-0000" };
 test("hook, first message: the Inbox is told to dispatch, an owner's project chat the fast path, a dispatched chat nothing", () => {
   const said = (r) => r.output?.hookSpecificOutput.additionalContext;
   assert.equal(said(decidePrompt({ input: prompt(), env: T3, now: NOW, intakeDir: true })), INTAKE_NOTE);
+  // The note's plan command runs as written: the launch plan requires --provider.
+  assert.match(INTAKE_NOTE, /plan --fit <fit> --repo TOKYO-BEANS\/<name> --provider claude`/);
   // The Inbox dispatches whoever wrote to it; a project chat another chat started was dispatched already.
   const agent = prompt({ prompt: "[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]\n\nRepository: TOKYO-BEANS/example-shop" });
   assert.equal(said(decidePrompt({ input: agent, env: T3, now: NOW, intakeDir: true })), INTAKE_NOTE);
