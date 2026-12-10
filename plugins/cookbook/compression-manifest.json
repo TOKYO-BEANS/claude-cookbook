@@ -476,16 +476,16 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/intake-setup.md": {
-      "compressed_sha": "b957d3c3b321d02c",
-      "bytes": 5575,
-      "est_tokens": 1394,
+      "compressed_sha": "b82351a97053ebf3",
+      "bytes": 5604,
+      "est_tokens": 1401,
       "audited": true,
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/intake.md": {
-      "compressed_sha": "a17bd4b1ae13ed7e",
-      "bytes": 7991,
-      "est_tokens": 1998,
+      "compressed_sha": "171b1caa7e96ecde",
+      "bytes": 7980,
+      "est_tokens": 1995,
       "audited": true,
       "updated_at": "2026-12-10"
     },
