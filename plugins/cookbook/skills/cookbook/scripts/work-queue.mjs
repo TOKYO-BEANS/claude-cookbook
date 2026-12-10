@@ -19,20 +19,18 @@ import { randomBytes, randomInt } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
-  fchmodSync,
   fstatSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readSync,
   realpathSync,
-  renameSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { safeReadRegularFileNoFollow, writeFileAtomic } from "./lib/atomic-io.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -83,19 +81,41 @@ function isPlainObject(v) {
   return v !== null && typeof v === "object" && !Array.isArray(v);
 }
 
+// Strip every trailing `.git` (any case) so `owner/name.git`, `owner/name.GIT.git`, and
+// `owner/name` all name the same repository; GitHub resolves each to one repository.
+export function stripGitSuffix(segment) {
+  if (typeof segment !== "string") return "";
+  let out = segment.trim();
+  while (out.toLowerCase().endsWith(".git")) out = out.slice(0, -4);
+  return out;
+}
+
+export function normalizeRepo(repo) {
+  if (typeof repo !== "string") return "";
+  return repo
+    .trim()
+    .split("/")
+    .map((seg) => stripGitSuffix(seg).toLowerCase())
+    .join("/");
+}
+
 export function isValidRepo(repo) {
   if (typeof repo !== "string") return false;
   const parts = repo.split("/");
   if (parts.length !== 2) return false;
-  return parts.every((seg) => seg !== "." && seg !== ".." && REPO_SEG_RE.test(seg));
+  // A `.git` suffix would let `TOKYO-BEANS/Stack-Atlas.git` slip past the protected-repo
+  // check, so the queue only accepts the bare `owner/name` form.
+  return parts.every(
+    (seg) => seg !== "." && seg !== ".." && REPO_SEG_RE.test(seg) && stripGitSuffix(seg) === seg,
+  );
 }
 
 export function isTokyoBeansRepo(repo) {
-  return isValidRepo(repo) && repo.split("/")[0].toLowerCase() === "tokyo-beans";
+  return isValidRepo(repo) && normalizeRepo(repo).split("/")[0] === "tokyo-beans";
 }
 
-function isStackAtlasRepo(repo) {
-  return isValidRepo(repo) && repo.toLowerCase() === "tokyo-beans/stack-atlas";
+export function isStackAtlasRepo(repo) {
+  return normalizeRepo(repo) === "tokyo-beans/stack-atlas";
 }
 
 export function normalizeTag(value) {
@@ -118,7 +138,9 @@ function under(a, b) {
 }
 
 function sameRepo(a, b) {
-  return Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+  const na = normalizeRepo(a);
+  const nb = normalizeRepo(b);
+  return Boolean(na && nb && na === nb);
 }
 
 function hasPathTraversalOrAbsolute(filePath) {
@@ -130,7 +152,7 @@ function hasPathTraversalOrAbsolute(filePath) {
 
 function referencesStackAtlasPath(filePath) {
   const parts = filePath.trim().replaceAll("\\", "/").toLowerCase().split("/");
-  return parts.includes("stack-atlas");
+  return parts.some((part) => stripGitSuffix(part) === "stack-atlas");
 }
 
 function earliestWait(a, b) {
@@ -138,42 +160,32 @@ function earliestWait(a, b) {
   return vals.length > 0 ? Math.min(...vals) : null;
 }
 
-// --- Safe bounded regular-file & atomic JSON I/O (no symlink follow, O_EXCL temp) ---
+// --- Safe bounded regular-file & atomic JSON I/O (shared lib/atomic-io.mjs) ---
+
+function assertTargetPath(filePath, what) {
+  if (typeof filePath !== "string" || filePath.length === 0 || filePath.includes("\0")) {
+    throw new Error(`${what} must be a non-empty string without NUL bytes`);
+  }
+}
 
 export function safeReadRegularFile(filePath, maxBytes = MAX_JSON_FILE_BYTES) {
-  if (typeof filePath !== "string" || filePath.length === 0 || filePath.includes("\0")) {
-    throw new Error("file path must be a non-empty string without NUL bytes");
-  }
-  const seen = lstatSync(filePath, { throwIfNoEntry: false });
-  if (!seen) {
+  assertTargetPath(filePath, "file path");
+  const res = safeReadRegularFileNoFollow(filePath, maxBytes);
+  if (!res.exists) {
     const err = new Error(`file not found: ${filePath}`);
     err.code = "ENOENT";
     throw err;
   }
-  if (!seen.isFile()) {
+  if (res.ok) return res.buffer;
+  if (res.code === "ELOOP" || res.code === "ENOTFILE") {
     throw new Error(`refusing non-regular file (symlink, dir, or special file): ${filePath}`);
   }
-  const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  const fd = openSync(filePath, flags);
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.ino !== seen.ino || st.dev !== seen.dev) {
-      throw new Error(`file changed during open or is not a regular file: ${filePath}`);
-    }
-    if (st.size > maxBytes) {
-      throw new Error(`file exceeds ${maxBytes} bytes (${st.size} bytes): ${filePath}`);
-    }
-    const buf = Buffer.alloc(st.size);
-    let offset = 0;
-    while (offset < buf.length) {
-      const n = readSync(fd, buf, offset, buf.length - offset, offset);
-      if (n === 0) break;
-      offset += n;
-    }
-    return buf.subarray(0, offset);
-  } finally {
-    closeSync(fd);
+  if (res.code === "EFBIG") {
+    throw new Error(`file ${res.error}: ${filePath}`);
   }
+  const err = new Error(`${res.error}: ${filePath}`);
+  err.code = res.code;
+  throw err;
 }
 
 export function loadJsonFile(filePath, label = "JSON file") {
@@ -392,63 +404,24 @@ export function withQueueLock(
 }
 
 export function writeJsonAtomic(filePath, data) {
-  if (typeof filePath !== "string" || filePath.length === 0 || filePath.includes("\0")) {
-    throw new Error("target path must be a non-empty string without NUL bytes");
-  }
+  assertTargetPath(filePath, "target path");
   const resolved = resolve(filePath);
   const existing = lstatSync(resolved, { throwIfNoEntry: false });
   if (existing && !existing.isFile()) {
     throw new Error(`refusing to overwrite non-regular file: ${resolved}`);
   }
-  const mode = existing ? existing.mode & 0o777 : 0o644;
-  const dir = dirname(resolved);
-  mkdirSync(dir, { recursive: true });
   const payload = Buffer.from(`${JSON.stringify(data, null, 2)}\n`, "utf8");
   if (payload.length > MAX_JSON_FILE_BYTES) {
     throw new Error(`refusing to write JSON exceeding ${MAX_JSON_FILE_BYTES} bytes (${payload.length} bytes)`);
   }
-  const tmpPath = join(dir, `.work-queue.${process.pid}.${randomBytes(8).toString("hex")}.tmp`);
-  const flags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    fsConstants.O_EXCL |
-    (fsConstants.O_NOFOLLOW ?? 0);
-
-  let fd = null;
-  try {
-    fd = openSync(tmpPath, flags, mode);
-    if (process.platform !== "win32") {
-      try {
-        fchmodSync(fd, mode);
-      } catch {
-        // best-effort permission match
-      }
-    }
-    let written = 0;
-    while (written < payload.length) {
-      const n = writeSync(fd, payload, written, payload.length - written);
-      if (n <= 0) throw new Error("short write while saving queue JSON");
-      written += n;
-    }
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = null;
-    renameSync(tmpPath, resolved);
-  } catch (err) {
-    if (fd !== null) {
-      try {
-        closeSync(fd);
-      } catch {
-        // ignore close failure on error path
-      }
-    }
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err;
-  }
+  // Keep an existing queue file's permissions; new queue files are world-readable like other docs.
+  const mode = existing ? existing.mode & 0o777 : 0o644;
+  writeFileAtomic(resolved, payload, mode, {
+    tmpPrefix: ".work-queue",
+    dirMode: 0o755,
+    fsync: true,
+    label: "writeJsonAtomic",
+  });
 }
 
 // --- Queue schema & safety validation ---
@@ -501,12 +474,12 @@ export function validateQueue(queue) {
     }
 
     let repoValid = false;
-    if (!isValidRepo(item.repo)) {
-      errors.push(`${idLabel}.repo must match owner/name (no '.', '..', or leading '-')`);
-    } else if (isStackAtlasRepo(item.repo)) {
+    if (isStackAtlasRepo(item.repo)) {
       errors.push(
         `${idLabel}.repo targets '${item.repo}': TOKYO-BEANS/Stack-Atlas is protected and cannot be queued for auto-refill`,
       );
+    } else if (!isValidRepo(item.repo)) {
+      errors.push(`${idLabel}.repo must match owner/name (no '.', '..', leading '-', or '.git' suffix)`);
     } else {
       repoValid = true;
     }
@@ -671,7 +644,8 @@ export function parseBoardLookOutput(text) {
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trimEnd();
     if (line.startsWith("- ") && line.endsWith("Says:")) {
-      if (current) claims.push(current);
+      if (current) claims.push(finishLookClaim(current));
+      const stateMatch = /^- (?:OVERLAP, |SAME REPO, )?(working|waiting),/.exec(line);
       current = {
         chat: "",
         machine: "",
@@ -680,13 +654,14 @@ export function parseBoardLookOutput(text) {
         files: [],
         what: "",
         waiting: "",
+        state: stateMatch ? stateMatch[1] : "working",
         stale: line.includes("STALE:"),
       };
       continue;
     }
     if (!current) continue;
     if (!line.startsWith("  ")) {
-      claims.push(current);
+      claims.push(finishLookClaim(current));
       current = null;
       continue;
     }
@@ -722,8 +697,21 @@ export function parseBoardLookOutput(text) {
       }
     }
   }
-  if (current) claims.push(current);
+  if (current) claims.push(finishLookClaim(current));
   return claims.filter((c) => c.chat || c.repo || c.areas.length > 0 || c.files.length > 0);
+}
+
+function finishLookClaim(claim) {
+  // board.mjs prints "waiting" exactly when the claim's waiting field is set; trust either signal.
+  return claim.waiting ? { ...claim, state: "waiting" } : claim;
+}
+
+// A board claim is `waiting` (parked or snoozed chat: owner question, time-only wait) or
+// `working`. Waiting claims still block overlapping slices but do not hold a working lane.
+export function claimState(claim) {
+  if (!claim || typeof claim !== "object") return "working";
+  if (claim.state === "waiting") return "waiting";
+  return typeof claim.waiting === "string" && claim.waiting.trim() !== "" ? "waiting" : "working";
 }
 
 export function normalizeBoardClaims(raw, now = Date.now()) {
@@ -757,6 +745,7 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
     const files = Array.isArray(entry.files)
       ? [...new Set(entry.files.map(normalizeFilePath).filter(Boolean))]
       : splitCsvList(entry.files, normalizeFilePath);
+    const waiting = typeof entry.waiting === "string" ? entry.waiting.trim() : "";
     const normalized = {
       chat: typeof entry.chat === "string" ? entry.chat : "",
       machine: typeof entry.machine === "string" ? entry.machine : "",
@@ -764,7 +753,8 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
       areas,
       files,
       what: typeof entry.what === "string" ? entry.what : "",
-      waiting: typeof entry.waiting === "string" ? entry.waiting : "",
+      waiting,
+      state: entry.state === "waiting" || waiting !== "" ? "waiting" : "working",
       stale: isStale,
     };
     if (isStale) stale.push(normalized);
@@ -1147,16 +1137,20 @@ function inProgressAsSyntheticClaims(queue) {
       files: (item.ownedFiles ?? []).map(normalizeFilePath).filter(Boolean),
       what: item.title,
       waiting: "",
+      state: "working",
       stale: false,
     }));
 }
 
 export function countQueueActiveLanes(queue, activeClaims) {
   const activeItems = queue.items.filter((item) => item.status === "in-progress" || item.status === "ready");
-  const queueRepos = new Set(activeItems.map((item) => item.repo.toLowerCase()));
+  const queueRepos = new Set(activeItems.map((item) => normalizeRepo(item.repo)));
   let count = 0;
+  // Only working claims hold a lane. Waiting (parked/snoozed) claims are skipped here, yet the
+  // caller keeps them in boardClaims so findBoardOverlaps still blocks re-launching their slice.
   for (const claim of activeClaims) {
-    if (claim.repo && queueRepos.has(claim.repo.toLowerCase())) {
+    if (claimState(claim) === "waiting") continue;
+    if (claim.repo && queueRepos.has(normalizeRepo(claim.repo))) {
       count += 1;
       continue;
     }
@@ -1165,14 +1159,27 @@ export function countQueueActiveLanes(queue, activeClaims) {
     }
   }
   // Also count in-progress queue items not yet reflected on the board (e.g. board unreachable or claim lag)
-  // without double-counting items already overlapped by an active board claim.
+  // without double-counting items already overlapped by a working board claim. An item is left out for a
+  // waiting claim only when that claim clearly owns it (its chat is parked, so the slice holds no working
+  // lane); a loose prefix or cross-repo overlap with a parked chat must not hide an unclaimed item.
+  const workingClaims = activeClaims.filter((claim) => claimState(claim) !== "waiting");
+  const waitingClaims = activeClaims.filter((claim) => claimState(claim) === "waiting");
   for (const item of queue.items) {
     if (item.status !== "in-progress") continue;
-    if (findBoardOverlaps(item, activeClaims).length === 0) {
-      count += 1;
-    }
+    if (findBoardOverlaps(item, workingClaims).length > 0) continue;
+    if (waitingClaims.some((claim) => claimOwnsItem(claim, item))) continue;
+    count += 1;
   }
   return count;
+}
+
+// Same repository and an exact area tag or an overlapping owned file: the claim is that item's own chat.
+export function claimOwnsItem(claim, item) {
+  if (!sameRepo(item.repo, claim.repo)) return false;
+  const itemAreas = new Set((item.areas ?? []).map(normalizeTag).filter(Boolean));
+  if ((claim.areas ?? []).some((area) => itemAreas.has(normalizeTag(area)))) return true;
+  const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter(Boolean);
+  return (claim.files ?? []).some((file) => itemFiles.some((f) => under(f, normalizeFilePath(file))));
 }
 
 export function buildStatusReport(queue) {
@@ -1232,6 +1239,7 @@ export function pickNextSlice({
     activeLanes: computedActiveLanes,
     activeLanesSource,
     activeBoardClaims: boardClaims.length,
+    waitingBoardClaims: boardClaims.filter((claim) => claimState(claim) === "waiting").length,
     ignoredStaleBoardClaims: staleBoardClaims.length,
     ...(boardWarning ? { boardWarning } : {}),
     budget: {
@@ -1557,7 +1565,7 @@ function formatStatusText(report, filePath) {
 
 function formatNextText(result) {
   const lines = [
-    `Action: ${result.action} (activeLanes=${result.activeLanes}/${result.maxLanes} via ${result.activeLanesSource}, boardClaims=${result.activeBoardClaims})`,
+    `Action: ${result.action} (activeLanes=${result.activeLanes}/${result.maxLanes} via ${result.activeLanesSource}, boardClaims=${result.activeBoardClaims}, waiting=${result.waitingBoardClaims ?? 0})`,
     `Reason: ${result.reason}`,
   ];
   if (result.boardWarning) lines.push(`Warning: ${result.boardWarning}`);
