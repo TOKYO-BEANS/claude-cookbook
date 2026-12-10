@@ -98,6 +98,48 @@
       "status": "done",
       "preferredTeammate": "auto",
       "brief": "Add compressed Cookbook templates and a reusable script for modular Vision Boards (Markdown + HTML), domain TRAPS.md gotcha guides, and deterministic approved-copy verification checks across repositories."
+    },
+    {
+      "id": "harden-visual-judge-failover-security",
+      "title": "Harden visual-judge.mjs Gemini tool-step guard and Claude 401/5xx failover parsing",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/visual-judge",
+        "cookbook/failover-security"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+        "scripts/visual-judge.test.mjs"
+      ],
+      "dependsOn": [
+        "shared-visual-judge-failover"
+      ],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Harden plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs with regression tests: inspect all Gemini step_update events carrying step_type==='tool', tool_name, or tool_info before init/transport fallbacks, reject tool_name vs tool_info.name mismatches and conflicting Path/path params, resolve relative read_file paths strictly against explicit absolute workDir (never process.cwd()), align Claude 401 auth-expiry unavailableReason with AUTH_UNAVAILABLE_RE, classify 429/401/5xx transport errors across invalid-JSONL/no-init/no-result/error-result branches, and fail closed when declared routes are unjudged.",
+      "priority": 10
+    },
+    {
+      "id": "harden-work-queue-repo-guard-and-atomic-io",
+      "title": "Harden work-queue.mjs .git-suffix repo guard and reuse shared lib/atomic-io.mjs",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/work-queue",
+        "cookbook/atomic-io"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/work-queue.mjs",
+        "scripts/work-queue.test.mjs"
+      ],
+      "dependsOn": [
+        "shared-atomic-io-helper"
+      ],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Close the .git-suffix protected-repository bypass in plugins/cookbook/skills/cookbook/scripts/work-queue.mjs (normalize and reject .git suffixes in repo validation, same-repo claim matching, and protected-path segment checks) and replace its duplicated inline file read and atomic JSON write helpers with imports from shared plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs, adding regression tests for .git-suffix rejection and countQueueActiveLanes.",
+      "priority": 20
     }
   ]
 }

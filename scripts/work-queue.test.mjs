@@ -69,12 +69,13 @@ describe("work-queue.mjs validation", () => {
     const queue = loadJsonFile(queuePath, "Cookbook work queue");
     const res = validateQueue(queue);
     assert.equal(res.ok, true, `Expected valid queue, got errors: ${res.errors.join("; ")}`);
-    assert.equal(res.itemCount, 5);
+    assert.ok(res.itemCount >= 5, `Expected at least 5 items, got ${res.itemCount}`);
     for (const item of queue.items) {
       assert.equal(item.repo, "TOKYO-BEANS/claude-cookbook");
-      assert.equal(item.status, "done");
-      for (const rel of item.ownedFiles) {
-        assert.equal(existsSync(join(REPO_ROOT, rel)), true, `Expected done slice ownedFile to exist: ${rel}`);
+      if (item.status === "done") {
+        for (const rel of item.ownedFiles) {
+          assert.equal(existsSync(join(REPO_ROOT, rel)), true, `Expected done slice ownedFile to exist: ${rel}`);
+        }
       }
     }
   });
