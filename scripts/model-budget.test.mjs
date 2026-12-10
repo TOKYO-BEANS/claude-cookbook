@@ -1554,11 +1554,12 @@ test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and in
   assert.equal(neonBothDrained.wait.until, NOW + 2 * HOUR);
 
   // --fit neon with banked Claude reset:
-  // 1) Gemini healthy -> still runs Gemini immediately (no Opus wait text)
+  // 1) Gemini healthy -> runs Gemini immediately (no Opus wait text) AND still surfaces the banked Claude reset
   const neonGemOkWithRedeem = decide(usage({ week: 60, fable: 96, grants: [grant()] }), NOW, { gemini: gemOk, fit: "neon" });
   assert.equal(neonGemOkWithRedeem.model, "gemini");
-  assert.equal(advice(neonGemOkWithRedeem), "Model budget: use Gemini 4 Neon high.");
-  assert.match(line(usage({ week: 60, fable: 96, grants: [grant()] }), neonGemOkWithRedeem, NOW, "UTC", gemOk), /Use Gemini 4 Neon high: Gemini has capacity/);
+  assert.equal(advice(neonGemOkWithRedeem), "Model budget: use Gemini 4 Neon high (a banked Fable reset is also worth redeeming now: ask the owner to redeem it).");
+  assert.doesNotMatch(advice(neonGemOkWithRedeem), /until then use Opus|\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
+  assert.match(line(usage({ week: 60, fable: 96, grants: [grant()] }), neonGemOkWithRedeem, NOW, "UTC", gemOk), /Use Gemini 4 Neon high: Gemini has capacity.*Also redeem the Fable reset now \(T3 Code: Usage, Limits, Use reset\) to refill Claude\./);
 
   // 2) Gemini unavailable/unknown + Claude held with banked reset -> keeps post-redemption model instead of crashing on wait.until
   const neonHeldWithRedeem = decide(usage({ week: 99, fable: 100, grants: [grant()] }), NOW, { gemini: null, fit: "neon" });

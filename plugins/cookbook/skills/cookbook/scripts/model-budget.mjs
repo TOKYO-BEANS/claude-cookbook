@@ -405,7 +405,8 @@ export function line(u, d, now, timeZone, geminiUsage = null) {
   const waitLabel = (w) => (w?.until != null ? weekday(w.until, timeZone) : "reset");
   let act;
   if (d.fit === "neon" && d.model === "gemini") {
-    act = `Use ${labelOf(M, "gemini")}: ${d.why}.`;
+    const alsoRedeem = d.redeem ? ` Also redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset) to refill Claude.` : "";
+    act = `Use ${labelOf(M, "gemini")}: ${d.why}.${alsoRedeem}`;
   } else if (d.redeem) {
     const use = d.model === "wait"
       ? `Nothing left: wait for ${waitLabel(d.wait)}.`
@@ -447,7 +448,11 @@ export function line(u, d, now, timeZone, geminiUsage = null) {
 // What a hook may put into a session: the action only, with no figures, times or counts.
 export function advice(d, models = null) {
   const M = models ?? d.models ?? DEFAULT_MODELS;
-  if (d.fit === "neon" && d.model === "gemini") return `Model budget: use ${labelOf(M, "gemini")}.`;
+  if (d.fit === "neon" && d.model === "gemini") {
+    return d.redeem
+      ? `Model budget: use ${labelOf(M, "gemini")} (a banked ${KIND_LABEL[d.redeem.kind]} reset is also worth redeeming now: ask the owner to redeem it).`
+      : `Model budget: use ${labelOf(M, "gemini")}.`;
+  }
   const then = d.model === "wait"
     ? "nothing runs until the reset"
     : d.fit === "standard" && d.fable?.afterRedeem
