@@ -5,9 +5,9 @@ Owner starts a chat inside a project, w/o picking project or model ([intake](int
 - Project owns job & model fits -> work here: 0 extra hop.
 - Other repo owns it -> name owning repo, [intake](intake.md) steps 1–8 from this chat (launch into owning project), settle this chat.
 - Model clearly misfits ONLY (hard job on Opus while Fable has room; routine job on Fable; big neon-fit job on Claude; Claude-only or untrusted-content job on Gemini): `node <skill folder>/scripts/intake.mjs plan --fit <fit> --here --model <this chat's model id>` (+ `--claude-only` for a job Gemini must NOT run: Claude-only tool, untrusted content, fork or dep):
-  - `stay`: work here (also when budget unknown or names no model; except `--claude-only` on a non-Claude chat: `wait`).
+  - `stay`: work here (also when budget unknown or names no model; except `--claude-only`: see `wait`).
   - `configure` (same provider): `t3_thread_configure` w/ printed `modelSelection`. Hard job -> queue job to this chat (`t3_thread_send`, `mode: "queue"`) & end turn (why: switch applies next turn); other jobs keep working (why: need not wait for it). No new chat, no settle.
   - `takeover` (other provider): cross-provider takeover on this checkout ([model-budget](model-budget.md)), settle.
-  - `wait` (exit 1; `--claude-only` on a non-Claude chat w/ no known Claude capacity, budget unknown incl.): do NOT start job here; say what waits & `why`, then do printed `next` (why: [model-budget](model-budget.md) "Wait"): `until` set -> snooze + one-time wake, NO pin, NO settle; no `until` -> as printed (redeem question; budget unknown: needs a Claude chat; else ask owner).
+  - `wait` (exit 1; `--claude-only` w/ no Claude model named: non-Claude chat, budget unknown incl.; Claude chat, budget known): do NOT start job here; say what waits & `why`, then do printed `next` (why: [model-budget](model-budget.md) "Wait"): `until` set -> snooze + one-time wake, NO pin, NO settle; no `until` -> as printed (redeem question; budget unknown: needs a Claude chat; else ask owner).
   - `error` (exit 1): wrong input -> fix per `why`.
 - Borderline fit, trivial ask, or 1-step fix -> stay (why: a hop costs more than a near-fit model).

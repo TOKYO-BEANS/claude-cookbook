@@ -18,7 +18,7 @@
 // except in `setup`. Exit code 0: a step was printed; 1: the input is wrong or nothing can run.
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_MODELS, FITS, decide, readUsage } from "./model-budget.mjs";
 
@@ -45,11 +45,27 @@ export function isIntakeDir(cwd, { home = homedir(), exists = existsSync } = {})
   // never writes one there, and a project chat must never be told to change no file.
   return exists(join(dir, MARKER)) && !inCheckout(dir, exists);
 }
-// Does the folder or any parent hold .git (a folder, or a worktree's file)?
-function inCheckout(folder, exists) {
-  for (let dir = resolve(folder); ; dir = dirname(dir)) {
-    if (exists(join(dir, ".git"))) return true;
-    if (dirname(dir) === dir) return false;
+// Does the folder or any parent hold .git (a folder, or a worktree's file)? Walked on the path
+// as given and on its physical path, so a symbolic link cannot hide the checkout around it.
+function inCheckout(folder, exists, real = physical) {
+  const walk = (start) => {
+    for (let dir = start; ; dir = dirname(dir)) {
+      if (exists(join(dir, ".git"))) return true;
+      if (dirname(dir) === dir) return false;
+    }
+  };
+  return walk(resolve(folder)) || walk(real(resolve(folder)));
+}
+// The physical path of a folder that may not exist yet: its nearest existing parent resolved.
+function physical(path) {
+  const rest = [];
+  for (let dir = path; ; dir = dirname(dir)) {
+    try {
+      return join(realpathSync(dir), ...rest.reverse());
+    } catch {
+      if (dirname(dir) === dir) return path;
+      rest.push(basename(dir));
+    }
   }
 }
 
@@ -145,7 +161,9 @@ export function planHere({ fit, decision, model, claudeOnly = false }) {
   const onClaude = model.startsWith("claude-");
   const named = isObject(decision) && isObject(decision.byFit) ? (decision.byFit[fit] ?? null) : null;
   // A job Gemini must not run never stays on a chat that is not Claude: it moves to Claude or waits.
-  if (claudeOnly && !onClaude && !(named && family(named) === "claude")) return waiting({ fit, decision, why: "this job must not run on Gemini and Claude has no known capacity now: do not start it here; say so and when" });
+  // On a Claude chat it waits too when the budget is known and names no Claude model for it (an
+  // unknown budget keeps the chat it is in, as every job does).
+  if (claudeOnly && !(named && family(named) === "claude") && (!onClaude || isObject(decision))) return waiting({ fit, decision, why: "this job must not run on Gemini and Claude has no known capacity now: do not start it here; say so and when" });
   if (!isObject(decision)) return { action: "stay", fit, why: "model budget unknown: keep this chat's model and say so" };
   const target = named;
   if (!target) return { action: "stay", fit, why: "the budget names no model for this fit now: keep this chat's model" };

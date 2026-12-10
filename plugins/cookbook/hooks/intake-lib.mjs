@@ -55,7 +55,8 @@ export const launchReason = (missing) =>
 // Before an intake chat starts the job's chat: null (the call goes ahead) or a denial that
 // names the brief's missing parts. A launch with no message starts an idle chat: left alone.
 export function decideLaunch({ input, env = {}, intakeDir = false }) {
-  if (!intakeDir || input?.agent_id || isDelegate(env) || !LAUNCH.test(str(input?.tool_name))) return null;
+  // Every launch from an intake folder, a subagent's or a delegate's too: the brief is all the new chat gets.
+  if (!intakeDir || !LAUNCH.test(str(input?.tool_name))) return null;
   const ti = isObject(input.tool_input) ? input.tool_input : {};
   const briefs = Array.isArray(ti.threads) ? ti.threads.map((t) => t?.prompt) : [ti.message];
   const missing = new Set();

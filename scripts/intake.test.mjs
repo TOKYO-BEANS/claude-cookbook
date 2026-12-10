@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,6 +146,7 @@ test("--claude-only: a job Gemini must not run never gets Gemini, from any intak
         const p = planHere({ fit, decision: decisionOf(s), model, claudeOnly: true });
         const at = JSON.stringify({ s, fit, model });
         if (model === M.gemini.model) assert.equal(p.action, s.claude ? "takeover" : "wait", at);
+        else if (!s.claude) assert.equal(p.action, "wait", `${at}: a Claude chat with no Claude capacity does not go on`);
         if (p.modelSelection) assert.equal(p.modelSelection.provider, "claudeAgent", at);
       }
     }
@@ -265,6 +266,11 @@ test("setup: marks the folder and writes the same words for the three agents; re
   const repo = mkdtempSync(join(tmpdir(), "intake-repo-"));
   mkdirSync(join(repo, ".git"));
   assert.match(setup(join(repo, "docs", "inbox")).why, /git checkout/);
+  // A symbolic link into a checkout does not hide it.
+  const link = join(mkdtempSync(join(tmpdir(), "intake-link-")), "into-repo");
+  symlinkSync(repo, link);
+  assert.match(setup(join(link, "inbox")).why, /git checkout/);
+  assert.equal(existsSync(join(repo, "inbox")), false);
   mkdirSync(join(folder, ".git"));
   assert.equal(setup(folder).ok, false);
   assert.equal(setup("relative").ok, false);
@@ -336,7 +342,9 @@ test("hook, launch from the Inbox: a brief without its parts is denied by name; 
   assert.ok(!one.hookSpecificOutput.permissionDecisionReason.includes(BRIEF_PARTS.outcome));
   assert.equal(decideLaunch({ input: launch("please fix the cart"), env: T3, intakeDir: false }), null);
   assert.equal(decideLaunch({ input: launch(undefined), env: T3, intakeDir: true }), null, "an idle chat has no brief");
-  assert.equal(decideLaunch({ input: { ...launch("x"), agent_id: "a" }, env: T3, intakeDir: true }), null);
+  // A subagent or a delegate launching from the Inbox gets the same check.
+  assert.equal(decideLaunch({ input: { ...launch("x"), agent_id: "a" }, env: T3, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(decideLaunch({ input: launch("x"), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
   assert.equal(decideLaunch({ input: { ...launch("x"), tool_name: "mcp__t3-code__t3_thread_send" }, env: T3, intakeDir: true }), null);
   const batch = { hook_event_name: "PreToolUse", session_id: "s1", tool_name: "mcp__t3-code__create_threads", tool_input: { threads: [{ prompt: BRIEF }, { prompt: "second job" }] } };
   assert.equal(decideLaunch({ input: batch, env: T3, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
