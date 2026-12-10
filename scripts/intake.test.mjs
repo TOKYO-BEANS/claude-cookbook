@@ -85,8 +85,8 @@ test("planLaunch: an unknown budget names no model, and wrong input is an error"
   const fail = planLaunch({ fit: "standard", decision: { byFit: { standard: M.gemini, hard: M.gemini, neon: M.gemini }, why: "test" }, provider: "other", repo: REPO });
   for (const p of [blind, fail]) {
     const line = p.brief.find((l) => l.startsWith("First action:"));
-    const args = /codex-start-check\.mjs (\S+) (\S+)`/.exec(line);
-    assert.deepEqual([args[1], plainRepoName(args[1]), args[2]], ["example-shop", true, "<this"], line);
+    const args = /codex-start-check\.mjs (\S+) (<this folder>)`/.exec(line);
+    assert.deepEqual([args[1], plainRepoName(args[1]), args[2]], ["example-shop", true, "<this folder>"], line);
   }
   for (const bad of [{ fit: "big", repo: REPO }, { fit: "hard", repo: "someone/else" }, { fit: "hard", repo: "TOKYO-BEANS/a b" }, { fit: "hard", repo: REPO, base: "main" }, { fit: "hard", repo: REPO, provider: "codex" }, { fit: "hard" }]) {
     assert.equal(planLaunch({ decision: decisionOf(STATES[0]), ...bad }).action, "error", JSON.stringify(bad));
@@ -256,6 +256,8 @@ test("setup: marks the folder and writes the same words for the three agents; re
   assert.equal(isIntakeDir(folder), true);
   assert.match(INBOX_TEXT, /recipes\/intake\.md/);
   assert.equal(setup(folder).ok, true, "a second run over its own files is fine");
+  writeFileSync(join(folder, "CLAUDE.md"), "older words of setup\n");
+  assert.deepEqual([setup(folder).ok, readFileSync(join(folder, "CLAUDE.md"), "utf8")], [true, INBOX_TEXT], "a folder it marked is brought up to date");
   // Never over another file's words, and never anywhere inside a checkout.
   const home = mkdtempSync(join(tmpdir(), "intake-home-"));
   writeFileSync(join(home, "CLAUDE.md"), "# my global rules\n");

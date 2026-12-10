@@ -245,8 +245,9 @@ export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists
   if (typeof folder !== "string" || !isAbsolute(folder)) return { ok: false, why: "setup takes the Inbox folder's absolute path" };
   // Inside any checkout (the folder or a parent holds .git) it would turn part of a project into the Inbox.
   if (inCheckout(folder, exists)) return { ok: false, why: "that folder is in a git checkout: the Inbox is a folder of its own, not a project's" };
-  // Never replace instruction files it did not write (such as a home folder's global rules).
-  for (const name of INBOX_FILES) {
+  // Never replace instruction files it did not write (such as a home folder's global rules). A
+  // folder it marked holds its own, older words included: a re-run brings them up to date.
+  for (const name of exists(join(folder, MARKER)) ? [] : INBOX_FILES) {
     const path = join(folder, name);
     if (exists(path) && read(path) !== INBOX_TEXT) return { ok: false, why: `${name} there holds other words: pick an empty folder for the Inbox` };
   }
