@@ -1,0 +1,86 @@
+// The decisions of the intake hook (intake.mjs runs them; recipes/intake.md): the owner picks
+// no project and no model. At a chat's first message: in an intake folder (the Inbox project
+// or T3 Code's "No project"), the chat is told to dispatch the job, not do it; in a project
+// chat the owner started, it is told the fast path once (stay when project and model fit).
+// Before an intake chat launches the job's chat, the brief must hold the parts that let it
+// stand alone, the owner's own words among them. Every text is fixed: nothing a chat or the
+// owner wrote is repeated.
+import { fileURLToPath } from "node:url";
+import { BRIEF_PARTS, isIntakeDir, lintBrief } from "../skills/cookbook/scripts/intake.mjs";
+
+export const INTAKE = fileURLToPath(new URL("../skills/cookbook/scripts/intake.mjs", import.meta.url));
+export const RECIPE = fileURLToPath(new URL("../skills/cookbook/recipes/intake.md", import.meta.url));
+
+export const INTAKE_NOTE = [
+  `Intake (the Cookbook, read it now: ${RECIPE}): this chat is the Inbox. The owner picked no project and no model; do not do the job here and change no file.`,
+  "1. Find the repository that owns the job from the message, its screenshots and `t3_project_list`; a chat that already holds the job gets it instead (`t3_thread_list`, `t3_thread_send`). Ask one question only when two repositories fit equally.",
+  `2. Judge the fit (standard, hard, neon) and run \`node "${INTAKE}" plan --fit <fit> --repo TOKYO-BEANS/<name>\`: it prints the model, the workspace and the brief's first lines.`,
+  `3. Write the brief (the recipe's shape; the owner's words quoted as written), forward the attachments (\`node "${INTAKE}" attachments\`), launch with the printed \`modelSelection\` and \`workspaceStrategy\`.`,
+  "4. Reply with the new chat's link, then settle this chat. A question no repository owns is answered here.",
+].join("\n");
+
+export const FAST_NOTE = [
+  "Intake fast path (the Cookbook, recipes/intake-fast-path.md): the owner picks no project and no model.",
+  "This project owns the job and this chat's model fits it: work here, with no extra chat. Another repository owns it: launch it there and settle this chat.",
+  `The model clearly misfits (a hard job on Opus, a routine one on Fable, a neon job on Claude): \`node "${INTAKE}" plan --fit <standard|hard|neon> --here --model <this chat's model id>\` names the one step.`,
+].join("\n");
+
+const str = (v) => (typeof v === "string" ? v : "");
+const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const isDelegate = (env) => str(env.T3CODE_THREAD_ID).startsWith("thread:delegated-task:");
+// T3 Code heads a message another chat sent with this line: such a chat was dispatched already.
+const AGENT_SENT = /^\s*\[T3 Code: the agent in T3 thread /;
+const LAUNCH = /^mcp__.+__(create_threads|t3_thread_launch)$/;
+
+// A chat's message: { output, state }. Said once per session, at its first message; never to
+// a subagent or a delegate child. `intakeDir` is whether the chat's folder is an intake folder.
+export function decidePrompt({ input, env = {}, now, state = {}, intakeDir = false }) {
+  if (input?.agent_id || isDelegate(env) || typeof state.at === "number") return { output: null, state };
+  const next = { at: now };
+  const said = (text) => ({ output: { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } }, state: next });
+  if (intakeDir) return said(INTAKE_NOTE);
+  if (str(env.T3CODE_THREAD_ID) && !AGENT_SENT.test(str(input?.prompt))) return said(FAST_NOTE);
+  return { output: null, state: next };
+}
+
+export const launchReason = (missing) =>
+  ["Intake brief check (the Cookbook, recipes/intake.md): the job's chat starts from this brief alone, so it holds:", ...missing.map((k) => `- ${BRIEF_PARTS[k]}`), "Add what is missing and launch again."].join("\n");
+
+// Before an intake chat starts the job's chat: null (the call goes ahead) or a denial that
+// names the brief's missing parts. A launch with no message starts an idle chat: left alone.
+export function decideLaunch({ input, env = {}, intakeDir = false }) {
+  if (!intakeDir || input?.agent_id || isDelegate(env) || !LAUNCH.test(str(input?.tool_name))) return null;
+  const ti = isObject(input.tool_input) ? input.tool_input : {};
+  const briefs = Array.isArray(ti.threads) ? ti.threads.map((t) => t?.prompt) : [ti.message];
+  const missing = new Set();
+  for (const brief of briefs) {
+    if (brief === undefined || brief === null) continue;
+    for (const k of lintBrief(str(brief))) missing.add(k);
+  }
+  if (!missing.size) return null;
+  const order = Object.keys(BRIEF_PARTS).filter((k) => missing.has(k));
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: launchReason(order) } };
+}
+
+// One hook call. An error of its own never stops a session: the call goes ahead in silence.
+export function run({ input, env = {}, now = Date.now(), io }) {
+  try {
+    const event = str(input?.hook_event_name);
+    const session = str(input?.session_id);
+    if (!/^[A-Za-z0-9_-]{1,80}$/.test(session)) return null;
+    const cwd = str(env.CLAUDE_PROJECT_DIR) || str(input?.cwd);
+    if (event === "UserPromptSubmit") {
+      const state = io.readState(session);
+      if (typeof state.at === "number") return null;
+      const r = decidePrompt({ input, env, now, state, intakeDir: io.isIntakeDir(cwd) });
+      if (r.state !== state) io.writeState(session, r.state);
+      return r.output;
+    }
+    if (event === "PreToolUse") return decideLaunch({ input, env, intakeDir: io.isIntakeDir(cwd) });
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export { isIntakeDir };

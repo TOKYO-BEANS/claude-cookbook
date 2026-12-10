@@ -1,0 +1,235 @@
+#!/usr/bin/env node
+// Intake (recipes/intake.md): the owner drops a rough prompt into the Inbox project (or "No
+// project") and never picks a project or a model. The chat there judges two things, which
+// repository owns the job and how hard it is (the fit), and this script turns that judgement
+// into the one exact step: the model and the workspace of the chat to launch, or, in a chat
+// the owner started inside a project, whether to stay, switch the model or hand over.
+//
+//   node intake.mjs plan --fit standard|hard|neon --repo TOKYO-BEANS/<name> [--provider claude|other] [--base origin/<branch>]
+//   node intake.mjs plan --fit standard|hard|neon --here --model <this chat's model id>
+//   node intake.mjs attachments [--thread <id>]     the files of this chat's messages, to forward
+//   node intake.mjs lint < brief                    what a brief still lacks
+//   node intake.mjs setup <folder>                  marks a folder as the Inbox and writes its three instruction files
+//
+// The model is the budget's (model-budget.mjs): this file decides nothing about usage. It
+// reads the saved usage reading only (never the network), prints JSON, and writes nothing
+// except in `setup`. Exit code 0: a step was printed; 1: the input is wrong or nothing can run.
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DEFAULT_MODELS, FITS, decide, readUsage } from "./model-budget.mjs";
+
+export const MARKER = ".cookbook-intake";
+export const WORKTREE = Object.freeze({ type: "worktree", baseRef: "origin/main", startFromOrigin: true });
+const REPO = /^TOKYO-BEANS\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const BASE = /^origin\/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
+const MODEL = /^[a-z][a-z0-9.-]{1,60}$/;
+
+const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
+const inside = (dir, root) => {
+  const rel = relative(root, dir);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+};
+
+// An intake folder: T3 Code's "No project" scratch space (a new folder per chat under
+// ~/.t3/scratch), or a project folder that `setup` marked. Only the chat's own folder counts:
+// a checkout below a marked folder is a project, not the Inbox.
+export function isIntakeDir(cwd, { home = homedir(), exists = existsSync } = {}) {
+  if (typeof cwd !== "string" || !isAbsolute(cwd)) return false;
+  const dir = resolve(cwd);
+  return inside(dir, join(home, ".t3", "scratch")) || exists(join(dir, MARKER));
+}
+
+// What t3_thread_launch and t3_thread_configure take as `modelSelection`, from one of the
+// budget's models ({ providerInstanceId, model, label, options }).
+export function selection(target) {
+  if (!isObject(target) || typeof target.providerInstanceId !== "string" || typeof target.model !== "string") return null;
+  const provider = target.providerInstanceId.split("_")[0];
+  return { provider, instanceId: target.providerInstanceId, model: target.model, options: { ...(isObject(target.options) ? target.options : {}) } };
+}
+const family = (target) => (typeof target?.providerInstanceId === "string" && target.providerInstanceId.startsWith("claudeAgent") ? "claude" : "gemini");
+const fitLine = (fit, label, relay) => `Fit: ${fit} -> ${label}${relay ? `; first step: hand this checkout, this brief word for word and its attachments to ${relay} (recipes/model-budget.md, cross-provider takeover), then settle` : ""}`;
+
+// The launch of a job's chat from the Inbox. `decision` is model-budget's decide() or null
+// (usage unknown); `provider` is who runs the intake chat: "claude", or "other" (Gemini, Codex).
+//
+// One rule here is not the budget's: a Claude chat cannot start a Gemini chat in another
+// project (the Codex start gate allows that only on the chat's own checked checkout). So a
+// neon job from a Claude intake starts as an Opus chat in the owning project's worktree whose
+// first step is the takeover on its own checkout, where the gate runs the start check.
+export function planLaunch({ fit, decision, provider = "claude", repo, base = WORKTREE.baseRef }) {
+  if (!FITS.includes(fit)) return { action: "error", why: `--fit is one of ${FITS.join(", ")}` };
+  if (!REPO.test(String(repo))) return { action: "error", why: "--repo is TOKYO-BEANS/<name>: a job no repository of ours owns is answered in the intake chat" };
+  if (!BASE.test(String(base))) return { action: "error", why: "--base is origin/<the repository's default branch>" };
+  if (provider !== "claude" && provider !== "other") return { action: "error", why: "--provider is claude or other" };
+  const workspaceStrategy = { ...WORKTREE, baseRef: base };
+  const head = [`Repository: ${repo}`];
+  if (!isObject(decision)) {
+    // recipes/model-budget.md, "Unknown": never taken for enough left, and no model is named.
+    return { action: "launch", fit, modelSelection: null, workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, "this chat's model (budget unknown)", null)], why: "model budget unknown: the launch names no model, so the new chat keeps this chat's" };
+  }
+  const by = isObject(decision.byFit) ? decision.byFit : {};
+  const target = by[fit] ?? null;
+  const gemini = fit === "neon" && target !== null && family(target) === "gemini";
+  if (provider === "claude") {
+    if (!gemini) {
+      if (!target) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "Claude has no capacity now, and a Claude chat cannot start Gemini in another project (the start gate): say so and when; an Inbox chat on Gemini can run it" };
+      return { action: "launch", fit, modelSelection: selection(target), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, target.label, null)], why: decision.why ?? "" };
+    }
+    const carrier = by.standard ?? null;
+    if (!carrier) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "a neon job from a Claude intake needs one Opus step to hand over, and Claude has no capacity now" };
+    return { action: "launch", fit, modelSelection: selection(carrier), workspaceStrategy, relay: selection(target), startCheck: false, brief: [...head, fitLine(fit, carrier.label, target.label)], why: "Gemini fits; an Opus chat in the owning checkout hands over there, where the start check runs" };
+  }
+  // Claude drained while Gemini has capacity (recipes/model-budget.md, failover): our own
+  // repository's job runs on Gemini whatever its fit. `repo` is TOKYO-BEANS/* by the check above.
+  const spare = by.neon && family(by.neon) === "gemini" ? by.neon : null;
+  const runs = target ?? spare;
+  if (!runs) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "no model has capacity for this fit now" };
+  // A chat that is not Claude starts Gemini itself; no hook checks that start, so the brief does.
+  const direct = family(runs) === "gemini";
+  return { action: "launch", fit, modelSelection: selection(runs), workspaceStrategy, relay: null, startCheck: direct, brief: [...head, fitLine(fit, runs.label, null), ...(direct ? ["First action: run `node <cookbook skill folder>/scripts/codex-start-check.mjs <repository> <this folder>`; stop on exit code 1."] : [])], why: target ? (decision.why ?? "") : "Claude has no capacity now: failover to Gemini for our own repository" };
+}
+
+// A chat the owner started inside a project that owns the job: stay unless the model clearly
+// misfits. Same provider: switch this chat (applies at its next turn, no new chat). Other
+// provider: the takeover on this chat's own checkout. A model the budget does not name
+// (unknown usage, nothing to switch to) always stays.
+export function planHere({ fit, decision, model }) {
+  if (!FITS.includes(fit)) return { action: "error", why: `--fit is one of ${FITS.join(", ")}` };
+  if (!MODEL.test(String(model))) return { action: "error", why: "--model is this chat's model id, as its system prompt or t3_thread_configure gives it" };
+  if (!isObject(decision)) return { action: "stay", fit, why: "model budget unknown: keep this chat's model and say so" };
+  const target = isObject(decision.byFit) ? (decision.byFit[fit] ?? null) : null;
+  if (!target) return { action: "stay", fit, why: "the budget names no model for this fit now: keep this chat's model" };
+  if (target.model === model) return { action: "stay", fit, why: `${target.label} is the fit: work here` };
+  const mine = model.startsWith("claude-") ? "claude" : "gemini";
+  if (family(target) === mine) {
+    // The switch applies at the next turn. A hard job waits for it; any other job starts now.
+    const how = fit === "hard" ? "then queue the job to this chat (t3_thread_send, mode queue) and end the turn, so the whole job runs on it" : "and keep working: later turns run on it";
+    return { action: "configure", fit, modelSelection: selection(target), why: `${target.label} fits: t3_thread_configure with this modelSelection, ${how}` };
+  }
+  return { action: "takeover", fit, modelSelection: selection(target), workspaceStrategy: { type: "existing_worktree", worktreePath: "<this chat's checkout>" }, why: `${target.label} fits: t3_thread_launch on this checkout (recipes/model-budget.md, cross-provider takeover), then settle this chat` };
+}
+
+// What a brief written by intake must hold, so the job's chat can stand on it alone and the
+// owner's own words survive the rewrite. Returns what is missing, in fixed words.
+export const BRIEF_PARTS = Object.freeze({
+  repository: "its first line is `Repository: TOKYO-BEANS/<name>`, and no other line starts with `Repository:`",
+  intake: "a line `Intake: dispatched from <this chat's id>; do not re-dispatch`",
+  fit: "the `Fit: <standard|hard|neon> -> <model>` line the plan printed",
+  outcome: "a `## Outcome` section that says what is done when the job is done",
+  words: "a `## Owner's words` section quoting the owner's message as written (lines starting with `> `)",
+});
+const section = (lines, title) => {
+  const at = lines.findIndex((l) => l.trim().toLowerCase() === `## ${title}`);
+  if (at < 0) return null;
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((l) => /^## /.test(l));
+  return (end < 0 ? rest : rest.slice(0, end)).filter((l) => l.trim() !== "");
+};
+export function lintBrief(text) {
+  if (typeof text !== "string" || !text.trim()) return Object.keys(BRIEF_PARTS);
+  const lines = text.replace(/\r/g, "").split("\n");
+  const missing = [];
+  const named = lines.filter((l) => l.startsWith("Repository:"));
+  if (named.length !== 1 || lines[0] !== named[0] || !REPO.test(named[0].slice("Repository: ".length))) missing.push("repository");
+  if (!lines.some((l) => /^Intake: dispatched from \S+/.test(l) && l.includes("do not re-dispatch"))) missing.push("intake");
+  if (!lines.some((l) => new RegExp(`^Fit: (${FITS.join("|")}) -> \\S`).test(l))) missing.push("fit");
+  if (!section(lines, "outcome")?.length) missing.push("outcome");
+  if (!section(lines, "owner's words")?.some((l) => /^> \S/.test(l))) missing.push("words");
+  return missing;
+}
+
+// The files T3 Code keeps for one chat's messages: <chat id, ":" as "-">-<attachment id><ext>.
+// Each is what t3_attachment_prepare_upload asks for, with the path to post.
+const MIME = Object.freeze({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".html": "text/html", ".json": "application/json", ".csv": "text/csv" });
+export const ATTACH_LIMITS = Object.freeze({ count: 8, image: 10485760, file: 52428800 });
+export function listAttachments({ dir, thread, read = readdirSync, stat = statSync }) {
+  const id = String(thread ?? "");
+  if (!/^[A-Za-z0-9:_-]{8,120}$/.test(id)) return { files: [], skipped: [], error: "no chat id: pass --thread or run inside a T3 Code chat" };
+  const prefix = `${id.replace(/:/g, "-")}-`;
+  let names;
+  try {
+    names = read(dir).filter((n) => typeof n === "string" && n.startsWith(prefix)).sort();
+  } catch {
+    return { files: [], skipped: [], error: "the attachments folder cannot be read" };
+  }
+  const files = [];
+  const skipped = [];
+  for (const name of names) {
+    const ext = extname(name).toLowerCase();
+    const mimeType = MIME[ext] ?? "application/octet-stream";
+    const type = mimeType.startsWith("image/") ? "image" : "file";
+    const sizeBytes = stat(join(dir, name)).size;
+    const item = { path: join(dir, name), upload: { type, name: name.slice(prefix.length), mimeType, sizeBytes } };
+    if (sizeBytes < 1 || sizeBytes > ATTACH_LIMITS[type]) skipped.push({ ...item, why: "empty or over the size T3 Code takes: name it in the brief" });
+    else if (files.length >= ATTACH_LIMITS.count) skipped.push({ ...item, why: `over ${ATTACH_LIMITS.count} per launch: send the rest with t3_thread_send_attachments` });
+    else files.push(item);
+  }
+  return { files, skipped, error: null };
+}
+
+// The Inbox folder's three instruction files hold the same words: whichever agent starts
+// there (Claude, Codex, Gemini) reads its own, with or without this plugin's hook.
+export const INBOX_FILES = Object.freeze(["CLAUDE.md", "AGENTS.md", "GEMINI.md"]);
+export const INBOX_TEXT = [
+  "# Inbox",
+  "",
+  "This folder is the intake of every project (the Cookbook, `recipes/intake.md`): the owner drops a rough message here, with or without screenshots, and picks no project and no model.",
+  "",
+  "- Do NOT do the job in this chat, and change no file here.",
+  "- Load the `cookbook` skill and read its `recipes/intake.md` now; follow it step by step.",
+  "- In short: find the repository that owns the job, judge its fit (standard, hard, neon), run the intake script's `plan`, write the brief with the owner's own words quoted, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
+  "- A question no repository owns is answered here.",
+  "",
+].join("\n");
+export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists = existsSync } = {}) {
+  if (typeof folder !== "string" || !isAbsolute(folder)) return { ok: false, why: "setup takes the Inbox folder's absolute path" };
+  if (exists(join(folder, ".git"))) return { ok: false, why: "that folder is a git checkout: the Inbox is a folder of its own, not a project's" };
+  mkdir(folder, { recursive: true });
+  const written = [];
+  for (const name of [MARKER, ...INBOX_FILES]) {
+    write(join(folder, name), name === MARKER ? "Cookbook intake folder (recipes/intake.md).\n" : INBOX_TEXT);
+    written.push(name);
+  }
+  return { ok: true, folder, written };
+}
+
+const flag = (argv, name) => {
+  const at = argv.indexOf(name);
+  return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined;
+};
+
+export async function run({ argv, env = process.env, now = Date.now(), usage = readUsage, stdin = () => readFileSync(0, "utf8"), home = homedir() }) {
+  const [cmd] = argv;
+  if (cmd === "plan") {
+    const fit = flag(argv, "--fit");
+    const r = await Promise.resolve()
+      .then(() => usage({ now, cacheOnly: true }))
+      .catch(() => null);
+    const decision = r?.usage ? decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models: r.models ?? DEFAULT_MODELS, fit: FITS.includes(fit) ? fit : "standard" }) : null;
+    const plan = argv.includes("--here")
+      ? planHere({ fit, decision, model: flag(argv, "--model") })
+      : planLaunch({ fit, decision, provider: flag(argv, "--provider") ?? "claude", repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef });
+    return { code: plan.action === "error" || plan.action === "wait" ? 1 : 0, out: JSON.stringify(plan) };
+  }
+  if (cmd === "attachments") {
+    const list = listAttachments({ dir: join(home, ".t3", "userdata", "attachments"), thread: flag(argv, "--thread") ?? env.T3CODE_THREAD_ID });
+    return { code: list.error ? 1 : 0, out: JSON.stringify(list) };
+  }
+  if (cmd === "lint") {
+    const missing = lintBrief(stdin());
+    return { code: missing.length ? 1 : 0, out: JSON.stringify({ ok: missing.length === 0, missing: missing.map((k) => BRIEF_PARTS[k]) }) };
+  }
+  if (cmd === "setup") {
+    const done = setup(argv[1]);
+    return { code: done.ok ? 0 : 1, out: JSON.stringify(done) };
+  }
+  return { code: 1, out: JSON.stringify({ error: "usage: intake.mjs plan|attachments|lint|setup (recipes/intake.md)" }) };
+}
+
+if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
+  const r = await run({ argv: process.argv.slice(2) });
+  console.log(r.out);
+  process.exitCode = r.code;
+}
