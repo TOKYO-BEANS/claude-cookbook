@@ -1159,15 +1159,27 @@ export function countQueueActiveLanes(queue, activeClaims) {
     }
   }
   // Also count in-progress queue items not yet reflected on the board (e.g. board unreachable or claim lag)
-  // without double-counting items already overlapped by a working board claim, and without counting
-  // items overlapped by a waiting claim (that chat is parked, so its slice holds no working lane).
+  // without double-counting items already overlapped by a working board claim. An item is left out for a
+  // waiting claim only when that claim clearly owns it (its chat is parked, so the slice holds no working
+  // lane); a loose prefix or cross-repo overlap with a parked chat must not hide an unclaimed item.
+  const workingClaims = activeClaims.filter((claim) => claimState(claim) !== "waiting");
+  const waitingClaims = activeClaims.filter((claim) => claimState(claim) === "waiting");
   for (const item of queue.items) {
     if (item.status !== "in-progress") continue;
-    if (findBoardOverlaps(item, activeClaims).length === 0) {
-      count += 1;
-    }
+    if (findBoardOverlaps(item, workingClaims).length > 0) continue;
+    if (waitingClaims.some((claim) => claimOwnsItem(claim, item))) continue;
+    count += 1;
   }
   return count;
+}
+
+// Same repository and an exact area tag or an overlapping owned file: the claim is that item's own chat.
+export function claimOwnsItem(claim, item) {
+  if (!sameRepo(item.repo, claim.repo)) return false;
+  const itemAreas = new Set((item.areas ?? []).map(normalizeTag).filter(Boolean));
+  if ((claim.areas ?? []).some((area) => itemAreas.has(normalizeTag(area)))) return true;
+  const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter(Boolean);
+  return (claim.files ?? []).some((file) => itemFiles.some((f) => under(f, normalizeFilePath(file))));
 }
 
 export function buildStatusReport(queue) {

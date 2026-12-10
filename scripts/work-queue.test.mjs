@@ -219,9 +219,13 @@ describe("work-queue.mjs safe atomic I/O", () => {
       source,
       /import \{ safeReadRegularFileNoFollow, writeFileAtomic \} from "\.\/lib\/atomic-io\.mjs";/,
     );
-    // No second inline copy of the temp-file + rename writer.
-    assert.doesNotMatch(source, /\brenameSync\b/);
-    assert.doesNotMatch(source, /\bfsyncSync\b/);
+    // No second inline copy of the temp-file + rename writer: node:fs imports neither primitive.
+    const fsImport = /import \{([^}]*)\} from "node:fs";/.exec(source);
+    assert.ok(fsImport, "work-queue.mjs imports from node:fs");
+    const fsNames = fsImport[1].split(",").map((name) => name.trim().split(/\s+/)[0]).filter(Boolean);
+    assert.ok(fsNames.includes("lstatSync"), fsNames.join(","));
+    assert.equal(fsNames.includes("renameSync"), false);
+    assert.equal(fsNames.includes("fsyncSync"), false);
   });
 
   it("refuses directories and missing files, and keeps an existing file's mode", () => {
@@ -276,10 +280,15 @@ describe("work-queue.mjs .git-suffix repository guard", () => {
   });
 
   it("matches same-repo file claims across .git suffix and case", () => {
-    const item = makeItem({ areas: ["disjoint/area"], ownedFiles: ["scripts/sample.mjs"] });
+    const item = makeItem({ areas: ["disjoint/area"], ownedFiles: ["scripts/sample.mjs"], status: "in-progress" });
     const claim = { chat: "c1", repo: "tokyo-beans/Claude-Cookbook.git", areas: [], files: ["scripts/sample.mjs"] };
     assert.equal(findBoardOverlaps(item, [claim]).length, 1);
-    assert.equal(countQueueActiveLanes(makeQueue([item]), [{ ...claim, files: [] }]), 1);
+    // One lane: the claim (repo match) covers the in-progress item through the same-repo file match.
+    // Without .git-normalized file matching the item would count again (2).
+    assert.equal(countQueueActiveLanes(makeQueue([item]), [claim]), 1);
+    const otherRepo = { ...claim, repo: "TOKYO-BEANS/other-repo" };
+    assert.equal(findBoardOverlaps(item, [otherRepo]).length, 0);
+    assert.equal(countQueueActiveLanes(makeQueue([item]), [otherRepo]), 1);
   });
 });
 
@@ -425,6 +434,24 @@ describe("work-queue.mjs waiting board claims and activeLanes", () => {
     // The waiting claim still blocks the overlapping area directly too.
     const parked = claims.find((c) => c.chat === "c-park");
     assert.equal(findBoardOverlaps(queue.items[2], [parked]).length, 1);
+  });
+
+  it("still counts an unclaimed in-progress item that a waiting claim only loosely overlaps", () => {
+    const item = makeItem({ id: "wq", areas: ["cookbook/work-queue"], ownedFiles: ["scripts/wq.mjs"], status: "in-progress" });
+    const queue = makeQueue([item]);
+    const broadOtherRepo = { chat: "c-park", repo: "TOKYO-BEANS/other-repo", areas: ["cookbook"], files: [], waiting: "owner" };
+    assert.equal(findBoardOverlaps(item, [broadOtherRepo]).length, 1);
+    assert.equal(countQueueActiveLanes(queue, [broadOtherRepo]), 1);
+    const broadSameRepo = { ...broadOtherRepo, repo: "TOKYO-BEANS/claude-cookbook" };
+    // Same repo but only a prefix area: not clearly the item's own chat, so the item still counts.
+    assert.equal(countQueueActiveLanes(queue, [broadSameRepo]), 1);
+    const ownByArea = { ...broadSameRepo, areas: ["cookbook/work-queue"] };
+    const ownByFile = { ...broadSameRepo, areas: [], files: ["scripts/wq.mjs"] };
+    assert.equal(countQueueActiveLanes(queue, [ownByArea]), 0);
+    assert.equal(countQueueActiveLanes(queue, [ownByFile]), 0);
+    // The loose waiting claim still blocks a ready slice under it.
+    const ready = makeItem({ id: "wq-next", areas: ["cookbook/work-queue/sub"], ownedFiles: [], status: "ready" });
+    assert.equal(findBoardOverlaps(ready, [broadOtherRepo]).length, 1);
   });
 
   it("reaches cap only from working lanes", () => {
