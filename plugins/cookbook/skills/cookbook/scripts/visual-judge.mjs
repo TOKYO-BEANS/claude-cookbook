@@ -18,7 +18,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
@@ -1876,17 +1876,45 @@ export function decideVisualCheck(input) {
   const layers = { capture: "pass", pixels: "pass", layoutRules: "pass", judge: "pass", uiRules: "pass" };
   const routes = Array.isArray(input?.routes) ? input.routes : [];
   const declaredRoutes = new Set();
+  const measuredRouteNames = new Set();
+  const explicitlyUnjudgedRoutes = new Set();
+  let hasUnnamedDeclaredRoute = false;
+
+  if (Array.isArray(input?.declaredRoutes)) {
+    for (const dr of input.declaredRoutes) {
+      if (typeof dr === "string" && dr.trim().length > 0) {
+        declaredRoutes.add(dr.trim());
+      } else {
+        hasUnnamedDeclaredRoute = true;
+        if (layers.capture === "pass") layers.capture = "not-measured";
+        reasons.push("declaredRoutes contained a missing or invalid route name");
+      }
+    }
+  }
 
   if (routes.length === 0) {
     layers.capture = "not-measured";
     reasons.push("no routes were measured");
   }
   for (const r of routes) {
-    const routeName = typeof r?.route === "string" && r.route.trim() ? r.route : "<unknown route>";
+    const hasValidRouteName = typeof r?.route === "string" && r.route.trim().length > 0;
+    const routeName = hasValidRouteName ? r.route.trim() : "<unknown route>";
+    if (hasValidRouteName) {
+      measuredRouteNames.add(routeName);
+    } else {
+      if (layers.capture === "pass") layers.capture = "not-measured";
+      reasons.push("route entry is missing a valid route name");
+    }
+    const isDeclared = r?.status === "changed-as-declared" || r?.declared === true;
+    if (isDeclared) {
+      if (hasValidRouteName) declaredRoutes.add(routeName);
+      else hasUnnamedDeclaredRoute = true;
+      if (r?.judged === false && hasValidRouteName) explicitlyUnjudgedRoutes.add(routeName);
+    }
     if (r?.status === "same") {
       // unchanged route as expected
     } else if (r?.status === "changed-as-declared") {
-      declaredRoutes.add(routeName);
+      // tracked above in declaredRoutes
     } else if (r?.status === "not-measured") {
       if (layers.capture === "pass") layers.capture = "not-measured";
       reasons.push(`${routeName}: not measured (${(r.errors ?? []).join("; ") || "no comparison"})`);
@@ -1906,6 +1934,13 @@ export function decideVisualCheck(input) {
     }
   }
 
+  for (const dr of declaredRoutes) {
+    if (!measuredRouteNames.has(dr)) {
+      if (layers.capture === "pass") layers.capture = "not-measured";
+      reasons.push(`${dr}: declared route was not measured`);
+    }
+  }
+
   const layoutRules = input?.layoutRules;
   if (!layoutRules) {
     layers.layoutRules = "not-measured";
@@ -1913,9 +1948,11 @@ export function decideVisualCheck(input) {
   } else if (layoutRules.status === "pass") {
     layers.layoutRules = "pass";
   } else if (layoutRules.status === "skipped") {
-    if (declaredRoutes.size > 0) {
+    if (declaredRoutes.size > 0 || hasUnnamedDeclaredRoute) {
       layers.layoutRules = "partial";
-      reasons.push(`layout rules layer was skipped despite declared changed route(s): ${[...declaredRoutes].join(", ")}`);
+      reasons.push(
+        `layout rules layer was skipped despite declared changed route(s): ${[...declaredRoutes, ...(hasUnnamedDeclaredRoute ? ["<unnamed declared route>"] : [])].join(", ")}`,
+      );
     } else {
       layers.layoutRules = "skipped";
     }
@@ -1931,11 +1968,15 @@ export function decideVisualCheck(input) {
     );
   }
 
-  const judgedRoutes = Array.isArray(input?.judgedRoutes) ? input.judgedRoutes : [];
+  const judgedRoutes = Array.isArray(input?.judgedRoutes)
+    ? input.judgedRoutes.filter((r) => typeof r === "string" && r.trim().length > 0).map((r) => r.trim())
+    : [];
   const judgedSet = new Set(judgedRoutes);
-  const missingJudged = [...declaredRoutes].filter((r) => !judgedSet.has(r));
+  const missingJudged = [...declaredRoutes].filter((r) => !judgedSet.has(r) || explicitlyUnjudgedRoutes.has(r));
+  if (hasUnnamedDeclaredRoute) missingJudged.push("<unnamed declared route>");
   const judge = input?.judge;
-  const judgeWasSkipped = declaredRoutes.size === 0 && judgedRoutes.length === 0 && (!judge || judge.status === "skipped");
+  const judgeWasSkipped =
+    declaredRoutes.size === 0 && !hasUnnamedDeclaredRoute && judgedRoutes.length === 0 && (!judge || judge.status === "skipped");
   if (judgeWasSkipped) {
     layers.judge = "skipped";
   } else if (judge?.status === "fail") {
@@ -2459,10 +2500,27 @@ export function buildVisualJudgeUserContent(input) {
 const QUOTA_OR_RATE_LIMIT_RE =
   /(?:\b(?:http|status|error|code)[:=\s(]{1,4}(?:429|529)\b|\((?:429|529)\)|\b(?:rate[\s_-]?limit(?:ed|ing)?|usage[\s_-]?limit|weekly[\s_-]?limit|quota[\s_-]?(?:exceeded|exhausted|reached)|hit your limit|out of extra usage|overloaded(?:_error)?|too many requests|resource[\s_-]?exhausted|credit balance is too low|over spend limit)\b)/i;
 const AUTH_UNAVAILABLE_RE =
-  /\b(authentication failed \(401\)|authentication required|unauthenticated|not authenticated|login required|token expired|invalid_grant|could not be read from the key store)\b/i;
+  /(?:\bauthentication failed\s*\(401\)|\b(?:http|status|error|code)[:=\s(]{1,4}401\b|\(401\)|\b(?:authentication[\s_-]?(?:failed|required|error)|unauthenticated|unauthorized|not authenticated|login required|oauth token (?:has )?expired|token (?:has )?expired|invalid_grant|could not be read from the key store)\b)/i;
 const SERVER_OUTAGE_RE =
-  /(?:\bclaude error \(5\d\d\)|\b(?:http|status|error|code)[:=\s(]{1,4}5\d\d\b|\b(?:service[\s_-]?unavailable|bad gateway|gateway timeout)\b)/i;
-const FAILOVER_API_ERRORS = new Set(["rate_limit_error", "overloaded_error", "api_error", "service_unavailable", "resource_exhausted"]);
+  /(?:\bclaude error \(5\d\d\)|\b(?:http|status|error|code)[:=\s(]{1,4}5\d\d\b|\(5\d\d\)|\b(?:service[\s_-]?unavailable|internal[\s_-]?server[\s_-]?error|bad gateway|gateway timeout)\b)/i;
+const FAILOVER_API_ERRORS = new Set([
+  "rate_limit_error",
+  "overloaded_error",
+  "authentication_error",
+  "api_error",
+  "service_unavailable",
+  "resource_exhausted",
+]);
+
+function extract5xxCode(text) {
+  const s = String(text ?? "");
+  const m =
+    /(?:\b(?:http|status|error|code|claude error)[:=\s(]{1,4}|\()(5\d\d)\b/i.exec(s) ??
+    /(?:^|[^\d])(5\d\d)\s+(?:bad gateway|service unavailable|gateway timeout|internal server error)\b/i.exec(s);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return n >= 500 && n <= 599 ? n : null;
+}
 
 export function detectQuotaOrRateLimitSignal(text) {
   return QUOTA_OR_RATE_LIMIT_RE.test(String(text ?? ""));
@@ -2490,11 +2548,11 @@ export function classifyFailoverDecision(params = {}) {
   if (detectQuotaOrRateLimitSignal(reasonText) || detectQuotaOrRateLimitSignal(thrownText) || detectQuotaOrRateLimitSignal(stderrText)) {
     return { shouldFailover: true, reason: redactSecrets(reasonText || "rate limited or quota exhausted (429)").text };
   }
-  if (AUTH_UNAVAILABLE_RE.test(reasonText) || AUTH_UNAVAILABLE_RE.test(thrownText)) {
-    return { shouldFailover: true, reason: redactSecrets(reasonText || thrownText).text };
+  if (AUTH_UNAVAILABLE_RE.test(reasonText) || AUTH_UNAVAILABLE_RE.test(thrownText) || AUTH_UNAVAILABLE_RE.test(stderrText)) {
+    return { shouldFailover: true, reason: redactSecrets(reasonText || thrownText || "authentication failed (401)").text };
   }
-  if (SERVER_OUTAGE_RE.test(reasonText) || SERVER_OUTAGE_RE.test(thrownText)) {
-    return { shouldFailover: true, reason: redactSecrets(reasonText || thrownText).text };
+  if (SERVER_OUTAGE_RE.test(reasonText) || SERVER_OUTAGE_RE.test(thrownText) || SERVER_OUTAGE_RE.test(stderrText)) {
+    return { shouldFailover: true, reason: redactSecrets(reasonText || thrownText || "server error (503)").text };
   }
   return { shouldFailover: false };
 }
@@ -2581,20 +2639,78 @@ export function buildClaudeVisualStreamInput(content) {
   return `${JSON.stringify({ type: "user", message: { role: "user", content } })}\n`;
 }
 
+function extractClaudeResultErrorText(result) {
+  if (!result || typeof result !== "object") return "";
+  const parts = [];
+  if (typeof result.error === "string" && result.error.trim()) parts.push(result.error.trim());
+  if (result.is_error && typeof result.result === "string" && result.result.trim()) parts.push(result.result.trim());
+  if (Array.isArray(result.errors)) {
+    for (const item of result.errors) {
+      if (typeof item === "string" && item.trim()) parts.push(item.trim());
+    }
+  }
+  return parts.join(" ");
+}
+
+function classifyClaudeTransportError({ rateRejected = false, status = Number.NaN, apiError = null, errorText = "", stderr = "" }) {
+  const apiErrLower = typeof apiError === "string" ? apiError.trim().toLowerCase() : "";
+  if (
+    rateRejected ||
+    status === 429 ||
+    status === 529 ||
+    apiErrLower === "rate_limit_error" ||
+    apiErrLower === "overloaded_error" ||
+    apiErrLower === "resource_exhausted" ||
+    detectQuotaOrRateLimitSignal(errorText) ||
+    detectQuotaOrRateLimitSignal(stderr)
+  ) {
+    return {
+      reason: status === 529 || apiErrLower === "overloaded_error" ? "Claude overloaded (529)" : "the plan usage limit was reached (429)",
+      apiError: apiError ?? (status === 529 ? "overloaded_error" : "rate_limit_error"),
+    };
+  }
+  if (
+    status === 401 ||
+    apiErrLower === "authentication_error" ||
+    AUTH_UNAVAILABLE_RE.test(errorText) ||
+    AUTH_UNAVAILABLE_RE.test(stderr)
+  ) {
+    return {
+      reason: "authentication failed (401)",
+      apiError: apiError ?? "authentication_error",
+    };
+  }
+  if (
+    (status >= 500 && status <= 599) ||
+    apiErrLower === "api_error" ||
+    apiErrLower === "service_unavailable" ||
+    SERVER_OUTAGE_RE.test(errorText) ||
+    SERVER_OUTAGE_RE.test(stderr)
+  ) {
+    const code = status >= 500 && status <= 599 ? status : (extract5xxCode(errorText) ?? extract5xxCode(stderr));
+    return {
+      reason: `Claude error (${code ?? 503})`,
+      apiError: apiError ?? "service_unavailable",
+    };
+  }
+  return null;
+}
+
 export function parseClaudeVisualJudgeStream(stdout, stderr, expectedModel) {
   if (/with-key: could not read key/.test(String(stderr ?? ""))) {
     return { ok: false, unavailableReason: `plan token "${VISUAL_JUDGE_KEY_NAME}" could not be read from the key store` };
   }
   const events = [];
+  const invalidJsonLines = [];
+  let hasNonObjectLine = false;
   for (const line of String(stdout ?? "").split("\n")) {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line);
       if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) events.push(parsed);
-      else return { ok: false, unavailableReason: "the judge's output stream contained a non-object event" };
+      else hasNonObjectLine = true;
     } catch {
-      if (detectQuotaOrRateLimitSignal(stderr)) return { ok: false, unavailableReason: "the plan usage limit was reached (429)" };
-      return { ok: false, unavailableReason: "the judge's output was not readable" };
+      invalidJsonLines.push(line);
     }
   }
 
@@ -2605,18 +2721,14 @@ export function parseClaudeVisualJudgeStream(stdout, stderr, expectedModel) {
     return { ok: false, unavailableReason: "refused: the judge emitted more than one init event" };
   }
   const init = initEvents[0];
-  if (!init) {
-    return {
-      ok: false,
-      unavailableReason: rateRejected || detectQuotaOrRateLimitSignal(stderr) ? "the plan usage limit was reached (429)" : "the judge did not start",
-    };
-  }
-  if (init.apiKeySource !== "none") return { ok: false, unavailableReason: "refused: the judge was not on the subscription plan token" };
-  if (!Array.isArray(init.tools) || init.tools.some((t) => t !== "StructuredOutput")) {
-    return { ok: false, unavailableReason: "refused: the judge was offered disallowed tools" };
-  }
-  if (init.mcp_servers !== undefined && (!Array.isArray(init.mcp_servers) || init.mcp_servers.length > 0)) {
-    return { ok: false, unavailableReason: "refused: the judge was offered an MCP server" };
+  if (init) {
+    if (init.apiKeySource !== "none") return { ok: false, unavailableReason: "refused: the judge was not on the subscription plan token" };
+    if (!Array.isArray(init.tools) || init.tools.some((t) => t !== "StructuredOutput")) {
+      return { ok: false, unavailableReason: "refused: the judge was offered disallowed tools" };
+    }
+    if (init.mcp_servers !== undefined && (!Array.isArray(init.mcp_servers) || init.mcp_servers.length > 0)) {
+      return { ok: false, unavailableReason: "refused: the judge was offered an MCP server" };
+    }
   }
 
   const toolCalls = [];
@@ -2635,10 +2747,35 @@ export function parseClaudeVisualJudgeStream(stdout, stderr, expectedModel) {
   }
 
   const results = events.filter((e) => e.type === "result");
-  if (results.length === 0) {
-    return { ok: false, unavailableReason: rateRejected ? "the plan usage limit was reached (429)" : "the judge gave no result" };
-  }
   if (results.length > 1) return { ok: false, unavailableReason: "refused: the judge gave more than one result" };
+
+  if (hasNonObjectLine) {
+    return { ok: false, unavailableReason: "the judge's output stream contained a non-object event" };
+  }
+  if (invalidJsonLines.length > 0) {
+    const transportErr = classifyClaudeTransportError({ rateRejected, errorText: invalidJsonLines.join("\n"), stderr });
+    if (transportErr) return { ok: false, apiError: transportErr.apiError, unavailableReason: transportErr.reason };
+    return { ok: false, unavailableReason: "the judge's output was not readable" };
+  }
+
+  if (!init) {
+    const firstResult = results[0];
+    const transportErr = classifyClaudeTransportError({
+      rateRejected,
+      status: Number(firstResult?.api_error_status),
+      apiError: typeof firstResult?.api_error === "string" ? firstResult.api_error : null,
+      errorText: extractClaudeResultErrorText(firstResult),
+      stderr,
+    });
+    if (transportErr) return { ok: false, apiError: transportErr.apiError, unavailableReason: transportErr.reason };
+    return { ok: false, unavailableReason: "the judge did not start" };
+  }
+
+  if (results.length === 0) {
+    const transportErr = classifyClaudeTransportError({ rateRejected, stderr });
+    if (transportErr) return { ok: false, apiError: transportErr.apiError, unavailableReason: transportErr.reason };
+    return { ok: false, unavailableReason: "the judge gave no result" };
+  }
 
   const result = results[0];
   const rawU = result.usage && typeof result.usage === "object" ? result.usage : {};
@@ -2679,12 +2816,17 @@ export function parseClaudeVisualJudgeStream(stdout, stderr, expectedModel) {
     ) {
       return { ok: false, ...base, outputTruncated: true, unavailableReason: "the judge output was truncated" };
     }
-    if (rateRejected || status === 429 || detectQuotaOrRateLimitSignal(stderr)) {
-      return { ok: false, ...base, unavailableReason: "the plan usage limit was reached (429)" };
+    if (status === 403 && !rateRejected) return { ok: false, ...base, unavailableReason: "permission denied (403)" };
+    const transportErr = classifyClaudeTransportError({
+      rateRejected,
+      status,
+      apiError,
+      errorText: extractClaudeResultErrorText(result),
+      stderr,
+    });
+    if (transportErr) {
+      return { ok: false, ...base, apiError: transportErr.apiError, unavailableReason: transportErr.reason };
     }
-    if (status === 401) return { ok: false, ...base, unavailableReason: "authentication failed (401)" };
-    if (status === 403) return { ok: false, ...base, unavailableReason: "permission denied (403)" };
-    if (status >= 500 && status <= 599) return { ok: false, ...base, unavailableReason: `Claude error (${status})` };
     return { ok: false, ...base, unavailableReason: "the judge ended with an error" };
   }
 
@@ -3021,26 +3163,94 @@ function validateGeminiVisualInit(initObj, expectedModel) {
   return null;
 }
 
-function validateGeminiVisualToolStep(stepUpdate, allowedTilePaths) {
-  const toolName =
-    typeof stepUpdate.tool_name === "string"
-      ? stepUpdate.tool_name
-      : typeof stepUpdate.tool_info?.name === "string"
-        ? stepUpdate.tool_info.name
-        : "";
-  if (toolName !== "read_file") {
+function isExplicitAbsolutePath(p) {
+  return typeof p === "string" && p.length > 0 && !p.includes("\0") && isAbsolute(p);
+}
+
+function resolveAgainstExplicitWorkDir(rawPath, workDir) {
+  if (typeof rawPath !== "string" || rawPath.length === 0 || rawPath.includes("\0")) return null;
+  if (isAbsolute(rawPath)) return resolve(rawPath);
+  if (!isExplicitAbsolutePath(workDir)) return null;
+  return resolve(workDir, rawPath);
+}
+
+function isGeminiToolStepUpdate(su) {
+  if (!su || typeof su !== "object" || Array.isArray(su)) return false;
+  if (su.step_type === "tool") return true;
+  if (su.tool_name !== undefined && su.tool_name !== null && su.tool_name !== "") return true;
+  if (su.tool_info !== undefined && su.tool_info !== null) return true;
+  return false;
+}
+
+function validateGeminiVisualToolStep(stepUpdate, allowedTilePaths, workDir = undefined) {
+  const hasTopToolName = stepUpdate.tool_name !== undefined && stepUpdate.tool_name !== null;
+  const topToolName = hasTopToolName ? (typeof stepUpdate.tool_name === "string" ? stepUpdate.tool_name : null) : undefined;
+  const toolInfo =
+    stepUpdate.tool_info !== undefined && stepUpdate.tool_info !== null
+      ? typeof stepUpdate.tool_info === "object" && !Array.isArray(stepUpdate.tool_info)
+        ? stepUpdate.tool_info
+        : null
+      : undefined;
+  if (toolInfo === null) {
     return {
-      violation: `refused: gemini visual judge invoked disallowed tool "${redactSecrets(toolName || "unknown").text}"`,
+      violation: "refused: gemini visual judge emitted malformed tool_info payload",
       readTilePath: null,
       done: false,
     };
   }
+  const hasInfoToolName = toolInfo !== undefined && toolInfo.name !== undefined && toolInfo.name !== null;
+  const infoToolName = hasInfoToolName ? (typeof toolInfo.name === "string" ? toolInfo.name : null) : undefined;
+
+  if (topToolName === null || infoToolName === null) {
+    return {
+      violation: "refused: gemini visual judge emitted non-string tool name",
+      readTilePath: null,
+      done: false,
+    };
+  }
+  if (topToolName !== undefined && infoToolName !== undefined && topToolName !== infoToolName) {
+    return {
+      violation: `refused: gemini visual judge tool_name "${redactThenCap(topToolName || "empty", 60)}" disagreed with tool_info.name "${redactThenCap(infoToolName || "empty", 60)}"`,
+      readTilePath: null,
+      done: false,
+    };
+  }
+  const toolName = topToolName ?? infoToolName ?? "";
+  if (toolName !== "read_file") {
+    return {
+      violation: `refused: gemini visual judge invoked disallowed tool "${redactThenCap(toolName || "unknown", 60)}"`,
+      readTilePath: null,
+      done: false,
+    };
+  }
+
   const params =
-    stepUpdate.tool_info && typeof stepUpdate.tool_info.parameters === "object" && stepUpdate.tool_info.parameters !== null && !Array.isArray(stepUpdate.tool_info.parameters)
-      ? stepUpdate.tool_info.parameters
+    toolInfo && typeof toolInfo.parameters === "object" && toolInfo.parameters !== null && !Array.isArray(toolInfo.parameters)
+      ? toolInfo.parameters
       : null;
-  const rawPath = typeof params?.Path === "string" ? params.Path : typeof params?.path === "string" ? params.path : "";
-  const normalizedPath = rawPath ? resolve(rawPath) : "";
+  const pathKeys = params ? Object.keys(params).filter((k) => k.toLowerCase() === "path" && params[k] !== undefined) : [];
+  if (pathKeys.length === 0) {
+    return { violation: "refused: gemini visual judge attempted read_file outside staged screenshot tiles", readTilePath: null, done: false };
+  }
+  for (const key of pathKeys) {
+    if (typeof params[key] !== "string" || params[key].trim().length === 0) {
+      return { violation: "refused: gemini visual judge emitted invalid read_file path parameter", readTilePath: null, done: false };
+    }
+  }
+  const rawPath = params[pathKeys[0]];
+  for (let i = 1; i < pathKeys.length; i++) {
+    if (params[pathKeys[i]] !== rawPath) {
+      return { violation: "refused: gemini visual judge emitted conflicting read_file Path/path parameters", readTilePath: null, done: false };
+    }
+  }
+  if (!isAbsolute(rawPath) && !isExplicitAbsolutePath(workDir)) {
+    return {
+      violation: "refused: gemini visual judge used relative read_file path without explicit absolute workDir",
+      readTilePath: null,
+      done: false,
+    };
+  }
+  const normalizedPath = resolveAgainstExplicitWorkDir(rawPath, workDir);
   if (!normalizedPath || !allowedTilePaths.has(normalizedPath)) {
     return { violation: "refused: gemini visual judge attempted read_file outside staged screenshot tiles", readTilePath: null, done: false };
   }
@@ -3052,28 +3262,50 @@ function classifyGeminiTransportError(errorStr, stderr) {
     return { reason: "gemini rate limited or quota exhausted (429)", apiError: "rate_limit_error" };
   }
   if (AUTH_UNAVAILABLE_RE.test(errorStr) || AUTH_UNAVAILABLE_RE.test(stderr)) {
-    return { reason: "authentication required (sign in with agy)" };
+    return { reason: "authentication required (sign in with agy)", apiError: "authentication_error" };
   }
   if (SERVER_OUTAGE_RE.test(errorStr) || SERVER_OUTAGE_RE.test(stderr)) {
-    return { reason: "gemini service unavailable (503)", apiError: "service_unavailable" };
+    const code = extract5xxCode(errorStr) ?? extract5xxCode(stderr);
+    return { reason: `gemini service unavailable (${code ?? 503})`, apiError: "service_unavailable" };
   }
   return null;
 }
 
-export function parseGeminiVisualJudgeStream(stdout, stderr, expectedModel, allowedTilePaths) {
-  const allowedSet = new Set((allowedTilePaths ?? []).map((p) => resolve(p)));
+export function parseGeminiVisualJudgeStream(stdout, stderr, expectedModel, allowedTilePaths, workDir = undefined) {
+  const explicitWorkDir =
+    typeof workDir === "string" ? workDir : typeof workDir?.workDir === "string" ? workDir.workDir : undefined;
+  const allowedSet = new Set();
+  let hasInvalidAllowedTilePath = false;
+  for (const p of allowedTilePaths ?? []) {
+    const resolvedTile = resolveAgainstExplicitWorkDir(p, explicitWorkDir);
+    if (resolvedTile === null) hasInvalidAllowedTilePath = true;
+    else allowedSet.add(resolvedTile);
+  }
+
   const events = [];
+  const invalidJsonLines = [];
+  let hasNonObjectLine = false;
   for (const line of String(stdout ?? "").split("\n")) {
     if (!line.trim()) continue;
     try {
       const parsed = JSON.parse(line);
       if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) events.push(parsed);
-      else return { ok: false, unavailableReason: "gemini visual judge output stream contained a non-object event" };
+      else hasNonObjectLine = true;
     } catch {
-      const transportErr = classifyGeminiTransportError("", stderr);
-      if (transportErr) return { ok: false, ...(transportErr.apiError ? { apiError: transportErr.apiError } : {}), unavailableReason: transportErr.reason };
-      return { ok: false, unavailableReason: "gemini visual judge output stream was not valid JSONL" };
+      invalidJsonLines.push(line);
     }
+  }
+
+  // Inspect all tool-bearing step_update events BEFORE invalid-JSONL, init, or transport fallbacks
+  // so security violations are always refused fail-closed and never trigger provider failover.
+  const inspectedTiles = new Set();
+  for (const ev of events) {
+    if (ev.event !== "step_update") continue;
+    const su = typeof ev.step_update === "object" && ev.step_update !== null && !Array.isArray(ev.step_update) ? ev.step_update : null;
+    if (!isGeminiToolStepUpdate(su)) continue;
+    const check = validateGeminiVisualToolStep(su, allowedSet, explicitWorkDir);
+    if (check.violation) return { ok: false, unavailableReason: check.violation };
+    if (check.done && check.readTilePath) inspectedTiles.add(check.readTilePath);
   }
 
   const initEvents = events.filter((e) => e.event === "init");
@@ -3082,6 +3314,10 @@ export function parseGeminiVisualJudgeStream(stdout, stderr, expectedModel, allo
   }
   const initEv = initEvents[0];
   const initObj = initEv && typeof initEv.init === "object" && initEv.init !== null && !Array.isArray(initEv.init) ? initEv.init : null;
+  if (initObj) {
+    const initViolation = validateGeminiVisualInit(initObj, expectedModel);
+    if (initViolation) return { ok: false, unavailableReason: initViolation };
+  }
   const resultEvents = events.filter((e) => e.event === "result");
   if (resultEvents.length > 1) {
     return { ok: false, unavailableReason: "refused: gemini visual judge emitted more than one result event" };
@@ -3089,23 +3325,20 @@ export function parseGeminiVisualJudgeStream(stdout, stderr, expectedModel, allo
   const resultEv = resultEvents[0];
   const resultObj = resultEv && typeof resultEv.result === "object" && resultEv.result !== null && !Array.isArray(resultEv.result) ? resultEv.result : null;
 
+  if (hasNonObjectLine) {
+    return { ok: false, unavailableReason: "gemini visual judge output stream contained a non-object event" };
+  }
+  if (invalidJsonLines.length > 0) {
+    const transportErr = classifyGeminiTransportError(invalidJsonLines.join("\n"), stderr);
+    if (transportErr) return { ok: false, ...(transportErr.apiError ? { apiError: transportErr.apiError } : {}), unavailableReason: transportErr.reason };
+    return { ok: false, unavailableReason: "gemini visual judge output stream was not valid JSONL" };
+  }
+
   if (!initObj) {
     const errStr = typeof resultObj?.error === "string" ? resultObj.error : "";
     const transportErr = classifyGeminiTransportError(errStr, stderr);
     if (transportErr) return { ok: false, ...(transportErr.apiError ? { apiError: transportErr.apiError } : {}), unavailableReason: transportErr.reason };
     return { ok: false, unavailableReason: "gemini visual judge did not emit init event" };
-  }
-  const initViolation = validateGeminiVisualInit(initObj, expectedModel);
-  if (initViolation) return { ok: false, unavailableReason: initViolation };
-
-  const inspectedTiles = new Set();
-  for (const ev of events) {
-    if (ev.event !== "step_update") continue;
-    const su = typeof ev.step_update === "object" && ev.step_update !== null && !Array.isArray(ev.step_update) ? ev.step_update : null;
-    if (su?.step_type !== "tool") continue;
-    const check = validateGeminiVisualToolStep(su, allowedSet);
-    if (check.violation) return { ok: false, unavailableReason: check.violation };
-    if (check.done && check.readTilePath) inspectedTiles.add(check.readTilePath);
   }
 
   if (!resultObj) {
@@ -3143,6 +3376,13 @@ export function parseGeminiVisualJudgeStream(stdout, stderr, expectedModel, allo
       ...base,
       resultSubtype: status.toLowerCase() || "error",
       unavailableReason: `gemini visual judge ended with error (${errorStr ? redactThenCap(errorStr, 220) : status || "error"})`,
+    };
+  }
+  if (hasInvalidAllowedTilePath) {
+    return {
+      ok: false,
+      ...base,
+      unavailableReason: "refused: gemini visual judge received relative or invalid allowedTilePaths without explicit absolute workDir",
     };
   }
   if (allowedSet.size === 0) {
@@ -3242,7 +3482,7 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
           if (timer !== undefined) clearTimeout(timer);
           req.signal?.removeEventListener("abort", onAbort);
           unregister();
-          resolvePromise({ ...res, allowedTilePaths });
+          resolvePromise({ ...res, allowedTilePaths, workDir });
         };
         const fail = (err) => {
           if (settled) return;
@@ -3287,8 +3527,8 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
             seenInit = true;
           } else if (ev.event === "step_update") {
             const su = typeof ev.step_update === "object" && ev.step_update !== null && !Array.isArray(ev.step_update) ? ev.step_update : null;
-            if (su?.step_type === "tool") {
-              const check = validateGeminiVisualToolStep(su, allowedSet);
+            if (isGeminiToolStepUpdate(su)) {
+              const check = validateGeminiVisualToolStep(su, allowedSet, workDir);
               if (check.violation) {
                 killProcessGroup(child, "SIGKILL");
                 finish({
@@ -3473,8 +3713,14 @@ export async function runVisualJudge(input, options = {}) {
             durationMs: Date.now() - attemptStart,
           };
         }
-        const uniqueAllowed = new Set((res.allowedTilePaths ?? []).map((p) => resolve(p)));
-        if (uniqueAllowed.size !== built.stagedTiles.length) {
+        const uniqueAllowed = new Set();
+        let hasInvalidAllowed = false;
+        for (const p of res.allowedTilePaths ?? []) {
+          const resolvedTile = resolveAgainstExplicitWorkDir(p, res.workDir);
+          if (resolvedTile === null) hasInvalidAllowed = true;
+          else uniqueAllowed.add(resolvedTile);
+        }
+        if (hasInvalidAllowed || uniqueAllowed.size !== built.stagedTiles.length) {
           return {
             parsed: {
               ok: false,
@@ -3486,7 +3732,7 @@ export async function runVisualJudge(input, options = {}) {
           };
         }
         return {
-          parsed: parseGeminiVisualJudgeStream(res.stdout, res.stderr, model, res.allowedTilePaths),
+          parsed: parseGeminiVisualJudgeStream(res.stdout, res.stderr, model, res.allowedTilePaths, res.workDir),
           timedOut: false,
           stderr: res.stderr,
           durationMs: Date.now() - attemptStart,

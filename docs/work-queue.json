@@ -115,7 +115,7 @@
       "dependsOn": [
         "shared-visual-judge-failover"
       ],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Harden plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs with regression tests: inspect all Gemini step_update events carrying step_type==='tool', tool_name, or tool_info before init/transport fallbacks, reject tool_name vs tool_info.name mismatches and conflicting Path/path params, resolve relative read_file paths strictly against explicit absolute workDir (never process.cwd()), align Claude 401 auth-expiry unavailableReason with AUTH_UNAVAILABLE_RE, classify 429/401/5xx transport errors across invalid-JSONL/no-init/no-result/error-result branches, and fail closed when declared routes are unjudged.",
       "priority": 10
