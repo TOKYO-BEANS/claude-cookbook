@@ -26,14 +26,15 @@ Per machine running T3 Code (each has own project list). Job rules: [intake](int
 
 Real pain = wrong project or model, lost intent, slow hop. Measured on the real path (an Inbox chat), not a proxy:
 
-- **Cases:** `~/.local/share/claude-cookbook/intake/eval.json` (per machine, NEVER in repo: holds private project names): `[{ "prompt": "...", "repo": "TOKYO-BEANS/<name>" | null, "fit": "standard|hard|neon", "ask": false }]`. Shapes to cover: project named outright; named only by product words; screenshot-only hint; tool/CI job (-> Cookbook / Stack Atlas); 2 repos fit equally (`ask: true`); several jobs; no repo (`repo: null`); hard vs routine vs neon wording.
-- **Run:** per case `t3_thread_launch` into Inbox project w/ `projectId`, `title`, Opus high `modelSelection` (why: an omitted model inherits the launching chat's, not the project default), `message: "intake dry-run: <prompt>"` -> `t3_thread_wait` -> `t3_thread_read` the JSON reply -> compare; settle each eval chat. Fresh chat per case (why: no carry-over). NO `outputSchema` on the launch (why: Codex start gate reads any launch key it does not know as a non-Claude start & denies).
-- **Pass:** `repo`, `fit`, `asked` match on every case; `launch.message` passes `intake.mjs lint` & quotes prompt verbatim; `launch.modelSelection` = `intake.mjs plan` output for that fit. Record misses + run date in owning handoff; a miss becomes a new case.
-- **Latency:** run `requestedAt` -> `completedAt` (`t3_thread_read`, `recentRuns`). Budget: dry run `<= 90 s`; real dispatch (upload + launch + settle) `<= 120 s`.
+- **Cases:** `~/.local/share/claude-cookbook/intake/eval.json` (per machine, NEVER in repo: holds private project names): `[{ "prompt": "...", "repo": "TOKYO-BEANS/<name>" | null, "fit": "standard|hard|neon", "asked": false }]`. Shapes to cover: project named outright; named only by product words; screenshot-only hint; tool/CI job (-> Cookbook / Stack Atlas); 2 repos fit equally (`asked: true`); several jobs (case & reply = arrays, 1 per job); no repo (`repo: null`); hard vs routine vs neon wording.
+- **Run** (from a Cookbook project chat; why: brief check denies launches from an intake folder): per case `t3_thread_launch` into Inbox project w/ `projectId`, `title`, Opus high `modelSelection` (why: an omitted model inherits the launching chat's, not the project default), `message: "intake dry-run: <prompt>"` -> `t3_thread_wait` -> `t3_thread_read` the JSON reply (last message; dry run settles itself) -> compare. Fresh chat per case (why: no carry-over). NO `outputSchema` on the launch (why: Codex start gate reads any launch key it does not know as a non-Claude start & denies).
+- **Pass:** `repo`, `fit`, `asked` match on every case; `launch.message` passes `intake.mjs lint` & quotes prompt verbatim; `launch.modelSelection` = `intake.mjs plan` output for that fit. Record misses + run date in owning handoff by case shape, w/o private project names; a miss becomes a new case.
+- **Latency:** run `requestedAt` -> `completedAt` (`t3_thread_read`, `recentRuns`). Budget: dry run `<= 90 s`; real dispatch (upload + launch + settle) `<= 120 s`, measured on a live message (proofs below).
 - Re-run after any change to [intake](intake.md), `intake.mjs`, the hook, or [model-budget](model-budget.md) fits.
 
 ## Proofs & dead ends
 
-- 10 Dec 2026 (spine): upload route proven (`t3_attachment_prepare_upload` -> POST `204` -> launch `attachments`).
+- 10 Dec 2026 (spine, Opus high, via Inbox instruction files): upload route proven (`t3_attachment_prepare_upload` -> POST `204` -> launch `attachments`); real dispatch w/ 1 picture took 54 s, job's chat started 47.5 s after the message & read the picture; dry runs took 29–68 s.
+- Same day, eval round 1 (7 cases): 1 plain bug rated `hard` -> fit rule now defaults `standard`. Round 2 (3 cases): repo & fit right on all.
 - Dead end: deterministic keyword matcher for repo inference (proxy for the model's reading; cannot see screenshots) -> not built; inference stays the chat's judgement, measured by eval above.
 - Dead end: skipping the relay by launching Gemini cross-project from Claude -> start gate denies (by design).

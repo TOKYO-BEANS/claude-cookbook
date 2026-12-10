@@ -834,10 +834,14 @@ test("the hook as a program: a Claude start prints nothing, an unchecked Codex s
 
 test("hooks.json runs the gate before the three T3 tools that start an agent, and a failed hook blocks", () => {
   const groups = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse;
-  // Three groups, all pinned whole: the gate first, then the owner-answers hook
-  // (recipes/parallel-chats.md) and the sandbox route (recipes/sandboxes.md), which can only deny or
-  // stay silent and never block on failure.
-  assert.equal(groups.length, 3);
+  // Four groups, all pinned whole: the gate first, then the owner-answers hook
+  // (recipes/parallel-chats.md), the sandbox route (recipes/sandboxes.md) and the intake brief
+  // check (recipes/intake.md), which can only deny or stay silent and never block on failure.
+  assert.equal(groups.length, 4);
+  assert.deepEqual(groups[3], {
+    matcher: "mcp__.+__(create_threads|t3_thread_launch)",
+    hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/intake.mjs"', timeout: 10 }],
+  });
   assert.equal(groups.filter((g) => JSON.stringify(g).includes("codex-start-gate")).length, 1);
   assert.deepEqual(groups[1], {
     matcher: "AskUserQuestion|Edit|Write|NotebookEdit|mcp__.+__(create_threads|t3_thread_launch|t3_thread_organize|t3_thread_handoff)",

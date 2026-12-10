@@ -54,7 +54,7 @@ test("planLaunch: every fit, provider and budget state gives a flagship at high 
         if (relays) {
           assert.equal(p.modelSelection.model, M.opus.model, at);
           assert.equal(p.relay.model, M.gemini.model, at);
-          assert.match(p.brief[1], /first step: hand this checkout, this brief word for word and its attachments to Gemini 4 Neon high/, at);
+          assert.match(p.brief[1], /first step, unless you are Gemini 4 Neon high already: hand this checkout, this brief word for word and its attachments \(intake\.mjs attachments\) to Gemini 4 Neon high/, at);
         }
         // Failover: with Claude drained, an intake that is not Claude runs our job on Gemini.
         const failover = provider === "other" && !s.claude && s.gemini;
@@ -118,6 +118,29 @@ test("planHere: stay when the model fits or the budget names none; switch inside
     if (p.action === "stay") assert.equal(p.modelSelection, undefined);
     else assert.ok(FLAGSHIPS.includes(p.modelSelection.model) && p.modelSelection.model !== model);
   }
+});
+
+test("--claude-only: a job Gemini must not run never gets Gemini, from any intake, in any budget state", () => {
+  for (const s of STATES) {
+    for (const fit of ["standard", "hard"]) {
+      for (const provider of ["claude", "other"]) {
+        const p = planLaunch({ fit, decision: decisionOf(s), provider, repo: REPO, claudeOnly: true });
+        const at = JSON.stringify({ s, fit, provider });
+        assert.equal(p.action, s.claude ? "launch" : "wait", at);
+        if (p.action === "launch") assert.deepEqual([p.modelSelection.provider, p.relay, p.startCheck], ["claudeAgent", null, false], at);
+      }
+      for (const model of FLAGSHIPS) {
+        const p = planHere({ fit, decision: decisionOf(s), model, claudeOnly: true });
+        const at = JSON.stringify({ s, fit, model });
+        if (model === M.gemini.model) assert.equal(p.action, s.claude ? "takeover" : "wait", at);
+        if (p.modelSelection) assert.equal(p.modelSelection.provider, "claudeAgent", at);
+      }
+    }
+  }
+  assert.equal(planHere({ fit: "standard", decision: null, model: M.gemini.model, claudeOnly: true }).action, "wait", "unknown budget is never enough left");
+  assert.equal(planHere({ fit: "standard", decision: null, model: M.opus.model, claudeOnly: true }).action, "stay");
+  assert.equal(planLaunch({ fit: "neon", decision: decisionOf(STATES[0]), repo: REPO, claudeOnly: true }).action, "error");
+  assert.equal(planHere({ fit: "neon", decision: decisionOf(STATES[0]), model: M.opus.model, claudeOnly: true }).action, "error");
 });
 
 const BRIEF = ["Repository: TOKYO-BEANS/example-shop", "Intake: dispatched from 3f2a9c1e-0000 (2026-12-10); do not re-dispatch", "Fit: standard -> Opus 5.5 high", "", "## Outcome", "The cart badge shows the item count on every page.", "", "## Owner's words", "> cart thing still wrong on phone, see pic", "", "## Close", "Settle when merged and verified."].join("\n");
@@ -194,6 +217,8 @@ test("the command line: plan, lint, attachments and a wrong call", async () => {
   const thrown = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO], now: NOW, usage: () => { throw new Error("x"); } });
   assert.equal(JSON.parse(thrown.out).modelSelection, null);
   assert.equal((await run({ argv: ["plan", "--fit", "nope", "--repo", REPO], now: NOW, usage })).code, 1);
+  const only = await run({ argv: ["plan", "--fit", "standard", "--here", "--model", M.gemini.model, "--claude-only"], now: NOW, usage });
+  assert.deepEqual([only.code, JSON.parse(only.out).action, JSON.parse(only.out).modelSelection.model], [0, "takeover", M.opus.model]);
   assert.deepEqual(JSON.parse((await run({ argv: ["lint"], stdin: () => BRIEF })).out), { ok: true, missing: [] });
   const lint = await run({ argv: ["lint"], stdin: () => "hello" });
   assert.deepEqual([lint.code, JSON.parse(lint.out).missing.length], [1, 5]);

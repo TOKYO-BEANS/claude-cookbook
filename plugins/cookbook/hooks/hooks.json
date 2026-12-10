@@ -63,16 +63,6 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__.+__(create_threads|t3_thread_launch)",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/intake.mjs\"",
-            "timeout": 10
-          }
-        ]
-      },
-      {
         "matcher": "mcp__.+__(delegate_task|create_threads|t3_thread_launch)",
         "hooks": [
           {
@@ -100,6 +90,16 @@
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/sandbox-route.mjs\"",
             "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.+__(create_threads|t3_thread_launch)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/intake.mjs\"",
+            "timeout": 10
           }
         ]
       }
