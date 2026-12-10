@@ -52,6 +52,21 @@ export function selection(target) {
 const family = (target) => (typeof target?.providerInstanceId === "string" && target.providerInstanceId.startsWith("claudeAgent") ? "claude" : "gemini");
 const fitLine = (fit, label, relay) => `Fit: ${fit} -> ${label}${relay ? `; first step, unless you are ${relay} already: hand this checkout, this brief word for word and its attachments (intake.mjs attachments) to ${relay} (recipes/model-budget.md, cross-provider takeover), then settle` : ""}`;
 
+// Every wait says what the chat does next, so no page has to list the cases. A job that needs
+// Claude wakes at Claude's reset; a job any model may run wakes at the earlier reset.
+const NEXT = {
+  unknown: "budget unknown: this job needs a Claude chat; say so and launch nothing",
+  timed: "time-only wait: start nothing; snooze this chat until `until` and schedule a one-time wake a few minutes after it that runs this plan again; neither pin nor settle",
+  redeem: "no reset time: Claude is held until a banked reset is redeemed; ask the owner the redeem question (recipes/model-budget.md, Banked reset)",
+  none: "no reset time known: say what waits and why, and ask the owner how to go on",
+};
+function waiting({ fit, decision, why, anyModel = false }) {
+  const claude = decision?.claude?.wait?.until ?? decision?.wait?.claudeUntil ?? null;
+  const until = anyModel ? (decision?.wait?.until ?? claude) : claude;
+  const next = !isObject(decision) ? NEXT.unknown : until !== null ? NEXT.timed : decision.redeem ? NEXT.redeem : NEXT.none;
+  return { action: "wait", fit, until, next, why };
+}
+
 // The launch of a job's chat from the Inbox. `decision` is model-budget's decide() or null
 // (usage unknown); `provider` is who runs the intake chat: "claude", or "other" (Gemini, Codex).
 //
@@ -64,36 +79,39 @@ export function planLaunch({ fit, decision, provider = "claude", repo, base = WO
   if (!REPO.test(String(repo))) return { action: "error", why: "--repo is TOKYO-BEANS/<name>: a job no repository of ours owns is answered in the intake chat" };
   if (!BASE.test(String(base))) return { action: "error", why: "--base is origin/<the repository's default branch>" };
   if (provider !== "claude" && provider !== "other") return { action: "error", why: "--provider is claude or other" };
+  // recipes/model-budget.md, "Wait": a job Gemini cannot run waits for Claude; neon is never its fit.
+  if (claudeOnly && fit === "neon") return { action: "error", why: "--claude-only with --fit neon: a job Gemini must not run is standard or hard" };
   const workspaceStrategy = { ...WORKTREE, baseRef: base };
   const head = [`Repository: ${repo}`];
   if (!isObject(decision)) {
+    // A launch that names no model keeps the intake chat's own, which is not Claude here:
+    // unknown is never "enough left" for Claude, so a job Gemini must not run waits.
+    if (claudeOnly && provider === "other") return waiting({ fit, decision, why: "model budget unknown and this job must not run on Gemini: a launch naming no model would keep this chat's; say so and start it from a Claude chat" });
     // recipes/model-budget.md, "Unknown": never taken for enough left, and no model is named.
     return { action: "launch", fit, modelSelection: null, workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, "this chat's model (budget unknown)", null)], why: "model budget unknown: the launch names no model, so the new chat keeps this chat's" };
   }
   const by = isObject(decision.byFit) ? decision.byFit : {};
   if (claudeOnly) {
-    // recipes/model-budget.md, "Wait": a job Gemini cannot run waits for Claude; neon is never its fit.
-    if (fit === "neon") return { action: "error", why: "--claude-only with --fit neon: a job Gemini must not run is standard or hard" };
     const only = by[fit] && family(by[fit]) === "claude" ? by[fit] : null;
-    if (!only) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "Claude has no capacity now and this job must not run on Gemini: say so and when" };
+    if (!only) return waiting({ fit, decision, why: "Claude has no capacity now and this job must not run on Gemini: say so and when" });
     return { action: "launch", fit, modelSelection: selection(only), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, only.label, null)], why: decision.why ?? "" };
   }
   const target = by[fit] ?? null;
   const gemini = fit === "neon" && target !== null && family(target) === "gemini";
   if (provider === "claude") {
     if (!gemini) {
-      if (!target) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "Claude has no capacity now, and a Claude chat cannot start Gemini in another project (the start gate): say so and when; an Inbox chat on Gemini can run it" };
+      if (!target) return waiting({ fit, decision, why: "Claude has no capacity now, and a Claude chat cannot start Gemini in another project (the start gate): say so and when; an Inbox chat on Gemini can run it" });
       return { action: "launch", fit, modelSelection: selection(target), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, target.label, null)], why: decision.why ?? "" };
     }
     const carrier = by.standard ?? null;
-    if (!carrier) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "a neon job from a Claude intake needs one Opus step to hand over, and Claude has no capacity now" };
+    if (!carrier) return waiting({ fit, decision, why: "a neon job from a Claude intake needs one Opus step to hand over, and Claude has no capacity now" });
     return { action: "launch", fit, modelSelection: selection(carrier), workspaceStrategy, relay: selection(target), startCheck: false, brief: [...head, fitLine(fit, carrier.label, target.label)], why: "Gemini fits; an Opus chat in the owning checkout hands over there, where the start check runs" };
   }
   // Claude drained while Gemini has capacity (recipes/model-budget.md, failover): our own
   // repository's job runs on Gemini whatever its fit. `repo` is TOKYO-BEANS/* by the check above.
   const spare = by.neon && family(by.neon) === "gemini" ? by.neon : null;
   const runs = target ?? spare;
-  if (!runs) return { action: "wait", fit, until: decision.claude?.wait?.until ?? decision.wait?.until ?? null, why: "no model has capacity for this fit now" };
+  if (!runs) return waiting({ fit, decision, anyModel: true, why: "no model has capacity for this fit now" });
   // A chat that is not Claude starts Gemini itself; no hook checks that start, so the brief does.
   const direct = family(runs) === "gemini";
   return { action: "launch", fit, modelSelection: selection(runs), workspaceStrategy, relay: null, startCheck: direct, brief: [...head, fitLine(fit, runs.label, null), ...(direct ? ["First action: run `node <cookbook skill folder>/scripts/codex-start-check.mjs <repository> <this folder>`; stop on exit code 1."] : [])], why: target ? (decision.why ?? "") : "Claude has no capacity now: failover to Gemini for our own repository" };
@@ -110,7 +128,7 @@ export function planHere({ fit, decision, model, claudeOnly = false }) {
   const onClaude = model.startsWith("claude-");
   const named = isObject(decision) && isObject(decision.byFit) ? (decision.byFit[fit] ?? null) : null;
   // A job Gemini must not run never stays on a chat that is not Claude: it moves to Claude or waits.
-  if (claudeOnly && !onClaude && !(named && family(named) === "claude")) return { action: "wait", fit, until: decision?.claude?.wait?.until ?? decision?.wait?.until ?? null, why: "this job must not run on Gemini and Claude has no known capacity now: do not start it here; say so and when" };
+  if (claudeOnly && !onClaude && !(named && family(named) === "claude")) return waiting({ fit, decision, why: "this job must not run on Gemini and Claude has no known capacity now: do not start it here; say so and when" });
   if (!isObject(decision)) return { action: "stay", fit, why: "model budget unknown: keep this chat's model and say so" };
   const target = named;
   if (!target) return { action: "stay", fit, why: "the budget names no model for this fit now: keep this chat's model" };
@@ -221,7 +239,11 @@ export async function run({ argv, env = process.env, now = Date.now(), usage = r
       .then(() => usage({ now, cacheOnly: true }))
       .catch(() => null);
     const decision = r?.usage ? decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models: r.models ?? DEFAULT_MODELS, fit: FITS.includes(fit) ? fit : "standard" }) : null;
-    const plan = argv.includes("--here")
+    // A chat that is not Claude and leaves --provider out would launch a Claude-only job blind.
+    const blind = !argv.includes("--here") && argv.includes("--claude-only") && flag(argv, "--provider") === undefined;
+    const plan = blind
+      ? { action: "error", why: "--claude-only needs --provider claude or other: say which model runs this chat" }
+      : argv.includes("--here")
       ? planHere({ fit, decision, model: flag(argv, "--model"), claudeOnly: argv.includes("--claude-only") })
       : planLaunch({ fit, decision, provider: flag(argv, "--provider") ?? "claude", repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef, claudeOnly: argv.includes("--claude-only") });
     return { code: plan.action === "error" || plan.action === "wait" ? 1 : 0, out: JSON.stringify(plan) };

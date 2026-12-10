@@ -139,8 +139,37 @@ test("--claude-only: a job Gemini must not run never gets Gemini, from any intak
   }
   assert.equal(planHere({ fit: "standard", decision: null, model: M.gemini.model, claudeOnly: true }).action, "wait", "unknown budget is never enough left");
   assert.equal(planHere({ fit: "standard", decision: null, model: M.opus.model, claudeOnly: true }).action, "stay");
+  // Unknown budget: a launch names no model, so the new chat would keep the intake chat's own.
+  const blind = planLaunch({ fit: "standard", decision: null, provider: "other", repo: REPO, claudeOnly: true });
+  assert.deepEqual([blind.action, blind.modelSelection], ["wait", undefined], "a non-Claude intake never launches a Claude-only job blind");
+  assert.equal(planLaunch({ fit: "standard", decision: null, provider: "claude", repo: REPO, claudeOnly: true }).action, "launch");
+  assert.equal(planLaunch({ fit: "neon", decision: null, repo: REPO, claudeOnly: true }).action, "error");
   assert.equal(planLaunch({ fit: "neon", decision: decisionOf(STATES[0]), repo: REPO, claudeOnly: true }).action, "error");
   assert.equal(planHere({ fit: "neon", decision: decisionOf(STATES[0]), model: M.opus.model, claudeOnly: true }).action, "error");
+});
+
+test("wait: every wait prints its next step, and wakes at the reset of a model that may run the job", () => {
+  for (const s of STATES) {
+    for (const fit of ["standard", "hard", "neon"]) {
+      for (const provider of ["claude", "other"]) {
+        const p = planLaunch({ fit, decision: decisionOf(s), provider, repo: REPO });
+        if (p.action === "wait") assert.match(p.next, /snooze .* until/, JSON.stringify({ s, fit, provider }));
+      }
+    }
+  }
+  const drained = { byFit: {}, why: "test", wait: { until: NOW + 1, claudeUntil: NOW + DAY, geminiUntil: NOW + 1 }, claude: { wait: { until: NOW + DAY } } };
+  assert.equal(planLaunch({ fit: "standard", decision: drained, provider: "other", repo: REPO }).until, NOW + 1, "any model may run it: the earlier reset");
+  assert.equal(planLaunch({ fit: "standard", decision: drained, provider: "other", repo: REPO, claudeOnly: true }).until, NOW + DAY, "Claude only: Claude's reset");
+  assert.equal(planLaunch({ fit: "standard", decision: drained, provider: "claude", repo: REPO }).until, NOW + DAY, "a Claude intake cannot reach Gemini");
+  // Claude held for a banked reset: no reset time, so the next step is the owner's redeem question.
+  const held = { byFit: {}, why: "test", redeem: { kind: "weekly" }, held: true, wait: null, claude: { wait: null } };
+  const h = planLaunch({ fit: "standard", decision: held, provider: "claude", repo: REPO });
+  assert.deepEqual([h.action, h.until], ["wait", null]);
+  assert.match(h.next, /redeem question/);
+  assert.match(planHere({ fit: "standard", decision: held, model: M.gemini.model, claudeOnly: true }).next, /redeem question/);
+  assert.match(planLaunch({ fit: "standard", decision: { byFit: {}, claude: { wait: null } }, provider: "claude", repo: REPO }).next, /ask the owner/);
+  assert.match(planLaunch({ fit: "standard", decision: null, provider: "other", repo: REPO, claudeOnly: true }).next, /needs a Claude chat/);
+  assert.match(planHere({ fit: "standard", decision: null, model: M.gemini.model, claudeOnly: true }).next, /needs a Claude chat/);
 });
 
 const BRIEF = ["Repository: TOKYO-BEANS/example-shop", "Intake: dispatched from 3f2a9c1e-0000 (2026-12-10); do not re-dispatch", "Fit: standard -> Opus 5.5 high", "", "## Outcome", "The cart badge shows the item count on every page.", "", "## Owner's words", "> cart thing still wrong on phone, see pic", "", "## Close", "Settle when merged and verified."].join("\n");
@@ -219,6 +248,9 @@ test("the command line: plan, lint, attachments and a wrong call", async () => {
   assert.equal((await run({ argv: ["plan", "--fit", "nope", "--repo", REPO], now: NOW, usage })).code, 1);
   const only = await run({ argv: ["plan", "--fit", "standard", "--here", "--model", M.gemini.model, "--claude-only"], now: NOW, usage });
   assert.deepEqual([only.code, JSON.parse(only.out).action, JSON.parse(only.out).modelSelection.model], [0, "takeover", M.opus.model]);
+  const noProvider = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--claude-only"], now: NOW, usage });
+  assert.deepEqual([noProvider.code, JSON.parse(noProvider.out).action], [1, "error"], "--claude-only says which model runs the intake chat");
+  assert.equal(JSON.parse((await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--claude-only", "--provider", "claude"], now: NOW, usage })).out).action, "launch");
   assert.deepEqual(JSON.parse((await run({ argv: ["lint"], stdin: () => BRIEF })).out), { ok: true, missing: [] });
   const lint = await run({ argv: ["lint"], stdin: () => "hello" });
   assert.deepEqual([lint.code, JSON.parse(lint.out).missing.length], [1, 5]);
