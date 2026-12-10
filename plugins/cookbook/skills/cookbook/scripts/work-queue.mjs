@@ -865,6 +865,7 @@ export function interpretBudget(raw) {
   // Claude availability (supports both bidirectional decision.claude and legacy decision.model)
   let claudeAvailable = false;
   let claudeModelKey = "wait";
+  let claudeFableAvailable = null;
   let claudeWhy = typeof raw.error === "string" ? raw.error : "Claude budget reading unavailable";
   let claudeWaitUntil = null;
   let claudeTarget = null;
@@ -873,6 +874,9 @@ export function interpretBudget(raw) {
     const dc = decision.claude;
     const held = decision.held === true || dc.held === true;
     claudeModelKey = typeof dc.model === "string" ? dc.model : "wait";
+    if (isPlainObject(decision.fable) && typeof decision.fable.available === "boolean") {
+      claudeFableAvailable = decision.fable.available;
+    }
     claudeWhy = typeof dc.why === "string" ? dc.why : claudeWhy;
     claudeWaitUntil =
       typeof dc.wait?.until === "number" && Number.isFinite(dc.wait.until)
@@ -987,6 +991,7 @@ export function interpretBudget(raw) {
     claude: {
       available: claudeAvailable,
       modelKey: claudeModelKey,
+      fableAvailable: claudeFableAvailable ?? claudeModelKey === "fable",
       why: claudeWhy,
       waitUntil: claudeWaitUntil,
       target: claudeTarget,
@@ -1069,7 +1074,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
 
   // preferredTeammate === "auto"
   if (claudeOk && geminiOk) {
-    const claudeOnPace = budget.claude.modelKey === "fable";
+    const claudeOnPace = budget.claude.fableAvailable === true || budget.claude.modelKey === "fable";
     if (claudeOnPace && activeLanes < 2) {
       return makeChoice(
         "claude",
