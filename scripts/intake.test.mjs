@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,14 @@ import { DEFAULT_MODELS, FITS, decide } from "../plugins/cookbook/skills/cookboo
 import { plainRepoName } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
 import { FAST_NOTE, INTAKE_NOTE, decideLaunch, decidePrompt, run as hook } from "../plugins/cookbook/hooks/intake-lib.mjs";
 
+// A temporary folder removed when the test ends.
+const tmp = (t, name) => {
+  const dir = mkdtempSync(join(tmpdir(), name));
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  return dir;
+};
+// These cases spell POSIX paths; the plugin's machines are Linux (CI too).
+const POSIX = { skip: process.platform === "win32" && "POSIX path literals" };
 const M = DEFAULT_MODELS;
 const NOW = Date.parse("2026-12-10T12:00:00Z");
 const DAY = 86400000;
@@ -208,7 +216,7 @@ test("lintBrief: a full brief passes; each missing part is named", () => {
   assert.deepEqual(lintBrief(BRIEF.replace("## Owner's words", "## Notes")), ["words"]);
 });
 
-test("isIntakeDir: the scratch space and a marked folder, never a folder below or beside them", () => {
+test("isIntakeDir: the scratch space and a marked folder, never a folder below or beside them", POSIX, () => {
   const home = "/home/x";
   const marked = new Set(["/home/x/work/inbox/.cookbook-intake"]);
   const io = { home, exists: (p) => marked.has(p) };
@@ -228,7 +236,7 @@ test("isIntakeDir: the scratch space and a marked folder, never a folder below o
   assert.equal(isIntakeDir(undefined, io), false);
 });
 
-test("listAttachments: one chat's files, shaped for the upload call, with the limits kept", () => {
+test("listAttachments: one chat's files, shaped for the upload call, with the limits kept", POSIX, () => {
   const sizes = { "abc12345-1111.png": 100, "abc12345-2222.pdf": 200, "abc12345-3333.bin": 0, "mcp-launch-9f-4444.jpg": 5, "other-5555.png": 9 };
   const io = { dir: "/a", read: () => Object.keys(sizes), stat: (p) => ({ size: sizes[p.slice(3)] }) };
   const mine = listAttachments({ ...io, thread: "abc12345" });
@@ -249,8 +257,8 @@ test("listAttachments: one chat's files, shaped for the upload call, with the li
   assert.deepEqual([gone.files.length, gone.skipped.map((f) => f.why), gone.error], [0, ["cannot be read as a file: name it in the brief", "cannot be read as a file: name it in the brief"], null]);
 });
 
-test("setup: marks the folder and writes the same words for the three agents; refuses a checkout", () => {
-  const folder = join(mkdtempSync(join(tmpdir(), "intake-test-")), "inbox");
+test("setup: marks the folder and writes the same words for the three agents; refuses a checkout", (t) => {
+  const folder = join(tmp(t, "intake-test-"), "inbox");
   const done = setup(folder);
   assert.deepEqual(done, { ok: true, folder, written: [MARKER, ...INBOX_FILES] });
   for (const name of INBOX_FILES) assert.equal(readFileSync(join(folder, name), "utf8"), INBOX_TEXT);
@@ -260,21 +268,21 @@ test("setup: marks the folder and writes the same words for the three agents; re
   writeFileSync(join(folder, "CLAUDE.md"), "older words of setup\n");
   assert.deepEqual([setup(folder).ok, readFileSync(join(folder, "CLAUDE.md"), "utf8")], [true, INBOX_TEXT], "a folder it marked is brought up to date");
   // Never over another file's words, and never anywhere inside a checkout.
-  const home = mkdtempSync(join(tmpdir(), "intake-home-"));
+  const home = tmp(t, "intake-home-");
   writeFileSync(join(home, "CLAUDE.md"), "# my global rules\n");
   assert.deepEqual([setup(home).ok, readFileSync(join(home, "CLAUDE.md"), "utf8"), isIntakeDir(home)], [false, "# my global rules\n", false]);
   // A folder of projects (no instruction file of its own) is refused too: its CLAUDE.md would reach every project below.
-  const work = mkdtempSync(join(tmpdir(), "intake-work-"));
+  const work = tmp(t, "intake-work-");
   mkdirSync(join(work, "shop"));
   assert.deepEqual([setup(work).ok, existsSync(join(work, "CLAUDE.md"))], [false, false]);
-  const empty = mkdtempSync(join(tmpdir(), "intake-empty-"));
+  const empty = tmp(t, "intake-empty-");
   assert.equal(setup(empty).ok, true, "an empty folder is fine");
-  const repo = mkdtempSync(join(tmpdir(), "intake-repo-"));
+  const repo = tmp(t, "intake-repo-");
   mkdirSync(join(repo, ".git"));
   assert.match(setup(join(repo, "docs", "inbox")).why, /git checkout/);
   // A symbolic link into a checkout does not hide it.
-  const link = join(mkdtempSync(join(tmpdir(), "intake-link-")), "into-repo");
-  symlinkSync(repo, link);
+  const link = join(tmp(t, "intake-link-"), "into-repo");
+  symlinkSync(repo, link, "junction"); // a junction on Windows needs no privilege; the type is ignored elsewhere
   assert.match(setup(join(link, "inbox")).why, /git checkout/);
   assert.equal(existsSync(join(repo, "inbox")), false);
   mkdirSync(join(folder, ".git"));
@@ -383,12 +391,12 @@ test("hook, one call: the state is kept per session, and an error of its own sto
   assert.equal(hook({ input: prompt({ cwd: "/w/inbox", session_id: "s4" }), env: T3, now: NOW, io: unwritable }).hookSpecificOutput.additionalContext, INTAKE_NOTE);
 });
 
-test("hook file: in a marked folder it prints the Inbox note once, then nothing; a broken call is silent", () => {
-  const home = mkdtempSync(join(tmpdir(), "intake-hook-"));
+test("hook file: in a marked folder it prints the Inbox note once, then nothing; a broken call is silent", (t) => {
+  const home = tmp(t, "intake-hook-");
   const inbox = join(home, "inbox");
   setup(inbox);
   const file = fileURLToPath(new URL("../plugins/cookbook/hooks/intake.mjs", import.meta.url));
-  const call = (input) => spawnSync(process.execPath, [file], { input: typeof input === "string" ? input : JSON.stringify(input), env: { PATH: process.env.PATH, HOME: home, T3CODE_THREAD_ID: "3f2a9c1e-0000" }, encoding: "utf8" });
+  const call = (input) => spawnSync(process.execPath, [file], { input: typeof input === "string" ? input : JSON.stringify(input), env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, T3CODE_THREAD_ID: "3f2a9c1e-0000" }, encoding: "utf8" });
   const first = call(prompt({ session_id: "live1", cwd: inbox }));
   assert.equal(first.status, 0);
   assert.equal(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, INTAKE_NOTE);
