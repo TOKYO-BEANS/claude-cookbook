@@ -19,7 +19,8 @@
 - Local `node --test scripts/work-queue.test.mjs`: 32 pass, 0 fail (before the sandbox rule hook stopped further local runs).
 - `node scripts/check.mjs --room`: `Cookbook check passed.`
 - Independent non-author semantic audit of the recipe edit: 0 HIGH/MEDIUM, 1 LOW (say overlapped `in-progress` items hold no lane either), fixed; then only this recipe's manifest entry was refreshed. `context-density-check --strict`: `drift_or_new=0`.
-- Depot sandbox full suite and PR checks: see the PR.
+- Depot sandbox full suite (`39prx73g29ptfs2`, 15.4 s at 4 vCPU): `npm ci --ignore-scripts && npm test` -> `tests 1029, pass 1026, fail 0, skipped 3`.
+- PR checks (CI, AI review): see the PR.
 
 ## Outstanding / dead ends
 
