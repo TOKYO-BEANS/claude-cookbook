@@ -1,6 +1,6 @@
 # Intake: fast path in a project
 
-Owner starts a chat inside a project, w/o picking project or model ([intake](intake.md): owner decision 10 December 2026). Plugin hook says this once, at an owner-started T3 chat's first message; NEVER applies to a chat another chat dispatched.
+Owner starts a chat inside a project, w/o picking project or model ([intake](intake.md): owner decision 10 December 2026). Plugin hook says this once, at an owner-started T3 chat's first message; NEVER applies to a chat another chat launched (id `mcp:…`) or dispatched.
 
 - Project owns job & model fits -> work here: 0 extra hop.
 - Other repo owns it -> name owning repo, [intake](intake.md) steps 1–8 from this chat (launch into owning project), settle this chat.

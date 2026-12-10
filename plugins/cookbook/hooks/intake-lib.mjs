@@ -29,6 +29,10 @@ const str = (v) => (typeof v === "string" ? v : "");
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const isDelegate = (env) => str(env.T3CODE_THREAD_ID).startsWith("thread:delegated-task:");
 // T3 Code heads a message another chat sent with this line: such a chat was dispatched already.
+// A chat a tool call created (t3_thread_launch, create_threads) has an id T3 Code starts with
+// "mcp:"; one the owner started in the app has a bare id. Seen on every chat id so far
+// (10 December 2026); if that ever changes, the note is only missed or said, never a block.
+const LAUNCHED = /^mcp:/;
 const AGENT_SENT = /^\s*\[T3 Code: the agent in T3 thread /;
 const LAUNCH = /^mcp__.+__(create_threads|t3_thread_launch)$/;
 
@@ -41,7 +45,7 @@ export function decidePrompt({ input, env = {}, now, state = {}, intakeDir = fal
   if (intakeDir) return said(INTAKE_NOTE);
   // Dispatched: the T3 header another chat's message carries, or the brief's own intake line.
   const dispatched = AGENT_SENT.test(str(input?.prompt)) || /^Intake: dispatched from \S+/m.test(str(input?.prompt));
-  if (str(env.T3CODE_THREAD_ID) && !dispatched) return said(FAST_NOTE);
+  if (str(env.T3CODE_THREAD_ID) && !LAUNCHED.test(str(env.T3CODE_THREAD_ID)) && !dispatched) return said(FAST_NOTE);
   return { output: null, state: next };
 }
 

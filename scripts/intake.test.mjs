@@ -75,6 +75,11 @@ test("planLaunch: an unknown budget names no model, and wrong input is an error"
   assert.equal(p.action, "launch");
   assert.equal(p.modelSelection, null);
   assert.match(p.why, /unknown/);
+  assert.deepEqual([p.startCheck, p.brief.some((l) => l.startsWith("First action:"))], [false, false], "a Claude intake's new chat is Claude");
+  // From an intake that is not Claude the new chat keeps that chat's model: the brief carries the start check.
+  const blind = planLaunch({ fit: "standard", decision: null, provider: "other", repo: REPO });
+  assert.deepEqual([blind.action, blind.modelSelection, blind.startCheck], ["launch", null, true]);
+  assert.ok(blind.brief.some((l) => l.startsWith("First action:") && l.includes("codex-start-check.mjs")));
   for (const bad of [{ fit: "big", repo: REPO }, { fit: "hard", repo: "someone/else" }, { fit: "hard", repo: "TOKYO-BEANS/a b" }, { fit: "hard", repo: REPO, base: "main" }, { fit: "hard", repo: REPO, provider: "codex" }, { fit: "hard" }]) {
     assert.equal(planLaunch({ decision: decisionOf(STATES[0]), ...bad }).action, "error", JSON.stringify(bad));
   }
@@ -238,6 +243,14 @@ test("setup: marks the folder and writes the same words for the three agents; re
   for (const name of INBOX_FILES) assert.equal(readFileSync(join(folder, name), "utf8"), INBOX_TEXT);
   assert.equal(isIntakeDir(folder), true);
   assert.match(INBOX_TEXT, /recipes\/intake\.md/);
+  assert.equal(setup(folder).ok, true, "a second run over its own files is fine");
+  // Never over another file's words, and never anywhere inside a checkout.
+  const home = mkdtempSync(join(tmpdir(), "intake-home-"));
+  writeFileSync(join(home, "CLAUDE.md"), "# my global rules\n");
+  assert.deepEqual([setup(home).ok, readFileSync(join(home, "CLAUDE.md"), "utf8"), isIntakeDir(home)], [false, "# my global rules\n", false]);
+  const repo = mkdtempSync(join(tmpdir(), "intake-repo-"));
+  mkdirSync(join(repo, ".git"));
+  assert.match(setup(join(repo, "docs", "inbox")).why, /git checkout/);
   mkdirSync(join(folder, ".git"));
   assert.equal(setup(folder).ok, false);
   assert.equal(setup("relative").ok, false);
@@ -280,6 +293,10 @@ test("hook, first message: the Inbox is told to dispatch, an owner's project cha
   assert.equal(said(decidePrompt({ input: agent, env: T3, now: NOW, intakeDir: true })), INTAKE_NOTE);
   assert.equal(said(decidePrompt({ input: agent, env: T3, now: NOW })), undefined);
   assert.equal(said(decidePrompt({ input: prompt({ prompt: BRIEF }), env: T3, now: NOW })), undefined, "a dispatched brief without the T3 header is still dispatched");
+  for (const id of ["mcp:fc44d96c-4090-41da-9dc9-13f7a2532153", "mcp:launch:8b2368"]) {
+    assert.equal(said(decidePrompt({ input: prompt(), env: { T3CODE_THREAD_ID: id }, now: NOW })), undefined, `a chat another chat launched, whatever its message: ${id}`);
+    assert.equal(said(decidePrompt({ input: prompt(), env: { T3CODE_THREAD_ID: id }, now: NOW, intakeDir: true })), INTAKE_NOTE, "the Inbox dispatches whoever started it");
+  }
   assert.equal(said(decidePrompt({ input: prompt(), env: T3, now: NOW })), FAST_NOTE);
   assert.equal(said(decidePrompt({ input: prompt(), env: {}, now: NOW })), undefined, "outside T3 Code nothing can be launched");
   assert.equal(said(decidePrompt({ input: prompt(), env: T3, now: NOW, state: { at: NOW - 1 }, intakeDir: true })), undefined, "once per session");
