@@ -210,9 +210,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/ai-review-fallback.md": {
-      "compressed_sha": "9ccfa895922d6c03",
-      "bytes": 3294,
-      "est_tokens": 824,
+      "compressed_sha": "bfbeee95a47724ff",
+      "bytes": 3773,
+      "est_tokens": 944,
       "audited": true,
       "updated_at": "2026-12-10"
     },
@@ -224,9 +224,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/ambitious-execution.md": {
-      "compressed_sha": "1559e3419aca679a",
-      "bytes": 4496,
-      "est_tokens": 1124,
+      "compressed_sha": "bf0e6b72c344a206",
+      "bytes": 6681,
+      "est_tokens": 1671,
       "audited": true,
       "updated_at": "2026-12-10"
     },
@@ -315,9 +315,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/codex-consult.md": {
-      "compressed_sha": "8aea83bab3512065",
-      "bytes": 2806,
-      "est_tokens": 702,
+      "compressed_sha": "9014a85432184f47",
+      "bytes": 3141,
+      "est_tokens": 786,
       "audited": true,
       "updated_at": "2026-12-10"
     },
