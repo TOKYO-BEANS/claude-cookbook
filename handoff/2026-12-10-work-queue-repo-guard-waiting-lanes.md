@@ -20,7 +20,7 @@
 - `node scripts/check.mjs --room`: `Cookbook check passed.`
 - Independent non-author semantic audit of the recipe edit: 0 HIGH/MEDIUM, 1 LOW (say overlapped `in-progress` items hold no lane either), fixed; then only this recipe's manifest entry was refreshed. `context-density-check --strict`: `drift_or_new=0`.
 - Depot sandbox full suite (`39prx73g29ptfs2`, 15.4 s at 4 vCPU): `npm ci --ignore-scripts && npm test` -> `tests 1029, pass 1026, fail 0, skipped 3`.
-- PR #365 review round 1 (head `6f5b5ca`): the AI review's 1 medium (a loose cross-repo waiting claim hid unclaimed `in-progress` items) and Graphify's 2 test findings (source-text check too broad; lane assertion dropped the file claim) were all fixed in `4d5d3a0` with the new test `still counts an unclaimed in-progress item that a waiting claim only loosely overlaps`. The recipe wording was re-audited (1 LOW, fixed). Depot sandbox (`ldnmqpvnvksmsdf`): `tests 1030, pass 1027, fail 0, skipped 3`.
+- PR #365 review round 1 (head `6f5b5ca`): the AI review's 1 medium (a loose cross-repo waiting claim hid unclaimed `in-progress` items) and Graphify's 2 test findings (source-text check too broad; lane assertion dropped the file claim) were all fixed in `08f1b38` with the new test `still counts an unclaimed in-progress item that a waiting claim only loosely overlaps`. The recipe wording was re-audited (1 LOW, fixed). Depot sandbox (`ldnmqpvnvksmsdf`): `tests 1030, pass 1027, fail 0, skipped 3`.
 - Final head checks and AI review: see the PR.
 
 ## Outstanding / dead ends
