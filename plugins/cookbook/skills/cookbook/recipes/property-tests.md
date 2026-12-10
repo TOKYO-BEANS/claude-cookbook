@@ -13,7 +13,7 @@ Property test = rule stated once, checked on many generated inputs; breaking inp
   - One known bug -> plain failing example test first ([debugging.md](debugging.md)).
 - **Rules come from a source, NEVER invented:** take each rule from spec, contract doc, existing tests or code's stated intent; name source beside property (why: wrong rule passes or fails for wrong reason; rule that forgets a condition gets "checked" just the same).
 - **Broken rule = finding:** keep shrunk counterexample as plain example test (fails first) -> fix code via normal PR. NEVER weaken property or narrow its generator to get a pass (why: same as weakening a check, which needs the owner's yes).
-- **Adds to example tests, NEVER replaces them** (why: examples document known cases & past bugs; properties cover inputs nobody thought of).
+- **Adds to example tests, NEVER replaces them** (why: examples document known cases & past bugs; properties cover inputs nobody thought of). Mine fixed bugs & source-backed invariants (citing fixing commit/spec) from repo git history into properties continuously for pure decision code ([ambitious-execution](ambitious-execution.md)).
 - **Generators:**
   - Build valid input first (passes validator), then properties that damage 1 field at a time (why: fully random input almost never gets past first validation line -> deeper rules never run).
   - Check what generator reaches: count how often each outcome (verdict, branch) occurs (`fc.statistics` or a counter). Outcome at 0% of runs = untested, NOT passing.
