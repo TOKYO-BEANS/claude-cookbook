@@ -263,6 +263,12 @@ test("setup: marks the folder and writes the same words for the three agents; re
   const home = mkdtempSync(join(tmpdir(), "intake-home-"));
   writeFileSync(join(home, "CLAUDE.md"), "# my global rules\n");
   assert.deepEqual([setup(home).ok, readFileSync(join(home, "CLAUDE.md"), "utf8"), isIntakeDir(home)], [false, "# my global rules\n", false]);
+  // A folder of projects (no instruction file of its own) is refused too: its CLAUDE.md would reach every project below.
+  const work = mkdtempSync(join(tmpdir(), "intake-work-"));
+  mkdirSync(join(work, "shop"));
+  assert.deepEqual([setup(work).ok, existsSync(join(work, "CLAUDE.md"))], [false, false]);
+  const empty = mkdtempSync(join(tmpdir(), "intake-empty-"));
+  assert.equal(setup(empty).ok, true, "an empty folder is fine");
   const repo = mkdtempSync(join(tmpdir(), "intake-repo-"));
   mkdirSync(join(repo, ".git"));
   assert.match(setup(join(repo, "docs", "inbox")).why, /git checkout/);
@@ -278,16 +284,16 @@ test("setup: marks the folder and writes the same words for the three agents; re
 
 test("the command line: plan, lint, attachments and a wrong call", async () => {
   const usage = async () => ({ usage: { week: { used: 6, resetsAt: NOW + 6 * DAY }, fable: { used: 8, usedOfWeek: 4, allowanceOfWeek: 50 }, session: null, grants: [], resetsRead: true, credits: false }, gemini: null, models: M });
-  const plan = await run({ argv: ["plan", "--fit", "hard", "--repo", REPO], now: NOW, usage });
+  const plan = await run({ argv: ["plan", "--fit", "hard", "--repo", REPO, "--provider", "claude"], now: NOW, usage });
   assert.equal(plan.code, 0);
   assert.equal(JSON.parse(plan.out).modelSelection.model, M.fable.model);
   const here = await run({ argv: ["plan", "--fit", "standard", "--here", "--model", M.opus.model], now: NOW, usage });
   assert.deepEqual([here.code, JSON.parse(here.out).action], [0, "stay"]);
-  const unknown = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO], now: NOW, usage: async () => ({ error: "none" }) });
+  const unknown = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO, "--provider", "claude"], now: NOW, usage: async () => ({ error: "none" }) });
   assert.deepEqual([unknown.code, JSON.parse(unknown.out).modelSelection], [0, null]);
-  const thrown = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO], now: NOW, usage: () => { throw new Error("x"); } });
+  const thrown = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO, "--provider", "claude"], now: NOW, usage: () => { throw new Error("x"); } });
   assert.equal(JSON.parse(thrown.out).modelSelection, null);
-  assert.equal((await run({ argv: ["plan", "--fit", "nope", "--repo", REPO], now: NOW, usage })).code, 1);
+  assert.equal((await run({ argv: ["plan", "--fit", "nope", "--repo", REPO, "--provider", "claude"], now: NOW, usage })).code, 1);
   const only = await run({ argv: ["plan", "--fit", "standard", "--here", "--model", M.gemini.model, "--claude-only"], now: NOW, usage });
   assert.deepEqual([only.code, JSON.parse(only.out).action, JSON.parse(only.out).modelSelection.model], [0, "takeover", M.opus.model]);
   const noModel = await run({ argv: ["plan", "--fit", "standard", "--here"], now: NOW, usage });
@@ -295,6 +301,8 @@ test("the command line: plan, lint, attachments and a wrong call", async () => {
   const noProvider = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--claude-only"], now: NOW, usage });
   assert.deepEqual([noProvider.code, JSON.parse(noProvider.out).action], [1, "error"], "--claude-only says which model runs the intake chat");
   assert.equal(JSON.parse((await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--claude-only", "--provider", "claude"], now: NOW, usage })).out).action, "launch");
+  const guessed = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO], now: NOW, usage });
+  assert.deepEqual([guessed.code, JSON.parse(guessed.out).action], [1, "error"], "the launch plan never guesses the intake chat's provider");
   assert.deepEqual(JSON.parse((await run({ argv: ["lint"], stdin: () => BRIEF })).out), { ok: true, missing: [] });
   const lint = await run({ argv: ["lint"], stdin: () => "hello" });
   assert.deepEqual([lint.code, JSON.parse(lint.out).missing.length], [1, 5]);

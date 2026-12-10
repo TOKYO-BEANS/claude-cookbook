@@ -5,10 +5,11 @@
 // into the one exact step: the model and the workspace of the chat to launch, or, in a chat
 // the owner started inside a project, whether to stay, switch the model or hand over.
 //
-//   node intake.mjs plan --fit standard|hard|neon --repo TOKYO-BEANS/<name> [--provider claude|other] [--base origin/<branch>] [--claude-only]
+//   node intake.mjs plan --fit standard|hard|neon --repo TOKYO-BEANS/<name> --provider claude|other [--base origin/<branch>] [--claude-only]
 //   node intake.mjs plan --fit standard|hard|neon --here --model <this chat's model id> [--claude-only]
 //   (--claude-only: a job Gemini must not run, i.e. a Claude-only tool, untrusted content, a fork or a dependency;
-//    with --repo it needs --provider, so the script knows which model runs the intake chat)
+//    --provider is this chat's own (claude, or other for Gemini and Codex): never guessed, since a
+//    wrong guess drops the start check from a non-Claude start)
 //   node intake.mjs attachments [--thread <id>]     the files of this chat's messages, to forward
 //   node intake.mjs lint < brief                    what a brief still lacks
 //   node intake.mjs setup <folder>                  marks a folder as the Inbox and writes its three instruction files
@@ -259,16 +260,15 @@ export const INBOX_TEXT = [
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");
-export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists = existsSync, read = (p) => readFileSync(p, "utf8") } = {}) {
+export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists = existsSync, list = readdirSync } = {}) {
   if (typeof folder !== "string" || !isAbsolute(folder)) return { ok: false, why: "setup takes the Inbox folder's absolute path" };
   // Inside any checkout (the folder or a parent holds .git) it would turn part of a project into the Inbox.
   if (inCheckout(folder, exists)) return { ok: false, why: "that folder is in a git checkout: the Inbox is a folder of its own, not a project's" };
   // Never replace instruction files it did not write (such as a home folder's global rules). A
   // folder it marked holds its own, older words included: a re-run brings them up to date.
-  for (const name of exists(join(folder, MARKER)) ? [] : INBOX_FILES) {
-    const path = join(folder, name);
-    if (exists(path) && read(path) !== INBOX_TEXT) return { ok: false, why: `${name} there holds other words: pick an empty folder for the Inbox` };
-  }
+  // A folder it did not mark must be missing or empty: a CLAUDE.md in a parent of projects (such
+  // as ~/work) would reach every chat below it.
+  if (!exists(join(folder, MARKER)) && exists(folder) && list(folder).length > 0) return { ok: false, why: "that folder is not empty: pick an empty or new folder for the Inbox" };
   mkdir(folder, { recursive: true });
   const written = [];
   for (const name of [MARKER, ...INBOX_FILES]) {
@@ -291,13 +291,14 @@ export async function run({ argv, env = process.env, now = Date.now(), usage = r
       .then(() => usage({ now, cacheOnly: true }))
       .catch(() => null);
     const decision = r?.usage ? decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models: r.models ?? DEFAULT_MODELS, fit: FITS.includes(fit) ? fit : "standard" }) : null;
-    // A chat that is not Claude and leaves --provider out would launch a Claude-only job blind.
-    const blind = !argv.includes("--here") && argv.includes("--claude-only") && flag(argv, "--provider") === undefined;
+    // A chat that is not Claude and leaves --provider out would be planned as Claude: its start
+    // check or its Claude-only wait would go missing. So the launch plan never guesses it.
+    const blind = !argv.includes("--here") && flag(argv, "--provider") === undefined;
     const plan = blind
-      ? { action: "error", why: "--claude-only needs --provider claude or other: say which model runs this chat" }
+      ? { action: "error", why: "--provider is required: claude, or other when this chat is Gemini or Codex" }
       : argv.includes("--here")
       ? planHere({ fit, decision, model: flag(argv, "--model"), claudeOnly: argv.includes("--claude-only") })
-      : planLaunch({ fit, decision, provider: flag(argv, "--provider") ?? "claude", repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef, claudeOnly: argv.includes("--claude-only") });
+      : planLaunch({ fit, decision, provider: flag(argv, "--provider"), repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef, claudeOnly: argv.includes("--claude-only") });
     return { code: plan.action === "error" || plan.action === "wait" ? 1 : 0, out: JSON.stringify(plan) };
   }
   if (cmd === "attachments") {
