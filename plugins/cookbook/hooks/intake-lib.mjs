@@ -66,17 +66,25 @@ export function decideLaunch({ input, env = {}, intakeDir = false }) {
 export function run({ input, env = {}, now = Date.now(), io }) {
   try {
     const event = str(input?.hook_event_name);
+    const cwd = str(env.CLAUDE_PROJECT_DIR) || str(input?.cwd);
+    // The brief check keeps no state, so no session id can switch it off.
+    if (event === "PreToolUse") return decideLaunch({ input, env, intakeDir: io.isIntakeDir(cwd) });
     const session = str(input?.session_id);
     if (!/^[A-Za-z0-9_-]{1,80}$/.test(session)) return null;
-    const cwd = str(env.CLAUDE_PROJECT_DIR) || str(input?.cwd);
     if (event === "UserPromptSubmit") {
       const state = io.readState(session);
       if (typeof state.at === "number") return null;
       const r = decidePrompt({ input, env, now, state, intakeDir: io.isIntakeDir(cwd) });
-      if (r.state !== state) io.writeState(session, r.state);
+      // The note is said even when its record cannot be kept: said twice beats never said.
+      if (r.state !== state) {
+        try {
+          io.writeState(session, r.state);
+        } catch {
+          // no record: a later message may hear the note again
+        }
+      }
       return r.output;
     }
-    if (event === "PreToolUse") return decideLaunch({ input, env, intakeDir: io.isIntakeDir(cwd) });
     return null;
   } catch {
     return null;

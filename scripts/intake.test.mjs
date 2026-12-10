@@ -146,6 +146,12 @@ test("--claude-only: a job Gemini must not run never gets Gemini, from any intak
   assert.equal(planLaunch({ fit: "neon", decision: null, repo: REPO, claudeOnly: true }).action, "error");
   assert.equal(planLaunch({ fit: "neon", decision: decisionOf(STATES[0]), repo: REPO, claudeOnly: true }).action, "error");
   assert.equal(planHere({ fit: "neon", decision: decisionOf(STATES[0]), model: M.opus.model, claudeOnly: true }).action, "error");
+  // A Codex chat is neither Claude nor Gemini: it hands over to either, and never switches in place.
+  for (const fit of ["standard", "hard", "neon"]) {
+    const p = planHere({ fit, decision: decisionOf(STATES[0]), model: "gpt-6.1-sol" });
+    assert.deepEqual([p.action, p.modelSelection.model], ["takeover", byFit(STATES[0])[fit].model], fit);
+  }
+  assert.equal(planHere({ fit: "standard", decision: decisionOf(STATES[0]), model: undefined }).action, "error", "a missing --model is an error, not a crash");
 });
 
 test("wait: every wait prints its next step, and wakes at the reset of a model that may run the job", () => {
@@ -248,6 +254,8 @@ test("the command line: plan, lint, attachments and a wrong call", async () => {
   assert.equal((await run({ argv: ["plan", "--fit", "nope", "--repo", REPO], now: NOW, usage })).code, 1);
   const only = await run({ argv: ["plan", "--fit", "standard", "--here", "--model", M.gemini.model, "--claude-only"], now: NOW, usage });
   assert.deepEqual([only.code, JSON.parse(only.out).action, JSON.parse(only.out).modelSelection.model], [0, "takeover", M.opus.model]);
+  const noModel = await run({ argv: ["plan", "--fit", "standard", "--here"], now: NOW, usage });
+  assert.deepEqual([noModel.code, JSON.parse(noModel.out).action], [1, "error"]);
   const noProvider = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--claude-only"], now: NOW, usage });
   assert.deepEqual([noProvider.code, JSON.parse(noProvider.out).action], [1, "error"], "--claude-only says which model runs the intake chat");
   assert.equal(JSON.parse((await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--claude-only", "--provider", "claude"], now: NOW, usage })).out).action, "launch");
@@ -312,6 +320,13 @@ test("hook, one call: the state is kept per session, and an error of its own sto
   assert.equal(hook({ input: launch("nope", {}), env: { ...T3, CLAUDE_PROJECT_DIR: "/w/shop" }, now: NOW, io }), null, "the chat's project folder decides, not a later cd");
   assert.equal(hook({ input: prompt({ session_id: "s3" }), env: T3, now: NOW, io: { readState: () => { throw new Error("x"); } } }), null);
   assert.equal(hook({ input: { hook_event_name: "Stop", session_id: "s1" }, env: T3, now: NOW, io }), null);
+  // The brief check needs no session id: a missing or odd one never lets a bare brief through.
+  for (const session_id of [undefined, "../x", "x".repeat(81)]) {
+    assert.equal(hook({ input: { ...launch("nope"), session_id }, env: T3, now: NOW, io }).hookSpecificOutput.permissionDecision, "deny", String(session_id));
+  }
+  // A record that cannot be written does not swallow the note.
+  const unwritable = { ...io, readState: () => ({}), writeState: () => { throw new Error("gone"); } };
+  assert.equal(hook({ input: prompt({ cwd: "/w/inbox", session_id: "s4" }), env: T3, now: NOW, io: unwritable }).hookSpecificOutput.additionalContext, INTAKE_NOTE);
 });
 
 test("hook file: in a marked folder it prints the Inbox note once, then nothing; a broken call is silent", () => {

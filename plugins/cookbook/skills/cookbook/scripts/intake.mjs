@@ -124,7 +124,7 @@ export function planLaunch({ fit, decision, provider = "claude", repo, base = WO
 // (unknown usage, nothing to switch to) always stays.
 export function planHere({ fit, decision, model, claudeOnly = false }) {
   if (!FITS.includes(fit)) return { action: "error", why: `--fit is one of ${FITS.join(", ")}` };
-  if (!MODEL.test(String(model))) return { action: "error", why: "--model is this chat's model id, as its system prompt or t3_thread_configure gives it" };
+  if (typeof model !== "string" || !MODEL.test(model)) return { action: "error", why: "--model is this chat's model id, as its system prompt or t3_thread_configure gives it" };
   if (claudeOnly && fit === "neon") return { action: "error", why: "--claude-only with --fit neon: a job Gemini must not run is standard or hard" };
   const onClaude = model.startsWith("claude-");
   const named = isObject(decision) && isObject(decision.byFit) ? (decision.byFit[fit] ?? null) : null;
@@ -134,7 +134,9 @@ export function planHere({ fit, decision, model, claudeOnly = false }) {
   const target = named;
   if (!target) return { action: "stay", fit, why: "the budget names no model for this fit now: keep this chat's model" };
   if (target.model === model) return { action: "stay", fit, why: `${target.label} is the fit: work here` };
-  const mine = onClaude ? "claude" : "gemini";
+  // A Codex chat is neither family: any model the budget names is another provider's for it,
+  // so it hands over and never switches in place.
+  const mine = onClaude ? "claude" : model.startsWith("gemini-") ? "gemini" : "other";
   if (family(target) === mine) {
     // The switch applies at the next turn. A hard job waits for it; any other job starts now.
     const how = fit === "hard" ? "then queue the job to this chat (t3_thread_send, mode queue) and end the turn, so the whole job runs on it" : "and keep working: later turns run on it";

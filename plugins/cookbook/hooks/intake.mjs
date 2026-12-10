@@ -34,7 +34,11 @@ try {
       const now = Date.now();
       for (const name of readdirSync(dir).slice(0, 5000)) {
         const path = join(dir, name);
-        if (name.endsWith(".json") && now - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
+        try {
+          if (name.endsWith(".json") && now - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
+        } catch {
+          // another session's cleanup removed it first
+        }
       }
     };
     out = run({ input, env: process.env, io: { readState, writeState, isIntakeDir: (cwd) => isIntakeDir(cwd) } });
