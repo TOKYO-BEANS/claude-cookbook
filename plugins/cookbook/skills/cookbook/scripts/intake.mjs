@@ -7,7 +7,8 @@
 //
 //   node intake.mjs plan --fit standard|hard|neon --repo TOKYO-BEANS/<name> [--provider claude|other] [--base origin/<branch>] [--claude-only]
 //   node intake.mjs plan --fit standard|hard|neon --here --model <this chat's model id> [--claude-only]
-//   (--claude-only: a job Gemini must not run, i.e. a Claude-only tool, untrusted content, a fork or a dependency)
+//   (--claude-only: a job Gemini must not run, i.e. a Claude-only tool, untrusted content, a fork or a dependency;
+//    with --repo it needs --provider, so the script knows which model runs the intake chat)
 //   node intake.mjs attachments [--thread <id>]     the files of this chat's messages, to forward
 //   node intake.mjs lint < brief                    what a brief still lacks
 //   node intake.mjs setup <folder>                  marks a folder as the Inbox and writes its three instruction files
@@ -100,7 +101,7 @@ export function planLaunch({ fit, decision, provider = "claude", repo, base = WO
   const gemini = fit === "neon" && target !== null && family(target) === "gemini";
   if (provider === "claude") {
     if (!gemini) {
-      if (!target) return waiting({ fit, decision, why: "Claude has no capacity now, and a Claude chat cannot start Gemini in another project (the start gate): say so and when; an Inbox chat on Gemini can run it" });
+      if (!target) return waiting({ fit, decision, why: "Claude has no capacity now, and a Claude chat cannot start Gemini in another project (the start gate): say so and when" });
       return { action: "launch", fit, modelSelection: selection(target), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, target.label, null)], why: decision.why ?? "" };
     }
     const carrier = by.standard ?? null;
