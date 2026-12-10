@@ -32,7 +32,7 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Long English prose | **stop-slop** skill | — | — |
 | How shipped software works without source | **REA** | `rea` CLI | [rea](recipes/rea.md) |
 | Write or edit skill | **Superpowers** `writing-skills` | bundled `skill-creator` | — |
-| Claude session model: Fable, Opus, banked resets | model budget script and hook in **T3 Code**; dispatch profiles | current thread model, say aloud | [model-budget](recipes/model-budget.md) |
+| Inbox prompt -> project & model; thread model: Fable, Opus, banked resets | intake & model budget scripts, hooks in **T3 Code**; dispatch profiles | current thread model, say aloud | [intake](recipes/intake.md), [model-budget](recipes/model-budget.md) |
 | Multiple Claude/Codex subscriptions behind one local address, always on | **CLIProxyAPI** | one subscription as is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
 | Tests, builds, container images | **Depot** CI | GitHub Actions, documented exception only | [ci-releases](recipes/ci-releases.md) |
