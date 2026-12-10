@@ -293,8 +293,8 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS, fit = "
   };
   const geminiScoped = gem.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null;
   const byFit = {
-    standard: claude.available ? models.opus : geminiScoped,
-    hard: claude.available ? (fableReady ? models.fable : models.opus) : geminiScoped,
+    standard: claude.available ? models.opus : null,
+    hard: claude.available ? (fableReady ? models.fable : models.opus) : null,
     neon: geminiScoped ?? (claude.available ? models.opus : null),
   };
 
@@ -841,8 +841,8 @@ if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpath
         ? { from: "claudeAgent", to: "antigravity", model: models.gemini.model, label: models.gemini.label, options: models.gemini.options, scope: "tokyo-beans-only", why: `Claude usage unknown; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos` }
         : null;
       const byFit = {
-        standard: gemStatus.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null,
-        hard: gemStatus.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null,
+        standard: null,
+        hard: null,
         neon: gemStatus.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null,
       };
       console.log(json ? JSON.stringify({ error: r.error, fit, gemini: r.gemini ?? null, geminiStatus: gemStatus, models, byFit, failover }) : unknownLine(r.error, gemStatus, models));

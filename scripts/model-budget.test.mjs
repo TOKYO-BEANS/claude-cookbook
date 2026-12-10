@@ -1315,6 +1315,9 @@ test("bidirectional failover: Claude drained -> Gemini, Gemini drained -> Claude
   assert.equal(toGem.claude.wait.until, RESET);
   assert.equal(toGem.gemini.available, true);
   assert.equal(toGem.target.model, "gemini-4-neon");
+  assert.equal(toGem.byFit.standard, null, "standard fit never silently hands back a Gemini target when Claude is spent");
+  assert.equal(toGem.byFit.hard, null, "hard fit never silently hands back a Gemini target when Claude is spent");
+  assert.equal(toGem.byFit.neon.model, "gemini-4-neon");
   assert.deepEqual(toGem.failover, {
     from: "claudeAgent",
     to: "antigravity",
@@ -1463,6 +1466,9 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   assert.equal(noClaudeJson.geminiStatus.available, true);
   assert.equal(noClaudeJson.failover.to, "antigravity");
   assert.equal(noClaudeJson.failover.model, "gemini-4-neon");
+  assert.equal(noClaudeJson.byFit.standard, null, "standard fit never silently hands back a Gemini target when Claude is unknown");
+  assert.equal(noClaudeJson.byFit.hard, null, "hard fit never silently hands back a Gemini target when Claude is unknown");
+  assert.equal(noClaudeJson.byFit.neon.model, "gemini-4-neon");
   const noClaudePlain = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env: noClaudeEnv });
   assert.equal(noClaudePlain.status, 1);
   assert.match(noClaudePlain.stdout, /Gemini available: use Gemini 4 Neon high on TOKYO-BEANS\/\* repos\./);
