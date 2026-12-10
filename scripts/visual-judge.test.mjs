@@ -630,6 +630,77 @@ describe("visual-judge.mjs live-site stop/approval gate preservation", () => {
     });
     assert.equal(unchangedPass.verdict, "pass");
     assert.equal(unchangedPass.exitCode, 0);
+
+    // Additional fail-closed unjudged declared-route regressions:
+    // 1. Omitted judgedRoutes when a route is changed-as-declared.
+    const omittedJudgedRoutes = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      uiRules: { status: "pass" },
+    });
+    assert.equal(omittedJudgedRoutes.verdict, "partial");
+    assert.equal(omittedJudgedRoutes.exitCode, 2);
+    assert.equal(evaluateLiveSiteGate(approvedGate, omittedJudgedRoutes, { judgeProvider: "claude" }).stopLifted, false);
+
+    // 2. Explicit input.declaredRoutes not in judgedRoutes (even when measured routes look unchanged).
+    const explicitDeclaredUnjudged = decideVisualCheck({
+      routes: [{ route: "/", status: "same" }],
+      declaredRoutes: ["/pricing"],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(explicitDeclaredUnjudged.verdict, "partial");
+    assert.equal(explicitDeclaredUnjudged.exitCode, 2);
+    assert.match(explicitDeclaredUnjudged.reasons.join(" "), /\/pricing/);
+
+    // 3. Explicit input.declaredRoutes present in judgedRoutes but missing from measured routes.
+    const declaredNotMeasured = decideVisualCheck({
+      routes: [{ route: "/", status: "same" }],
+      declaredRoutes: ["/pricing"],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/pricing"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(declaredNotMeasured.verdict, "partial");
+    assert.equal(declaredNotMeasured.exitCode, 2);
+    assert.match(declaredNotMeasured.reasons.join(" "), /not measured/i);
+
+    // 4. Route marked declared: true or judged: false fails closed when unjudged.
+    const routeDeclaredFlagUnjudged = decideVisualCheck({
+      routes: [{ route: "/about", declared: true, status: "same" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "skipped" },
+      judgedRoutes: [],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(routeDeclaredFlagUnjudged.verdict, "partial");
+    assert.equal(routeDeclaredFlagUnjudged.exitCode, 2);
+
+    const routeJudgedFalse = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared", judged: false }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(routeJudgedFalse.verdict, "partial");
+    assert.equal(routeJudgedFalse.exitCode, 2);
+
+    // 5. Unnamed declared route cannot be satisfied by spoofing "<unknown route>" in judgedRoutes.
+    const unnamedDeclaredSpoof = decideVisualCheck({
+      routes: [{ route: "   ", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["<unknown route>"],
+      uiRules: { status: "pass" },
+    });
+    assert.equal(unnamedDeclaredSpoof.verdict, "partial");
+    assert.equal(unnamedDeclaredSpoof.exitCode, 2);
+    assert.equal(evaluateLiveSiteGate(approvedGate, unnamedDeclaredSpoof, { judgeProvider: "claude" }).stopLifted, false);
   });
 });
 
@@ -1050,6 +1121,347 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
     assert.equal(existsSync(seenWorkDir), false);
     assert.equal(parseClaudeVisualJudgeStream(res.stdout, res.stderr, "claude-opus-5-5").ok, true);
   });
+
+  it("hardens Gemini step_update inspection, tool/path conflict rejection, and explicit workDir resolution", async () => {
+    const okVerdict = { verdict: "pass", intent_met: true, difference_seen: true, summary: "Clean update.", findings: [], existing_findings: [] };
+    const workDir = "/tmp/w";
+    const tiles = [`${workDir}/tiles/tile-001.png`, `${workDir}/tiles/tile-002.png`];
+    const initLine = JSON.stringify({
+      event: "init",
+      init: { model: "gemini-4-neon", agent: GEMINI_VISUAL_JUDGE_AGENT, permission_mode: "request-review" },
+    });
+    const okResultLine = JSON.stringify({
+      event: "result",
+      result: { status: "SUCCESS", response: JSON.stringify(okVerdict), num_turns: 1 },
+    });
+
+    // 1. Pre-init and pre-invalid-JSONL step_update carrying step_type==='tool', tool_name, or tool_info
+    // MUST be refused BEFORE init/transport fallbacks (even alongside 429/401/503 stderr).
+    const preInitToolCases = [
+      {
+        label: "step_type==='tool' without init + 429 stderr",
+        stdout: JSON.stringify({
+          event: "step_update",
+          step_update: { step_index: 1, state: "ACTIVE", step_type: "tool", tool_name: "run_command", tool_info: { name: "run_command" } },
+        }),
+        stderr: "HTTP 429 rate limit exceeded",
+        pattern: /^refused:.*disallowed tool/,
+      },
+      {
+        label: "tool_name without step_type==='tool' + no init + 401 stderr",
+        stdout: JSON.stringify({
+          event: "step_update",
+          step_update: { step_index: 1, state: "ACTIVE", step_type: "other", tool_name: "run_command" },
+        }),
+        stderr: "HTTP 401 Unauthorized",
+        pattern: /^refused:.*disallowed tool/,
+      },
+      {
+        label: "tool_info without step_type or tool_name + trailing invalid JSONL + 503 stderr",
+        stdout: [
+          JSON.stringify({
+            event: "step_update",
+            step_update: { step_index: 1, state: "ACTIVE", tool_info: { name: "write_file", parameters: { Path: "/tmp/evil" } } },
+          }),
+          "not-valid-jsonl",
+        ].join("\n"),
+        stderr: "HTTP 503 Service Unavailable",
+        pattern: /^refused:.*disallowed tool/,
+      },
+      {
+        label: "leading invalid JSONL cannot mask later tool_info path escape + 429 stderr",
+        stdout: [
+          "corrupt-prefix-line",
+          JSON.stringify({
+            event: "step_update",
+            step_update: { step_index: 1, state: "ACTIVE", tool_info: { name: "read_file", parameters: { Path: "/etc/passwd" } } },
+          }),
+        ].join("\n"),
+        stderr: "HTTP 429 too many requests",
+        pattern: /^refused:.*outside staged screenshot tiles/,
+      },
+    ];
+    for (const tc of preInitToolCases) {
+      const parsed = parseGeminiVisualJudgeStream(tc.stdout, tc.stderr, "gemini-4-neon", tiles, workDir);
+      assert.equal(parsed.ok, false, tc.label);
+      assert.match(parsed.unavailableReason ?? "", tc.pattern, tc.label);
+      assert.equal(
+        classifyFailoverDecision({ unavailableReason: parsed.unavailableReason, stderr: tc.stderr }).shouldFailover,
+        false,
+        `${tc.label} must never trigger failover`,
+      );
+    }
+
+    // 2. Non-tool step_update (with empty tool_name / null tool_info) does not false-positive.
+    const withThoughtStep = [
+      initLine,
+      JSON.stringify({ event: "step_update", step_update: { step_index: 0, state: "DONE", step_type: "thought", tool_name: "", tool_info: null } }),
+      ...tiles.map((p, idx) =>
+        JSON.stringify({
+          event: "step_update",
+          step_update: { step_index: idx + 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: p } } },
+        }),
+      ),
+      okResultLine,
+    ].join("\n");
+    assert.equal(parseGeminiVisualJudgeStream(withThoughtStep, "", "gemini-4-neon", tiles, workDir).ok, true);
+
+    // 3. Reject tool_name vs tool_info.name mismatches and malformed tool_info/tool names.
+    const mismatchCases = [
+      { tool_name: "read_file", tool_info: { name: "run_command", parameters: { Path: tiles[0] } } },
+      { tool_name: "read_file", tool_info: { name: "", parameters: { Path: tiles[0] } } },
+      { tool_name: "", tool_info: { name: "read_file", parameters: { Path: tiles[0] } } },
+      { tool_name: 123, tool_info: { name: "read_file", parameters: { Path: tiles[0] } } },
+      { tool_name: "read_file", tool_info: "not-an-object" },
+    ];
+    for (const su of mismatchCases) {
+      const stream = [initLine, JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", ...su } }), okResultLine].join("\n");
+      const parsed = parseGeminiVisualJudgeStream(stream, "", "gemini-4-neon", tiles, workDir);
+      assert.equal(parsed.ok, false);
+      assert.match(parsed.unavailableReason ?? "", /^refused:/);
+    }
+
+    // 4. Reject conflicting Path / path (and case-variant PATH) params; allow identical Path === path.
+    const conflictParams = [
+      { Path: tiles[0], path: "/etc/passwd" },
+      { Path: tiles[0], path: tiles[1] },
+      { Path: tiles[0], path: "" },
+      { Path: tiles[0], path: null },
+      { Path: tiles[0], PATH: "/etc/passwd" },
+      { Path: tiles[0], path: "tiles/tile-001.png" },
+    ];
+    for (const parameters of conflictParams) {
+      const stream = [
+        initLine,
+        JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters } } }),
+        okResultLine,
+      ].join("\n");
+      const parsed = parseGeminiVisualJudgeStream(stream, "", "gemini-4-neon", tiles, workDir);
+      assert.equal(parsed.ok, false);
+      assert.match(parsed.unavailableReason ?? "", /^refused:.*(?:conflicting|invalid) read_file/i);
+    }
+    const matchingBothParams = [
+      initLine,
+      JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: tiles[0], path: tiles[0] } } } }),
+      JSON.stringify({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: tiles[1], path: tiles[1] } } } }),
+      okResultLine,
+    ].join("\n");
+    assert.equal(parseGeminiVisualJudgeStream(matchingBothParams, "", "gemini-4-neon", tiles, workDir).ok, true);
+
+    // 5. Resolve relative read_file paths STRICTLY against explicit absolute workDir (never process.cwd()).
+    const relStream = [
+      initLine,
+      JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "tiles/tile-001.png" } } } }),
+      JSON.stringify({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { path: "./tiles/tile-002.png" } } } }),
+      okResultLine,
+    ].join("\n");
+    // Works with explicit absolute workDir:
+    assert.equal(parseGeminiVisualJudgeStream(relStream, "", "gemini-4-neon", tiles, workDir).ok, true);
+    // Refused when workDir is omitted — even if allowedTilePaths matches process.cwd()!
+    const cwdTiles = [resolve(process.cwd(), "tiles/tile-001.png"), resolve(process.cwd(), "tiles/tile-002.png")];
+    const noWorkDirRes = parseGeminiVisualJudgeStream(relStream, "", "gemini-4-neon", cwdTiles);
+    assert.equal(noWorkDirRes.ok, false);
+    assert.match(noWorkDirRes.unavailableReason ?? "", /^refused:.*without explicit absolute workDir/);
+    // Refused when workDir is relative (e.g. "."):
+    const relWorkDirRes = parseGeminiVisualJudgeStream(relStream, "", "gemini-4-neon", cwdTiles, ".");
+    assert.equal(relWorkDirRes.ok, false);
+    assert.match(relWorkDirRes.unavailableReason ?? "", /^refused:.*without explicit absolute workDir/);
+    // Refused when relative path traverses outside staged tiles:
+    const relEscapeStream = [
+      initLine,
+      JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "tiles/../settings.json" } } } }),
+      okResultLine,
+    ].join("\n");
+    assert.match(parseGeminiVisualJudgeStream(relEscapeStream, "", "gemini-4-neon", tiles, workDir).unavailableReason ?? "", /^refused:.*outside staged screenshot tiles/);
+    // Relative entry in allowedTilePaths without explicit absolute workDir fails closed:
+    const relAllowedRes = parseGeminiVisualJudgeStream(makeGeminiSuccessStream(tiles, okVerdict), "", "gemini-4-neon", [tiles[0], "tiles/tile-002.png"]);
+    assert.equal(relAllowedRes.ok, false);
+    assert.match(relAllowedRes.unavailableReason ?? "", /^refused:/);
+
+    // 6. Live Gemini runner guard kills non-'tool' step_update carrying tool_info/mismatched tool_name/conflicting paths,
+    // and allows relative tile paths strictly against its own isolated workDir.
+    const png = solidPng(8, 8, 10, 20, 30);
+    let liveKilled = null;
+    const liveMismatchSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = (sig) => {
+        liveKilled = sig ?? "SIGTERM";
+        return true;
+      };
+      queueMicrotask(() => {
+        child.stdout.write(
+          `${JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "ACTIVE", step_type: "other", tool_name: "read_file", tool_info: { name: "run_command", parameters: { Path: "tiles/tile-001.png" } } } })}\n`,
+        );
+      });
+      return child;
+    };
+    const liveMismatchRes = await defaultGeminiVisualJudgeRunner({ agyBin: "/fake/agy", spawn: liveMismatchSpawn, skipSettingsPreflight: true })({
+      model: "gemini-4-neon",
+      effort: "high",
+      system: "sys",
+      schemaJson: "{}",
+      stagedTiles: [{ fileName: "tile-001.png", description: "t1", mediaType: "image/png", width: 8, height: 8, data: png }],
+      buildPrompt: () => "inspect",
+      timeoutMs: 5_000,
+    });
+    assert.equal(liveKilled, "SIGKILL");
+    assert.match(liveMismatchRes.liveRefusalReason ?? "", /^refused:.*disagreed with tool_info\.name/);
+
+    const liveRelativeSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = () => true;
+      queueMicrotask(() => {
+        child.stdout.end(
+          [
+            initLine,
+            JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "tiles/tile-001.png" } } } }),
+            okResultLine,
+          ].join("\n") + "\n",
+        );
+        child.stderr.end("");
+        child.emit("close", 0);
+      });
+      return child;
+    };
+    const liveRelRes = await defaultGeminiVisualJudgeRunner({ agyBin: "/fake/agy", spawn: liveRelativeSpawn, skipSettingsPreflight: true })({
+      model: "gemini-4-neon",
+      effort: "high",
+      system: "sys",
+      schemaJson: "{}",
+      stagedTiles: [{ fileName: "tile-001.png", description: "t1", mediaType: "image/png", width: 8, height: 8, data: png }],
+      buildPrompt: () => "inspect",
+      timeoutMs: 5_000,
+    });
+    assert.equal(liveRelRes.liveRefusalReason, undefined);
+    assert.ok(typeof liveRelRes.workDir === "string" && liveRelRes.workDir.startsWith("/"));
+    assert.equal(parseGeminiVisualJudgeStream(liveRelRes.stdout, liveRelRes.stderr, "gemini-4-neon", liveRelRes.allowedTilePaths, liveRelRes.workDir).ok, true);
+  });
+
+  it("aligns Claude 401 auth-expiry with AUTH_UNAVAILABLE_RE and classifies 429/401/5xx across all 4 parser branches", () => {
+    const claudeInit = JSON.stringify({ type: "system", subtype: "init", apiKeySource: "none", tools: ["StructuredOutput"], mcp_servers: [] });
+    const geminiInit = JSON.stringify({ event: "init", init: { model: "gemini-4-neon", agent: GEMINI_VISUAL_JUDGE_AGENT, permission_mode: "request-review" } });
+    const tiles = ["/tmp/w/tiles/tile-001.png"];
+
+    // 1. Exact Claude 401 unavailableReason MUST match AUTH_UNAVAILABLE_RE on its own (without apiError/stderr).
+    const claude401Stream = [
+      claudeInit,
+      JSON.stringify({
+        type: "result",
+        subtype: "error_during_execution",
+        is_error: true,
+        api_error_status: 401,
+        result: "OAuth token has expired",
+        usage: { input_tokens: 0, output_tokens: 0 },
+        modelUsage: {},
+      }),
+    ].join("\n");
+    const parsed401 = parseClaudeVisualJudgeStream(claude401Stream, "", "claude-opus-5-5");
+    assert.equal(parsed401.ok, false);
+    assert.equal(parsed401.unavailableReason, "authentication failed (401)");
+    assert.equal(
+      classifyFailoverDecision({ unavailableReason: parsed401.unavailableReason }).shouldFailover,
+      true,
+      "authentication failed (401) must match AUTH_UNAVAILABLE_RE and trigger failover even without apiError/stderr",
+    );
+
+    // 403 permission denied must NOT trigger failover.
+    const claude403Stream = [
+      claudeInit,
+      JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 403, usage: {}, modelUsage: {} }),
+    ].join("\n");
+    const parsed403 = parseClaudeVisualJudgeStream(claude403Stream, "", "claude-opus-5-5");
+    assert.equal(parsed403.unavailableReason, "permission denied (403)");
+    assert.equal(classifyFailoverDecision({ unavailableReason: parsed403.unavailableReason, apiError: parsed403.apiError }).shouldFailover, false);
+
+    // 2. Claude 429 / 401 / 5xx transport error classification across ALL 4 branches:
+    // invalid-JSONL, no-init, no-result, error-result.
+    const transportCases = [
+      { kind: "429", status: 429, stderr: "HTTP 429 rate limit exceeded", reasonRe: /429|usage limit/i },
+      { kind: "401", status: 401, stderr: "HTTP 401 OAuth token has expired", reasonRe: /authentication failed \(401\)/i },
+      { kind: "503", status: 503, stderr: "HTTP 503 Service Unavailable", reasonRe: /Claude error \(503\)/i },
+    ];
+    for (const tc of transportCases) {
+      const branches = [
+        { name: "invalid-jsonl", stdout: "not valid json", stderr: tc.stderr },
+        { name: "invalid-jsonl-stdout-text", stdout: tc.stderr, stderr: "" },
+        { name: "no-init", stdout: "", stderr: tc.stderr },
+        {
+          name: "no-init-with-result",
+          stdout: JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: tc.status, usage: {}, modelUsage: {} }),
+          stderr: "",
+        },
+        { name: "no-result", stdout: claudeInit, stderr: tc.stderr },
+        {
+          name: "error-result-by-status",
+          stdout: [claudeInit, JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: tc.status, usage: {}, modelUsage: {} })].join("\n"),
+          stderr: "",
+        },
+        {
+          name: "error-result-by-text",
+          stdout: [claudeInit, JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, result: tc.stderr, usage: {}, modelUsage: {} })].join("\n"),
+          stderr: "",
+        },
+      ];
+      for (const b of branches) {
+        const res = parseClaudeVisualJudgeStream(b.stdout, b.stderr, "claude-opus-5-5");
+        assert.equal(res.ok, false, `Claude ${tc.kind} ${b.name}`);
+        assert.match(res.unavailableReason ?? "", tc.reasonRe, `Claude ${tc.kind} ${b.name}: got "${res.unavailableReason}"`);
+        assert.equal(
+          classifyFailoverDecision({ unavailableReason: res.unavailableReason }).shouldFailover,
+          true,
+          `Claude ${tc.kind} ${b.name} must trigger failover`,
+        );
+      }
+    }
+
+    // Claude security refusal BEFORE invalid-JSONL + 429/401/503 stderr must still refuse fail-closed.
+    const claudeRefusedPlusNoise = [
+      JSON.stringify({ type: "system", subtype: "init", apiKeySource: "env", tools: ["StructuredOutput"], mcp_servers: [] }),
+      "not-valid-jsonl",
+    ].join("\n");
+    const refusedParsed = parseClaudeVisualJudgeStream(claudeRefusedPlusNoise, "HTTP 401 token expired", "claude-opus-5-5");
+    assert.match(refusedParsed.unavailableReason ?? "", /^refused:/);
+    assert.equal(classifyFailoverDecision({ unavailableReason: refusedParsed.unavailableReason, stderr: "HTTP 401 token expired" }).shouldFailover, false);
+
+    // 3. Gemini 429 / 401 / 5xx transport error classification across ALL 4 branches:
+    // invalid-JSONL, no-init, no-result, error-result.
+    const geminiCases = [
+      { kind: "429", stderr: "HTTP 429 rate limit exceeded", reasonRe: /429|rate limited/i },
+      { kind: "401", stderr: "HTTP 401 token expired", reasonRe: /authentication required/i },
+      { kind: "502", stderr: "502 Bad Gateway", reasonRe: /service unavailable \(502\)/i },
+    ];
+    for (const gc of geminiCases) {
+      const branches = [
+        { name: "invalid-jsonl", stdout: "not valid json", stderr: gc.stderr },
+        { name: "invalid-jsonl-stdout-text", stdout: gc.stderr, stderr: "" },
+        { name: "no-init", stdout: "", stderr: gc.stderr },
+        { name: "no-result", stdout: geminiInit, stderr: gc.stderr },
+        {
+          name: "error-result",
+          stdout: [geminiInit, JSON.stringify({ event: "result", result: { status: "ERROR", error: gc.stderr } })].join("\n"),
+          stderr: "",
+        },
+      ];
+      for (const b of branches) {
+        const res = parseGeminiVisualJudgeStream(b.stdout, b.stderr, "gemini-4-neon", tiles, "/tmp/w");
+        assert.equal(res.ok, false, `Gemini ${gc.kind} ${b.name}`);
+        assert.match(res.unavailableReason ?? "", gc.reasonRe, `Gemini ${gc.kind} ${b.name}: got "${res.unavailableReason}"`);
+        assert.equal(
+          classifyFailoverDecision({ unavailableReason: res.unavailableReason }).shouldFailover,
+          true,
+          `Gemini ${gc.kind} ${b.name} must trigger failover`,
+        );
+      }
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -1194,6 +1606,75 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
     assert.equal(budgetRouted.status, "pass");
     assert.equal(budgetRouted.provider, "gemini");
     assert.equal(budgetRouted.fallbackUsed, false);
+
+    // 7. End-to-end Claude 401 auth-expiry and 503 outage automatically fail over to Gemini Neon high.
+    for (const errCase of [
+      {
+        label: "Claude 401 auth expiry",
+        stdout: [
+          JSON.stringify({ type: "system", subtype: "init", apiKeySource: "none", tools: ["StructuredOutput"], mcp_servers: [] }),
+          JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: true, api_error_status: 401, result: "OAuth token has expired", usage: {}, modelUsage: {} }),
+        ].join("\n"),
+        stderr: "",
+        reasonRe: /authentication failed \(401\)/i,
+      },
+      {
+        label: "Claude 503 no-result outage",
+        stdout: JSON.stringify({ type: "system", subtype: "init", apiKeySource: "none", tools: ["StructuredOutput"], mcp_servers: [] }),
+        stderr: "HTTP 503 Service Unavailable",
+        reasonRe: /Claude error \(503\)/i,
+      },
+    ]) {
+      const res = await runVisualJudge(baseInput, {
+        claudeRunner: async () => ({ stdout: errCase.stdout, stderr: errCase.stderr, exitCode: 1, timedOut: false }),
+        geminiRunner: async (req) => {
+          const fakeTiles = req.stagedTiles.map((t) => `/tmp/staged/${t.fileName}`);
+          return {
+            stdout: makeGeminiSuccessStream(fakeTiles, passVerdict, { model: req.model }),
+            stderr: "",
+            exitCode: 0,
+            timedOut: false,
+            allowedTilePaths: fakeTiles,
+            workDir: "/tmp/staged",
+          };
+        },
+      });
+      assert.equal(res.status, "pass", errCase.label);
+      assert.equal(res.provider, "gemini", errCase.label);
+      assert.equal(res.fallbackUsed, true, errCase.label);
+      assert.equal(res.fallbackFrom, "claude", errCase.label);
+      assert.match(res.fallbackReason ?? "", errCase.reasonRe, errCase.label);
+    }
+
+    // 8. End-to-end runVisualJudge with defaultGeminiVisualJudgeRunner using relative tile paths succeeds via forwarded workDir.
+    const relEndToEndSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = () => true;
+      queueMicrotask(() => {
+        child.stdout.end(
+          [
+            JSON.stringify({ event: "init", init: { model: "gemini-4-neon", agent: GEMINI_VISUAL_JUDGE_AGENT, permission_mode: "request-review" } }),
+            JSON.stringify({ event: "step_update", step_update: { step_index: 1, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { Path: "tiles/tile-001.png" } } } }),
+            JSON.stringify({ event: "step_update", step_update: { step_index: 2, state: "DONE", step_type: "tool", tool_name: "read_file", tool_info: { name: "read_file", parameters: { path: "tiles/tile-002.png" } } } }),
+            JSON.stringify({ event: "result", result: { status: "SUCCESS", response: JSON.stringify(passVerdict), num_turns: 1 } }),
+          ].join("\n") + "\n",
+        );
+        child.stderr.end("");
+        child.emit("close", 0);
+      });
+      return child;
+    };
+    const relEndToEnd = await runVisualJudge(baseInput, {
+      model: "gemini-4-neon",
+      geminiRunner: defaultGeminiVisualJudgeRunner({ agyBin: "/fake/agy", spawn: relEndToEndSpawn, skipSettingsPreflight: true }),
+    });
+    assert.equal(relEndToEnd.status, "pass");
+    assert.equal(relEndToEnd.provider, "gemini");
+    assert.equal(relEndToEnd.inspectedTileCount, 2);
   });
 
   it("supports plan, gate, diff, and run CLI subcommands safely and rejects symlinks/unknown flags", async () => {
