@@ -18,8 +18,14 @@
 
 - Local `node --test scripts/work-queue.test.mjs`: 32 pass, 0 fail (before the sandbox rule hook stopped further local runs).
 - `node scripts/check.mjs --room`: `Cookbook check passed.`
+- Independent non-author semantic audit of the recipe edit: 0 HIGH/MEDIUM, 1 LOW (say overlapped `in-progress` items hold no lane either), fixed; then only this recipe's manifest entry was refreshed. `context-density-check --strict`: `drift_or_new=0`.
 - Depot sandbox full suite and PR checks: see the PR.
 
 ## Outstanding / dead ends
 
 - None.
+
+## Evidence
+
+- Tests: `scripts/work-queue.test.mjs` (`work-queue.mjs .git-suffix repository guard`, `work-queue.mjs waiting board claims and activeLanes`, `work-queue.mjs safe atomic I/O`).
+- Release log: `~/.local/share/claude-cookbook/evidence/release-2026-12-10-work-queue-repo-guard-waiting-lanes.log`.
