@@ -277,6 +277,9 @@ test("setup: marks the folder and writes the same words for the three agents; re
   assert.deepEqual([setup(work).ok, existsSync(join(work, "CLAUDE.md"))], [false, false]);
   const empty = tmp(t, "intake-empty-");
   assert.equal(setup(empty).ok, true, "an empty folder is fine");
+  const file = join(tmp(t, "intake-file-"), "notes.txt");
+  writeFileSync(file, "x");
+  assert.match(setup(file).why, /not a folder/, "a file is refused, never a crash");
   const repo = tmp(t, "intake-repo-");
   mkdirSync(join(repo, ".git"));
   assert.match(setup(join(repo, "docs", "inbox")).why, /git checkout/);

@@ -260,7 +260,7 @@ export const INBOX_TEXT = [
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");
-export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists = existsSync, list = readdirSync } = {}) {
+export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists = existsSync, list = readdirSync, isFolder = (p) => statSync(p).isDirectory() } = {}) {
   if (typeof folder !== "string" || !isAbsolute(folder)) return { ok: false, why: "setup takes the Inbox folder's absolute path" };
   // Inside any checkout (the folder or a parent holds .git) it would turn part of a project into the Inbox.
   if (inCheckout(folder, exists)) return { ok: false, why: "that folder is in a git checkout: the Inbox is a folder of its own, not a project's" };
@@ -268,6 +268,7 @@ export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists
   // folder it marked holds its own, older words included: a re-run brings them up to date.
   // A folder it did not mark must be missing or empty: a CLAUDE.md in a parent of projects (such
   // as ~/work) would reach every chat below it.
+  if (exists(folder) && !isFolder(folder)) return { ok: false, why: "that path is not a folder: pick an empty or new folder for the Inbox" };
   if (!exists(join(folder, MARKER)) && exists(folder) && list(folder).length > 0) return { ok: false, why: "that folder is not empty: pick an empty or new folder for the Inbox" };
   mkdir(folder, { recursive: true });
   const written = [];
