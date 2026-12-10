@@ -76,7 +76,8 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     // The brief check keeps no state, so no session id can switch it off.
     if (event === "PreToolUse") return decideLaunch({ input, env, intakeDir: io.isIntakeDir(cwd) });
     const session = str(input?.session_id);
-    if (!/^[A-Za-z0-9_-]{1,80}$/.test(session)) return null;
+    // The record's file name is a hash of the id (hooks/intake.mjs), so any id up to 500 characters works.
+    if (session === "" || session.length > 500) return null;
     if (event === "UserPromptSubmit") {
       const state = io.readState(session);
       if (typeof state.at === "number") return null;

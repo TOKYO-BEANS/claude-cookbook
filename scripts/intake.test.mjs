@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -350,7 +350,8 @@ test("hook, one call: the state is kept per session, and an error of its own sto
   assert.equal(first.hookSpecificOutput.additionalContext, INTAKE_NOTE);
   assert.equal(hook({ input: prompt({ cwd: "/w/inbox" }), env: T3, now: NOW + 1, io }), null);
   assert.equal(hook({ input: prompt({ session_id: "s2" }), env: T3, now: NOW, io }).hookSpecificOutput.additionalContext, FAST_NOTE);
-  assert.equal(hook({ input: prompt({ session_id: "../x" }), env: T3, now: NOW, io }), null);
+  assert.equal(hook({ input: prompt({ session_id: "../x" }), env: T3, now: NOW, io }).hookSpecificOutput.additionalContext, FAST_NOTE, "an id of any form is heard");
+  assert.equal(hook({ input: prompt({ session_id: "" }), env: T3, now: NOW, io }), null);
   assert.equal(hook({ input: launch("nope"), env: T3, now: NOW, io }).hookSpecificOutput.permissionDecision, "deny");
   assert.equal(hook({ input: launch("nope", {}), env: { ...T3, CLAUDE_PROJECT_DIR: "/w/shop" }, now: NOW, io }), null, "the chat's project folder decides, not a later cd");
   assert.equal(hook({ input: prompt({ session_id: "s3" }), env: T3, now: NOW, io: { readState: () => { throw new Error("x"); } } }), null);
@@ -373,7 +374,8 @@ test("hook file: in a marked folder it prints the Inbox note once, then nothing;
   const first = call(prompt({ session_id: "live1", cwd: inbox }));
   assert.equal(first.status, 0);
   assert.equal(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, INTAKE_NOTE);
-  assert.ok(existsSync(join(home, ".local", "share", "claude-cookbook", "intake", "sessions", "live1.json")));
+  const sessions = join(home, ".local", "share", "claude-cookbook", "intake", "sessions");
+  assert.deepEqual(readdirSync(sessions).map((n) => /^[0-9a-f]{40}\.json$/.test(n)), [true], "one record, named by a hash");
   assert.deepEqual([call(prompt({ session_id: "live1", cwd: inbox })).stdout, call("not json").stdout, call("not json").status], ["", "", 0]);
   const denied = call({ ...launch("do the thing"), session_id: "live1", cwd: inbox });
   assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, "deny");

@@ -6,6 +6,7 @@
 // ~/.local/share/claude-cookbook/intake (that a session was told, never a message), and never
 // fails a session: whatever goes wrong here, the message or the tool call goes ahead.
 import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -14,7 +15,8 @@ let out = null;
 try {
   const input = JSON.parse(readFileSync(0, "utf8"));
   const dir = join(homedir(), ".local", "share", "claude-cookbook", "intake", "sessions");
-  const file = (session) => join(dir, `${session}.json`);
+  // Named by a hash of the session id: any id works, and none can name a path.
+  const file = (session) => join(dir, `${createHash("sha256").update(String(session)).digest("hex").slice(0, 40)}.json`);
   const readState = (session) => {
     try {
       const saved = JSON.parse(readFileSync(file(session), "utf8"));
@@ -25,7 +27,7 @@ try {
   };
   // A later message of a told session ends here, before the library (and the model budget it
   // reads for nothing) loads.
-  const told = input?.hook_event_name === "UserPromptSubmit" && /^[A-Za-z0-9_-]{1,80}$/.test(String(input?.session_id)) && typeof readState(input.session_id).at === "number";
+  const told = input?.hook_event_name === "UserPromptSubmit" && typeof input?.session_id === "string" && input.session_id !== "" && input.session_id.length <= 500 && typeof readState(input.session_id).at === "number";
   if (!told) {
     const { isIntakeDir, run } = await import("./intake-lib.mjs");
     const writeState = (session, state) => {
