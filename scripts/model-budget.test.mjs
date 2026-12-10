@@ -717,7 +717,8 @@ const runHook = (home, input, { cache = live(), cachedAt = Date.now(), signedIn 
 
 test("hook: a session start gets the advice and no usage figures, times or counts", (t) => {
   const home = tmp(t);
-  const r = runHook(home, { hook_event_name: "SessionStart", session_id: "s-1" }, { cache: live({ grants: [grant({ id: "g9" })] }) });
+  const far = new Date(Date.now() + 20 * 24 * HOUR).toISOString();
+  const r = runHook(home, { hook_event_name: "SessionStart", session_id: "s-1" }, { cache: live({ grants: [grant({ id: "g9", ends_at: far })] }) });
   assert.equal(r.status, 0);
   assert.equal(r.context.hookEventName, "SessionStart");
   const text = r.context.additionalContext;
