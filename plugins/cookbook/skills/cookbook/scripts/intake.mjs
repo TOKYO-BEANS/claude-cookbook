@@ -40,7 +40,17 @@ const inside = (dir, root) => {
 export function isIntakeDir(cwd, { home = homedir(), exists = existsSync } = {}) {
   if (typeof cwd !== "string" || !isAbsolute(cwd)) return false;
   const dir = resolve(cwd);
-  return inside(dir, join(home, ".t3", "scratch")) || exists(join(dir, MARKER));
+  if (inside(dir, join(home, ".t3", "scratch"))) return true;
+  // A marker inside a checkout (committed by a repository, ours or not) marks nothing: setup
+  // never writes one there, and a project chat must never be told to change no file.
+  return exists(join(dir, MARKER)) && !inCheckout(dir, exists);
+}
+// Does the folder or any parent hold .git (a folder, or a worktree's file)?
+function inCheckout(folder, exists) {
+  for (let dir = resolve(folder); ; dir = dirname(dir)) {
+    if (exists(join(dir, ".git"))) return true;
+    if (dirname(dir) === dir) return false;
+  }
 }
 
 // What t3_thread_launch and t3_thread_configure take as `modelSelection`, from one of the
@@ -76,7 +86,8 @@ function waiting({ fit, decision, why, anyModel = false }) {
 // neon job from a Claude intake starts as an Opus chat in the owning project's worktree whose
 // first step is the takeover on its own checkout, where the gate runs the start check.
 // A chat that is not Claude, started by a chat that is not Claude: no hook checks that start.
-const START_CHECK = "First action: run `node <cookbook skill folder>/scripts/codex-start-check.mjs <repository> <this folder>`; stop on exit code 1.";
+// The check takes the repository's plain name (codex-start-check.mjs, plainRepoName), never owner/name.
+export const startCheckLine = (repo) => `First action: run \`node <cookbook skill folder>/scripts/codex-start-check.mjs ${String(repo).split("/").pop()} <this folder>\`; stop on exit code 1.`;
 export function planLaunch({ fit, decision, provider = "claude", repo, base = WORKTREE.baseRef, claudeOnly = false }) {
   if (!FITS.includes(fit)) return { action: "error", why: `--fit is one of ${FITS.join(", ")}` };
   if (!REPO.test(String(repo))) return { action: "error", why: "--repo is TOKYO-BEANS/<name>: a job no repository of ours owns is answered in the intake chat" };
@@ -94,7 +105,7 @@ export function planLaunch({ fit, decision, provider = "claude", repo, base = WO
     // The new chat keeps this chat's model: from an intake that is not Claude it is not Claude
     // either, and no hook checks that start, so the brief does.
     const other = provider === "other";
-    return { action: "launch", fit, modelSelection: null, workspaceStrategy, relay: null, startCheck: other, brief: [...head, fitLine(fit, "this chat's model (budget unknown)", null), ...(other ? [START_CHECK] : [])], why: "model budget unknown: the launch names no model, so the new chat keeps this chat's" };
+    return { action: "launch", fit, modelSelection: null, workspaceStrategy, relay: null, startCheck: other, brief: [...head, fitLine(fit, "this chat's model (budget unknown)", null), ...(other ? [startCheckLine(repo)] : [])], why: "model budget unknown: the launch names no model, so the new chat keeps this chat's" };
   }
   const by = isObject(decision.byFit) ? decision.byFit : {};
   if (claudeOnly) {
@@ -120,7 +131,7 @@ export function planLaunch({ fit, decision, provider = "claude", repo, base = WO
   if (!runs) return waiting({ fit, decision, anyModel: true, why: "no model has capacity for this fit now" });
   // A chat that is not Claude starts Gemini itself; no hook checks that start, so the brief does.
   const direct = family(runs) === "gemini";
-  return { action: "launch", fit, modelSelection: selection(runs), workspaceStrategy, relay: null, startCheck: direct, brief: [...head, fitLine(fit, runs.label, null), ...(direct ? [START_CHECK] : [])], why: target ? (decision.why ?? "") : "Claude has no capacity now: failover to Gemini for our own repository" };
+  return { action: "launch", fit, modelSelection: selection(runs), workspaceStrategy, relay: null, startCheck: direct, brief: [...head, fitLine(fit, runs.label, null), ...(direct ? [startCheckLine(repo)] : [])], why: target ? (decision.why ?? "") : "Claude has no capacity now: failover to Gemini for our own repository" };
 }
 
 // A chat the owner started inside a project that owns the job: stay unless the model clearly
@@ -233,10 +244,7 @@ export const INBOX_TEXT = [
 export function setup(folder, { mkdir = mkdirSync, write = writeFileSync, exists = existsSync, read = (p) => readFileSync(p, "utf8") } = {}) {
   if (typeof folder !== "string" || !isAbsolute(folder)) return { ok: false, why: "setup takes the Inbox folder's absolute path" };
   // Inside any checkout (the folder or a parent holds .git) it would turn part of a project into the Inbox.
-  for (let dir = resolve(folder); ; dir = dirname(dir)) {
-    if (exists(join(dir, ".git"))) return { ok: false, why: "that folder is in a git checkout: the Inbox is a folder of its own, not a project's" };
-    if (dirname(dir) === dir) break;
-  }
+  if (inCheckout(folder, exists)) return { ok: false, why: "that folder is in a git checkout: the Inbox is a folder of its own, not a project's" };
   // Never replace instruction files it did not write (such as a home folder's global rules).
   for (const name of INBOX_FILES) {
     const path = join(folder, name);

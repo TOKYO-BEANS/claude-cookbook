@@ -4,7 +4,7 @@ Per machine running T3 Code (each has own project list). Job rules: [intake](int
 
 ## Inbox project (once per machine)
 
-1. `node <skill folder>/scripts/intake.mjs setup <absolute folder>` (e.g. `~/work/inbox` on spine, `~/Desktop/inbox` on laptop): writes marker `.cookbook-intake` + `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` (same words, so any provider starting there dispatches); overwrites those 4 files. Refuses a folder holding `.git`; pick one outside any repo (why: Inbox is no project's folder).
+1. `node <skill folder>/scripts/intake.mjs setup <absolute folder>` (e.g. `~/work/inbox` on spine, `~/Desktop/inbox` on laptop): writes marker `.cookbook-intake` + `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` (same words, so any provider starting there dispatches). Refuses a folder inside any checkout & 1 whose instruction file holds other words; pick an empty folder outside any repo (why: Inbox is no project's folder; a marker inside a checkout is ignored).
 2. `t3_project_create`: `title: "Inbox"`, `workspaceRoot` = that folder (NO `defaultModelSelection` here: create rejects it).
 3. `t3_project_update`: `defaultModelSelection` = Opus high (`{ provider: "claudeAgent", instanceId: "claudeAgent", model: <newest Opus>, options: { effort: "high" } }`; why: dispatch is standard-fit work, & a fixed default means no dropdown), `pinned: true`, `projectIcon: { kind: "lucide", name: "inbox", color: "blue" }`.
 4. Other machine: same 3 steps w/ its `environmentId` ([parallel-chats](parallel-chats.md) cross-machine launch for step 1).

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ATTACH_LIMITS, BRIEF_PARTS, INBOX_FILES, INBOX_TEXT, MARKER, WORKTREE, isIntakeDir, lintBrief, listAttachments, planHere, planLaunch, run, selection, setup } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
 import { DEFAULT_MODELS, FITS, decide } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { plainRepoName } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
 import { FAST_NOTE, INTAKE_NOTE, decideLaunch, decidePrompt, run as hook } from "../plugins/cookbook/hooks/intake-lib.mjs";
 
 const M = DEFAULT_MODELS;
@@ -80,6 +81,13 @@ test("planLaunch: an unknown budget names no model, and wrong input is an error"
   const blind = planLaunch({ fit: "standard", decision: null, provider: "other", repo: REPO });
   assert.deepEqual([blind.action, blind.modelSelection, blind.startCheck], ["launch", null, true]);
   assert.ok(blind.brief.some((l) => l.startsWith("First action:") && l.includes("codex-start-check.mjs")));
+  // The printed check runs as written: its repository argument is the plain name the check accepts.
+  const fail = planLaunch({ fit: "standard", decision: { byFit: { standard: M.gemini, hard: M.gemini, neon: M.gemini }, why: "test" }, provider: "other", repo: REPO });
+  for (const p of [blind, fail]) {
+    const line = p.brief.find((l) => l.startsWith("First action:"));
+    const args = /codex-start-check\.mjs (\S+) (\S+)`/.exec(line);
+    assert.deepEqual([args[1], plainRepoName(args[1]), args[2]], ["example-shop", true, "<this"], line);
+  }
   for (const bad of [{ fit: "big", repo: REPO }, { fit: "hard", repo: "someone/else" }, { fit: "hard", repo: "TOKYO-BEANS/a b" }, { fit: "hard", repo: REPO, base: "main" }, { fit: "hard", repo: REPO, provider: "codex" }, { fit: "hard" }]) {
     assert.equal(planLaunch({ decision: decisionOf(STATES[0]), ...bad }).action, "error", JSON.stringify(bad));
   }
@@ -209,6 +217,10 @@ test("isIntakeDir: the scratch space and a marked folder, never a folder below o
   assert.equal(isIntakeDir("/home/x/.t3/worktrees/repo/a", io), false);
   assert.equal(isIntakeDir("/home/x/work/inbox", io), true);
   assert.equal(isIntakeDir("/home/x/work/inbox/", io), true);
+  // A marker a repository committed marks nothing: a checkout is a project, never the Inbox.
+  const repoIo = { home: "/home/x", exists: (p) => p === "/home/x/src/app/.cookbook-intake" || p === "/home/x/src/app/.git" || p === "/home/x/src/mono/sub/.cookbook-intake" || p === "/home/x/src/mono/.git" };
+  assert.equal(isIntakeDir("/home/x/src/app", repoIo), false);
+  assert.equal(isIntakeDir("/home/x/src/mono/sub", repoIo), false);
   assert.equal(isIntakeDir("/home/x/work/inbox/sub", io), false);
   assert.equal(isIntakeDir("/home/x/work/shop", io), false);
   assert.equal(isIntakeDir("relative/path", io), false);

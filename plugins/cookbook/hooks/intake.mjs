@@ -32,7 +32,10 @@ try {
       mkdirSync(dir, { recursive: true });
       writeFileSync(file(session), JSON.stringify(state));
       const now = Date.now();
-      for (const name of readdirSync(dir).slice(0, 5000)) {
+      // At most 5000 a call, from a random place, so every file is reached in time.
+      const names = readdirSync(dir);
+      const from = Math.floor(Math.random() * Math.max(names.length, 1));
+      for (const name of [...names.slice(from), ...names.slice(0, from)].slice(0, 5000)) {
         const path = join(dir, name);
         try {
           if (name.endsWith(".json") && now - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { force: true });
