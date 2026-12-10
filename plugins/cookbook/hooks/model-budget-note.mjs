@@ -60,15 +60,42 @@ try {
       }
     } else {
       const d = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models });
-      // Every input of the advice text is in the key, so a change of advice is always said.
-      // Extra fields are appended only when failover or a non-default newest-sibling slug applies.
+      // Every input of the advice text is in the key, so a change of advice is always said,
+      // and unmentioned families never trigger spurious "Model budget changed" notices.
       const base = [d.model, d.redeem?.id ?? "", d.wait?.until ?? "", d.held ? "held" : ""];
-      const defSlug = DEFAULT_MODELS[d.model]?.model;
-      const modelSlug = models[d.model]?.model;
-      const customSlug = modelSlug && modelSlug !== defSlug ? modelSlug : "";
-      const redeemOpus = d.redeem && !d.held && models.opus.model !== DEFAULT_MODELS.opus.model ? `opus:${models.opus.model}` : "";
+      const fableFlag = d.redeem ? d.fable?.afterRedeem : d.fable?.available;
+      const fableState = d.model !== "wait" && d.model !== "gemini" ? (fableFlag ? "fable-ok" : "fable-cap") : "";
+      const gemState = !d.redeem && d.model !== "wait" && d.model !== "gemini" && d.gemini?.available === true ? "gem-ok" : "";
+      const shownFamilies = new Set();
+      if (d.redeem) {
+        if (!d.held) shownFamilies.add("opus");
+        if (d.model !== "wait") {
+          if (d.fable?.afterRedeem) {
+            shownFamilies.add("fable");
+            shownFamilies.add("opus");
+          } else {
+            shownFamilies.add(d.model);
+          }
+        }
+      } else if (d.model === "gemini") {
+        shownFamilies.add("gemini");
+      } else if (d.model !== "wait") {
+        shownFamilies.add("opus");
+        if (d.fable?.available) shownFamilies.add("fable");
+        if (!d.failover && d.gemini?.available === true) shownFamilies.add("gemini");
+      }
+      const customSlugs = ["opus", "fable", "gemini"]
+        .filter((k) => shownFamilies.has(k) && models[k]?.model && models[k].model !== DEFAULT_MODELS[k].model)
+        .map((k) => `${k}:${models[k].model}`);
       const redeemKind = d.redeem ? `kind:${d.redeem.kind}` : "";
-      const extra = [!d.redeem && d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "", customSlug, redeemOpus, redeemKind, d.model === "wait" && d.gemini?.drained ? "both" : ""].filter(Boolean);
+      const extra = [
+        fableState,
+        gemState,
+        !d.redeem && d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "",
+        ...customSlugs,
+        redeemKind,
+        d.model === "wait" && d.gemini?.drained ? "both" : "",
+      ].filter(Boolean);
       const key = [...base, ...extra].join("|");
       const said = advice(d, models);
       const resets = r.usage.resetsRead === true;

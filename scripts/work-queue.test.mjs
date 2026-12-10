@@ -308,6 +308,24 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     assert.equal(lane2.model, "gemini-5-neon");
     assert.equal(lane2.codexStartCheckRequired, true);
 
+    // Fit-first on-pace payload (decision.claude.model="opus" + decision.fable.available=true):
+    // Claude runs standard Opus on lanes 0-1, Gemini takes fan-out at activeLanes>=2
+    const fitFirstOnPace = interpretBudget({
+      source: "live",
+      decision: {
+        fit: "standard",
+        model: "opus",
+        held: false,
+        why: "standard fit; Fable is on pace for hard jobs",
+        fable: { available: true, afterRedeem: true, why: "Fable is on pace", target: { providerInstanceId: "claudeAgent", model: "claude-fable-5-2", label: "Fable 5.2 high", options: { effort: "high" } } },
+        claude: { model: "opus", available: true, why: "standard fit; Fable is on pace for hard jobs", target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } } },
+        gemini: { available: true, drained: false, why: "Gemini has capacity", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
+      },
+    });
+    assert.equal(selectTeammate(item, fitFirstOnPace, 1).teammate, "claude");
+    assert.equal(selectTeammate(item, fitFirstOnPace, 1).model, "claude-opus-5-5");
+    assert.equal(selectTeammate(item, fitFirstOnPace, 2).teammate, "gemini");
+
     // Opus (ahead of pace): Claude leads at activeLanes=0, Gemini fans out at activeLanes>=1
     const opusBudget = interpretBudget({
       source: "live",
@@ -315,6 +333,7 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
         model: "opus",
         held: false,
         why: "ahead of pace",
+        fable: { available: false, afterRedeem: false, why: "Fable is ahead of pace", target: null },
         claude: { model: "opus", available: true, why: "ahead of pace", target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } } },
         gemini: { available: true, drained: false, why: "Gemini has capacity", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
       },

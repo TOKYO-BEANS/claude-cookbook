@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MODELS, RULES, advice, decide, geminiStatus, line, parseAntigravity, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { DEFAULT_MODELS, FITS, RULES, advice, decide, geminiStatus, line, parseAntigravity, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/model-budget-note.mjs", import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL("../plugins/cookbook/hooks/hooks.json", import.meta.url));
@@ -34,7 +34,8 @@ const raw = ({ week = 37, fable = 59, session = null, grants = null, credits = f
 });
 const grant = (over = {}) => ({ id: "g1", resets_left: 1, ends_at: "2026-12-10T22:00:00Z", paused: false, usable_now: true, clears: ["seven_day"], gives_back_weekly: true, ...over });
 const usage = (opts) => parseUsage(raw(opts));
-const pick = (opts, now = NOW) => decide(usage(opts), now);
+const pick = (opts, now = NOW, extra = {}) => decide(usage(opts), now, extra);
+const pickHard = (opts, now = NOW, extra = {}) => decide(usage(opts), now, { ...extra, fit: "hard" });
 
 const tmp = (t) => {
   const dir = mkdtempSync(join(tmpdir(), "model-budget-"));
@@ -79,32 +80,51 @@ test("parseUsage keeps only grants that can be used now, with their kind", () =>
   assert.equal(u.grants[0].endsAt, Date.parse("2026-12-10T22:00:00Z"));
 });
 
-test("on pace: Fable", () => {
+test("on pace: default standard fit picks Opus while Fable is available for hard jobs", () => {
   const d = pick();
-  assert.equal(d.model, "fable");
+  assert.equal(d.fit, "standard");
+  assert.equal(d.model, "opus");
+  assert.equal(d.target.model, "claude-opus-5-5");
+  assert.equal(d.fable.available, true);
+  assert.equal(d.fable.afterRedeem, true);
+  assert.equal(d.fable.target.model, "claude-fable-5-2");
+  assert.equal(d.byFit.standard.model, "claude-opus-5-5");
+  assert.equal(d.byFit.hard.model, "claude-fable-5-2");
+  assert.equal(d.byFit.neon.model, "claude-opus-5-5");
   assert.equal(d.redeem, null);
   assert.equal(d.wait, null);
   assert.equal(Math.round(d.pace), 58);
+
+  const hard = pickHard();
+  assert.equal(hard.fit, "hard");
+  assert.equal(hard.model, "fable");
+  assert.equal(hard.target.model, "claude-fable-5-2");
 });
 
-test("Fable ahead of pace by more than the margin: Opus, and back to Fable inside it", () => {
-  assert.equal(pick({ fable: 70 }).model, "opus");
-  assert.equal(pick({ fable: 68 }).model, "fable");
+test("Fable ahead of pace by more than the margin: Fable guardrail active (Opus), and back to Fable for hard inside it", () => {
+  assert.equal(pickHard({ fable: 70 }).model, "opus");
+  assert.equal(pick({ fable: 70 }).fable.available, false);
+  assert.equal(pick({ fable: 70 }).byFit.hard.model, "claude-opus-5-5");
+  assert.equal(pickHard({ fable: 68 }).model, "fable");
+  assert.equal(pick({ fable: 68 }).fable.available, true);
 });
 
 test("the week ahead of pace: Opus, whatever Fable has left", () => {
-  assert.equal(pick({ week: 70, fable: 20 }).model, "opus");
+  assert.equal(pickHard({ week: 70, fable: 20 }).model, "opus");
+  assert.equal(pick({ week: 70, fable: 20 }).fable.available, false);
 });
 
 test("Fable nearly spent: Opus, so a turn is never held on the Fable limit", () => {
   assert.equal(RULES.fableSwitch, 90);
-  assert.equal(pick({ week: 50, fable: 90 }, at(10)).model, "opus");
-  assert.equal(pick({ week: 50, fable: 89 }, at(10)).model, "fable");
+  assert.equal(pickHard({ week: 50, fable: 90 }, at(10)).model, "opus");
+  assert.equal(pick({ week: 50, fable: 90 }, at(10)).fable.available, false);
+  assert.equal(pickHard({ week: 50, fable: 89 }, at(10)).model, "fable");
+  assert.equal(pick({ week: 50, fable: 89 }, at(10)).fable.available, true);
 });
 
-test("no separate Fable limit reported: Fable, by the week's pace alone", () => {
-  assert.equal(pick({ fable: null }).model, "fable");
-  assert.equal(pick({ fable: null, week: 70 }).model, "opus");
+test("no separate Fable limit reported: Fable available for hard by the week's pace alone", () => {
+  assert.equal(pickHard({ fable: null }).model, "fable");
+  assert.equal(pickHard({ fable: null, week: 70 }).model, "opus");
 });
 
 test("the week spent with nothing banked: wait for the weekly reset", () => {
@@ -120,19 +140,27 @@ test("the session window spent: wait for it, not for the week", () => {
   assert.equal(d.wait.until, NOW + 3 * HOUR);
 });
 
-test("a banked Fable reset lifts the pace rule: spend Fable first", () => {
-  assert.equal(pick({ fable: 75, grants: [grant()] }).model, "fable");
-  assert.equal(pick({ fable: 75, grants: [grant()] }).redeem, null);
+test("a banked Fable reset lifts the pace rule: Fable stays available for hard jobs", () => {
+  assert.equal(pickHard({ fable: 75, grants: [grant()] }).model, "fable");
+  assert.equal(pickHard({ fable: 75, grants: [grant()] }).redeem, null);
+  assert.equal(pick({ fable: 75, grants: [grant()] }).fable.available, true);
+  assert.equal(pick({ fable: 75, grants: [grant()] }).model, "opus");
 });
 
 test("a Fable reset is redeemed when the Fable share is spent, with time left to use it", () => {
-  const d = pick({ week: 60, fable: 96, grants: [grant()] });
+  const d = pickHard({ week: 60, fable: 96, grants: [grant()] });
   assert.deepEqual(d.redeem, { id: "g1", kind: "fable" });
   assert.equal(d.model, "fable");
+  const std = pick({ week: 60, fable: 96, grants: [grant()] });
+  assert.deepEqual(std.redeem, { id: "g1", kind: "fable" });
+  assert.equal(std.model, "opus");
+  assert.equal(std.fable.available, false);
+  assert.equal(std.fable.afterRedeem, true);
+  assert.equal(std.fable.target, null);
 });
 
 test("a Fable reset is held when the weekly reset is close: Opus until then", () => {
-  const d = pick({ week: 60, fable: 96, grants: [grant()] }, at(11));
+  const d = pickHard({ week: 60, fable: 96, grants: [grant()] }, at(11));
   assert.equal(d.redeem, null);
   assert.equal(d.model, "opus");
 });
@@ -191,10 +219,16 @@ test("the smallest reset that clears the spent limit is chosen", () => {
 });
 
 test("the week spent but a reset to redeem: the model after it, not wait", () => {
-  const d = pick({ week: 99, fable: 100, grants: [grant()] });
+  const d = pickHard({ week: 99, fable: 100, grants: [grant()] });
   assert.equal(d.redeem.kind, "fable");
   assert.equal(d.model, "fable");
   assert.equal(d.wait, null);
+  const std = pick({ week: 99, fable: 100, grants: [grant()] });
+  assert.equal(std.redeem.kind, "fable");
+  assert.equal(std.model, "opus");
+  assert.equal(std.fable.available, false);
+  assert.equal(std.fable.afterRedeem, true);
+  assert.equal(std.wait, null);
 });
 
 test("usage credits switched on is a warning: a limit hit would be billed", () => {
@@ -202,10 +236,12 @@ test("usage credits switched on is a warning: a limit hit would be billed", () =
   assert.match(pick({ credits: true }).warn.join(" "), /usage credits are on/);
 });
 
-test("line says the reading, the model and the banked resets", () => {
+test("line says the reading, fit-first routing, and the banked resets", () => {
   const u = usage({ grants: [] });
   const text = line(u, decide(u, NOW), NOW, "UTC");
-  assert.equal(text, "Model budget (16 Nov 12:00): week 37% used, Fable 59% of its share, pace 58%; weekly reset Thu 19 Nov 10:00. Use Fable 5.2 high: Fable is on pace. Banked resets: none.");
+  assert.equal(text, "Model budget (16 Nov 12:00): week 37% used, Fable 59% of its share, pace 58%; weekly reset Thu 19 Nov 10:00. Fit-first: Opus 5.5 high (standard) or Fable 5.2 high (hard: Fable is on pace). Banked resets: none.");
+  const hardText = line(u, decide(u, NOW, { fit: "hard" }), NOW, "UTC");
+  assert.equal(hardText, "Model budget (16 Nov 12:00): week 37% used, Fable 59% of its share, pace 58%; weekly reset Thu 19 Nov 10:00. Use Fable 5.2 high: Fable is on pace. Banked resets: none.");
 });
 
 test("line: banked resets the reading does not hold are \"not read\", never \"none\"", () => {
@@ -224,8 +260,10 @@ test("line rounds a time to the nearest minute", () => {
 test("line names the reset to redeem and where", () => {
   const u = usage({ week: 60, fable: 96, grants: [grant()] });
   const text = line(u, decide(u, NOW), NOW, "UTC");
-  assert.match(text, /Redeem the Fable reset now \(T3 Code: Usage, Limits, Use reset\), then use Fable 5\.2 high/);
+  assert.match(text, /Redeem the Fable reset now \(T3 Code: Usage, Limits, Use reset\), then Fable 5\.2 high is available for hard jobs \(Opus 5\.5 high for standard work\)\./);
   assert.match(text, /Banked resets: 1 Fable \(expires 10 Dec\)\./);
+  const hardText = line(u, decide(u, NOW, { fit: "hard" }), NOW, "UTC");
+  assert.match(hardText, /Redeem the Fable reset now \(T3 Code: Usage, Limits, Use reset\), then use Fable 5\.2 high\./);
 });
 
 test("line for a wait names the time", () => {
@@ -516,8 +554,14 @@ test("readUsage: the list is used only in the readings T3 Code's file has it, an
     const r = await minute(n, options);
     const now = NOW + n * 60000 + 20000;
     assert.deepEqual([r.source, r.usage.grants, r.usage.resetsRead, r.resetsSeen], options ? ["t3", [FABLE_RESET], true, NOW + n * 60000] : ["t3", [], false, undefined], `minute ${n}`);
-    assert.equal(advice(decide(r.usage, now)), options ? "Model budget: use Fable 5.2 high." : "Model budget: use Opus 5.5 high.", `minute ${n}`);
-    if (!options) assert.match(line(r.usage, decide(r.usage, now), now, "UTC"), /Use Opus 5\.5 high: Fable is ahead of pace\. Banked resets: not read/);
+    assert.equal(
+      advice(decide(r.usage, now)),
+      options
+        ? "Model budget: choose by job fit — Opus 5.5 high for standard work or Fable 5.2 high for hard jobs."
+        : "Model budget: Fable guardrail active — use Opus 5.5 high (switch active Fable threads to Opus).",
+      `minute ${n}`,
+    );
+    if (!options) assert.match(line(r.usage, decide(r.usage, now), now, "UTC"), /Fable guardrail active \(Fable is ahead of pace\): use Opus 5\.5 high\. Banked resets: not read/);
     assert.equal(existsSync(stateDir), false, "no file of the script's own: T3 Code's list is never saved");
   }
 });
@@ -677,23 +721,26 @@ test("hook: a session start gets the advice and no usage figures, times or count
   assert.equal(r.status, 0);
   assert.equal(r.context.hookEventName, "SessionStart");
   const text = r.context.additionalContext;
-  assert.match(text, /^Model budget: use Fable 5\.2 high\. /);
+  assert.match(text, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   assert.match(text, /model-budget/);
   assert.doesNotMatch(text, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|g9|expires/);
 });
 
 test("advice: with a shared limit spent, nothing runs until the reset is redeemed", () => {
   const sess = grant({ id: "s1", gives_back_weekly: false, type: "session", clears: ["five_hour"] });
-  assert.equal(advice(pick({ session: 100, grants: [sess] })), "Model budget: a banked session reset is worth using now: ask the owner to redeem it, and until then nothing runs: stop at a safe point; after it, use Fable 5.2 high.");
+  assert.equal(advice(pick({ session: 100, grants: [sess] })), "Model budget: a banked session reset is worth using now: ask the owner to redeem it, and until then nothing runs: stop at a safe point; after it, Fable 5.2 high is available for hard jobs (Opus 5.5 high for standard work).");
+  assert.equal(advice(pickHard({ session: 100, grants: [sess] })), "Model budget: a banked session reset is worth using now: ask the owner to redeem it, and until then nothing runs: stop at a safe point; after it, use Fable 5.2 high.");
   const weekly = grant({ id: "w1", gives_back_weekly: false, type: "weekly" });
   assert.match(advice(pick({ week: 99, fable: 100, grants: [weekly] })), /until then nothing runs: stop at a safe point/);
 });
 
 test("advice names the action only", () => {
-  assert.equal(advice(pick()), "Model budget: use Fable 5.2 high.");
-  assert.equal(advice(pick({ fable: 70 })), "Model budget: use Opus 5.5 high.");
+  assert.equal(advice(pick()), "Model budget: choose by job fit — Opus 5.5 high for standard work or Fable 5.2 high for hard jobs.");
+  assert.equal(advice(pickHard()), "Model budget: use Fable 5.2 high.");
+  assert.equal(advice(pick({ fable: 70 })), "Model budget: Fable guardrail active — use Opus 5.5 high (switch active Fable threads to Opus).");
+  assert.equal(advice(pickHard({ fable: 70 })), "Model budget: use Opus 5.5 high.");
   assert.equal(advice(pick({ week: 100, fable: 100 })), "Model budget: nothing left until the reset. Stop at a safe point.");
-  assert.equal(advice(pick({ week: 60, fable: 96, grants: [grant()] })), "Model budget: a banked Fable reset is worth using now: ask the owner to redeem it, and until then use Opus 5.5 high; after it, use Fable 5.2 high.");
+  assert.equal(advice(pick({ week: 60, fable: 96, grants: [grant()] })), "Model budget: a banked Fable reset is worth using now: ask the owner to redeem it, and until then use Opus 5.5 high; after it, Fable 5.2 high is available for hard jobs (Opus 5.5 high for standard work).");
 });
 
 test("hook: later events are silent until the advice changes, then speak once", (t) => {
@@ -703,7 +750,7 @@ test("hook: later events are silent until the advice changes, then speak once", 
   assert.equal(same.stdout, "");
   const changed = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-2" }, { cache: live({ week: 50, fable: 93 }) });
   assert.equal(changed.context.hookEventName, "PostToolUse");
-  assert.match(changed.context.additionalContext, /^Model budget changed\. Model budget: use Opus 5\.5 high\./);
+  assert.match(changed.context.additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high \(switch active Fable threads to Opus\)\./);
   const again = runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-2" }, { cache: live({ week: 50, fable: 93 }) });
   assert.equal(again.stdout, "");
 });
@@ -739,13 +786,13 @@ test("hook: when a session's saved reading goes stale it says unknown once", (t)
   const again = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-7" }, { cachedAt: old });
   assert.equal(again.stdout, "");
   const back = runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-7" });
-  assert.match(back.context.additionalContext, /^Model budget changed. Model budget: use /);
+  assert.match(back.context.additionalContext, /^Model budget changed\. Model budget: choose by job fit/);
 });
 
 test("hook: a session it has not seen gets the line on its first event", (t) => {
   const home = tmp(t);
   const r = runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-3" });
-  assert.match(r.context.additionalContext, /^Model budget: use /);
+  assert.match(r.context.additionalContext, /^Model budget: choose by job fit/);
 });
 
 test("hook: an unknown reading is said at session start and is never a change", (t) => {
@@ -890,12 +937,12 @@ test("gate: with the real note, a tool call after the window hears a changed adv
   };
   seedCache();
   const context = (r) => (r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
-  assert.match(context(runGate(home, root, input)), /^Model budget: use Fable 5\.2 high\./);
+  assert.match(context(runGate(home, root, input)), /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\./);
   assert.equal(context(runGate(home, root, input)), "", "same advice: silent, and the gate is now set");
   seedCache({ week: 50, fable: 93 });
   assert.equal(context(runGate(home, root, input)), "", "inside the window the change waits");
   writeFileSync(gateFile(home, "s-g5"), "0\n");
-  assert.match(context(runGate(home, root, input)), /^Model budget changed\. Model budget: use Opus 5\.5 high\./);
+  assert.match(context(runGate(home, root, input)), /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
 });
 
 test("the script prints the line, and --json the reading and the decision", (t) => {
@@ -931,10 +978,10 @@ test("hook: with its own read refused, T3 Code's saved reading gives every event
   const saved = (fable) => seedT3(home, t3({ fable, checkedAt: Date.now() - 60000, reset: Date.now() + 70 * HOUR }));
   saved(59);
   const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-9" }, { cache: null });
-  assert.match(start.context.additionalContext, /^Model budget: use Fable 5\.2 high\. /);
+  assert.match(start.context.additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   saved(95);
   const tool = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-9" }, { cache: null });
-  assert.match(tool.context.additionalContext, /^Model budget changed\. Model budget: use Opus 5\.5 high\. /);
+  assert.match(tool.context.additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
   for (const r of [start, tool]) assert.doesNotMatch(r.context.additionalContext, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
   assert.deepEqual(readdirSync(stateDir), ["sessions", "usage-tried.json"], "nothing was read over the network or saved");
 });
@@ -958,7 +1005,7 @@ test("hook: the reset list coming and going in T3 Code's file changes nothing a 
   const saved = (options) => seedT3(home, t3({ fable: 80, options, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
   saved([option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() })]);
   const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-10" }, { cache: null });
-  assert.match(start.context.additionalContext, /^Model budget: use Fable 5\.2 high\. /);
+  assert.match(start.context.additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   assert.doesNotMatch(start.context.additionalContext, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3|g1/);
   for (const options of [null, [option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() })], null, null]) {
     saved(options);
@@ -968,7 +1015,7 @@ test("hook: the reset list coming and going in T3 Code's file changes nothing a 
   // The session's file holds what was said and since when the list is missing: no list, no figure.
   const session = JSON.parse(readFileSync(join(stateDir, "sessions", "s-10.json"), "utf8"));
   assert.deepEqual(Object.keys(session).sort(), ["at", "key", "lostAt", "resets"]);
-  assert.deepEqual([session.key, session.resets, typeof session.lostAt], ["fable|||", false, "number"]);
+  assert.deepEqual([session.key, session.resets, typeof session.lostAt], ["opus||||fable-ok", false, "number"]);
 });
 
 test("hook: a change of advice that comes while T3 Code's file has no list waits for the list, for an hour at most", (t) => {
@@ -980,8 +1027,8 @@ test("hook: a change of advice that comes while T3 Code's file has no list waits
   const session = join(stateDir, "sessions", "s-11.json");
   const missingFor = (ms) => writeFileSync(session, JSON.stringify({ ...JSON.parse(readFileSync(session, "utf8")), lostAt: Date.now() - ms }));
   saved(fableReset());
-  assert.match(event("SessionStart").additionalContext, /^Model budget: use Fable 5\.2 high\. /);
-  // T3 Code's own read was refused: its file has no list. Without the list the rules say Opus;
+  assert.match(event("SessionStart").additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
+  // T3 Code's own read was refused: its file has no list. Without the list the Fable guardrail trips;
   // the session is not told, and keeps the advice it has.
   saved(null);
   assert.equal(event("PostToolUse"), null);
@@ -1000,18 +1047,18 @@ test("hook: a change of advice that comes while T3 Code's file has no list waits
   saved(null);
   assert.equal(event("PostToolUse"), null);
   missingFor(HOUR + 1000);
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: use Opus 5\.5 high\. /);
+  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
   // A change that comes with the list is said at once; a spent limit is never held back, and neither is a session start.
   saved(fableReset());
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: use Fable 5\.2 high\. /);
+  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   seedT3(home, t3({ week: 100, fable: 100, options: null, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
   assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: nothing left until the reset\. /);
   saved(fableReset());
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: use Fable 5\.2 high\. /);
+  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   saved(null);
   assert.equal(event("PostToolUse"), null);
   seedMark(home); // a session start may read over the network: its read was just refused
-  assert.match(event("SessionStart").additionalContext, /^Model budget: use Opus 5\.5 high\. /);
+  assert.match(event("SessionStart").additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high/);
   assert.deepEqual(readdirSync(stateDir).sort(), ["sessions", "usage-tried.json"]);
 });
 
@@ -1022,12 +1069,12 @@ test("hook: a session that started without the list is held back too, once the l
   const saved = (options, fable) => seedT3(home, t3({ fable, options, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
   const event = (name) => runHook(home, { hook_event_name: name, session_id: "s-12" }, { cache: null }).context;
   const state = () => JSON.parse(readFileSync(join(stateDir, "sessions", "s-12.json"), "utf8"));
-  // Fable ahead of pace and no list in T3 Code's file: Opus, and a session that never saw the list is not held back.
+  // Fable ahead of pace and no list in T3 Code's file: Fable guardrail active, and a session that never saw the list is not held back.
   saved(null, 80);
-  assert.match(event("SessionStart").additionalContext, /^Model budget: use Opus 5\.5 high\. /);
+  assert.match(event("SessionStart").additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high/);
   assert.deepEqual([state().resets, state().lostAt], [false, undefined]);
   saved(null, 59);
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: use Fable 5\.2 high\. /, "a change from the figures alone is said at once");
+  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /, "a change from the figures alone is said at once");
   saved(fableReset(), 59);
   assert.equal(event("PostToolUse"), null, "the list came and the advice is the same: nothing is said");
   assert.equal(state().resets, true, "but the session now knows the list");
@@ -1315,13 +1362,18 @@ test("bidirectional failover: Claude drained -> Gemini, Gemini drained -> Claude
     scope: "all",
     why: "Gemini weekly limit is spent; fail over to Opus 5.6 high",
   });
-  assert.match(line(usage({ week: 70, fable: 20 }), toClaudeOpus, NOW, "UTC", gemWeekSpent), /Use Opus 5\.6 high.*Gemini is spent: fail over to Opus 5\.6 high/);
-  assert.match(advice(toClaudeOpus), /^Model budget: use Opus 5\.6 high \(Gemini is spent; keep work on Claude\)\.$/);
+  assert.match(line(usage({ week: 70, fable: 20 }), toClaudeOpus, NOW, "UTC", gemWeekSpent), /Fable guardrail active \(the week is ahead of pace\): use Opus 5\.6 high\. Gemini is spent: fail over to Opus 5\.6 high\./);
+  assert.match(advice(toClaudeOpus), /^Model budget: Gemini is spent and Fable guardrail active — use Opus 5\.6 high\.$/);
   assert.doesNotMatch(advice(toClaudeOpus), /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
 
-  const toClaudeFable = decide(usage({ week: 30, fable: 30 }), NOW, { gemini: gem5hSpent, models: newerModels });
+  const toClaudeFable = decide(usage({ week: 30, fable: 30 }), NOW, { gemini: gem5hSpent, models: newerModels, fit: "hard" });
   assert.equal(toClaudeFable.model, "fable");
   assert.equal(toClaudeFable.failover.model, "claude-fable-5-3");
+  const toClaudeStd = decide(usage({ week: 30, fable: 30 }), NOW, { gemini: gem5hSpent, models: newerModels });
+  assert.equal(toClaudeStd.model, "opus");
+  assert.equal(toClaudeStd.fable.available, true);
+  assert.equal(toClaudeStd.failover.model, "claude-opus-5-6");
+  assert.match(advice(toClaudeStd), /^Model budget: Gemini is spent; keep work on Claude — Opus 5\.6 high for standard work or Fable 5\.3 high for hard jobs\.$/);
 
   // 5. Claude held (week >= 99%) with a banked reset to redeem + Gemini drained -> Claude is NOT available yet, no failover emitted
   const heldWithReset = decide(usage({ week: 99, fable: 100, grants: [grant()] }), NOW, { gemini: gemWeekSpent });
@@ -1350,7 +1402,7 @@ test("bidirectional failover: Claude drained -> Gemini, Gemini drained -> Claude
   assert.equal(bothWait.wait.geminiUntil, null);
 
   // 8. Banked Fable reset ready while not held (week 50%, Fable 100%) + Gemini drained -> immediate target/failover is Opus until owner clicks redeem
-  const redeemNotHeld = decide(usage({ week: 50, fable: 100, grants: [grant()] }), NOW, { gemini: gemWeekSpent, models: newerModels });
+  const redeemNotHeld = decide(usage({ week: 50, fable: 100, grants: [grant()] }), NOW, { gemini: gemWeekSpent, models: newerModels, fit: "hard" });
   assert.equal(redeemNotHeld.model, "fable");
   assert.equal(redeemNotHeld.held, false);
   assert.equal(redeemNotHeld.redeem.kind, "fable");
@@ -1433,7 +1485,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
     assert.equal(symRead.gemini, null);
   }
 
-  // Multi-step hook transition: opus -> gemini (claude drained) -> wait (both drained) -> opus (gemini spent)
+  // Multi-step hook transition: fable-cap+gem-ok -> gemini (claude drained) -> wait (both drained) -> fable-cap+gem-spent
   const trHome = tmp(t);
   seedHome(trHome, { expiresAt: now + HOUR });
   seedMark(trHome);
@@ -1443,7 +1495,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   };
   setTr({ week: 70, fable: 20 }, { session: 10, week: 20 });
   const s1 = runHook(trHome, { hook_event_name: "SessionStart", session_id: "s-tr" }, { cache: null });
-  assert.match(s1.context.additionalContext, /^Model budget: use Opus 5\.5 high\./);
+  assert.match(s1.context.additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high \(switch active Fable threads to Opus\), or Gemini 4 Neon high for fit TOKYO-BEANS\/\* work\./);
   setTr({ week: 99, fable: 100 }, { session: 10, week: 20 });
   const s2 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
   assert.match(s2.context.additionalContext, /^Model budget changed\. Model budget: Claude is spent; fail over to Gemini 4 Neon high/);
@@ -1452,5 +1504,104 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   assert.match(s3.context.additionalContext, /^Model budget changed\. Model budget: both Claude and Gemini are spent until the reset\./);
   setTr({ week: 70, fable: 20 }, { session: 100, week: 20 });
   const s4 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
-  assert.match(s4.context.additionalContext, /^Model budget changed\. Model budget: use Opus 5\.5 high \(Gemini is spent; keep work on Claude\)\./);
+  assert.match(s4.context.additionalContext, /^Model budget changed\. Model budget: Gemini is spent and Fable guardrail active — use Opus 5\.5 high\./);
+});
+
+test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and invalid --fit rejection", (t) => {
+  assert.deepEqual(FITS, ["standard", "hard", "neon"]);
+  const gemOk = parseAntigravity(ag({ session: 15, week: 30 }), NOW).usage;
+  const gemSpent = parseAntigravity(ag({ session: 100, week: 30, sessionReset: NOW + 2 * HOUR }), NOW).usage;
+
+  // Both providers healthy -> standard=Opus, hard=Fable, neon=Gemini (scoped to TOKYO-BEANS/*)
+  const std = decide(usage({ week: 20, fable: 20 }), NOW, { gemini: gemOk });
+  assert.equal(std.model, "opus");
+  assert.equal(std.target.model, "claude-opus-5-5");
+  assert.equal(std.fable.available, true);
+  assert.equal(std.byFit.standard.model, "claude-opus-5-5");
+  assert.equal(std.byFit.hard.model, "claude-fable-5-2");
+  assert.equal(std.byFit.neon.model, "gemini-4-neon");
+  assert.equal(std.byFit.neon.scope, "tokyo-beans-only");
+  assert.match(advice(std), /^Model budget: choose by job fit — Opus 5\.5 high for standard work, Fable 5\.2 high for hard jobs, or Gemini 4 Neon high for fit TOKYO-BEANS\/\* work\.$/);
+  assert.doesNotMatch(advice(std), /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
+
+  // Explicit --fit neon picks Gemini proactively while Gemini has capacity, and falls back to Opus when Gemini is spent or unknown
+  const neon = decide(usage({ week: 20, fable: 20 }), NOW, { gemini: gemOk, fit: "neon" });
+  assert.equal(neon.model, "gemini");
+  assert.equal(neon.target.model, "gemini-4-neon");
+  assert.equal(neon.failover, null);
+  assert.equal(advice(neon), "Model budget: use Gemini 4 Neon high.");
+
+  const neonDrained = decide(usage({ week: 20, fable: 20 }), NOW, { gemini: gemSpent, fit: "neon" });
+  assert.equal(neonDrained.model, "opus");
+  assert.equal(neonDrained.target.model, "claude-opus-5-5");
+  assert.equal(neonDrained.failover.from, "antigravity");
+  assert.equal(neonDrained.failover.to, "claudeAgent");
+  assert.equal(neonDrained.failover.model, "claude-opus-5-5");
+
+  const neonUnknown = decide(usage({ week: 20, fable: 20 }), NOW, { gemini: null, fit: "neon" });
+  assert.equal(neonUnknown.model, "opus");
+  assert.equal(neonUnknown.failover, null);
+
+  const neonBothDrained = decide(usage({ week: 99, fable: 100 }), NOW, { gemini: gemSpent, fit: "neon" });
+  assert.equal(neonBothDrained.model, "wait");
+  assert.equal(neonBothDrained.wait.until, NOW + 2 * HOUR);
+
+  // --fit neon with banked Claude reset:
+  // 1) Gemini healthy -> still runs Gemini immediately (no Opus wait text)
+  const neonGemOkWithRedeem = decide(usage({ week: 60, fable: 96, grants: [grant()] }), NOW, { gemini: gemOk, fit: "neon" });
+  assert.equal(neonGemOkWithRedeem.model, "gemini");
+  assert.equal(advice(neonGemOkWithRedeem), "Model budget: use Gemini 4 Neon high.");
+  assert.match(line(usage({ week: 60, fable: 96, grants: [grant()] }), neonGemOkWithRedeem, NOW, "UTC", gemOk), /Use Gemini 4 Neon high: Gemini has capacity/);
+
+  // 2) Gemini unavailable/unknown + Claude held with banked reset -> keeps post-redemption model instead of crashing on wait.until
+  const neonHeldWithRedeem = decide(usage({ week: 99, fable: 100, grants: [grant()] }), NOW, { gemini: null, fit: "neon" });
+  assert.equal(neonHeldWithRedeem.model, "opus");
+  assert.equal(neonHeldWithRedeem.redeem.kind, "fable");
+  assert.equal(neonHeldWithRedeem.fable.available, false);
+  assert.equal(neonHeldWithRedeem.fable.afterRedeem, true);
+  assert.match(line(usage({ week: 99, fable: 100, grants: [grant()] }), neonHeldWithRedeem, NOW, "UTC"), /Redeem the Fable reset now.*then use Opus 5\.5 high\./);
+
+  // 3) --fit neon when Gemini is drained does not duplicate "Gemini is spent" in line()
+  const neonDrainedLine = line(usage({ week: 20, fable: 20 }), neonDrained, NOW, "UTC", gemSpent);
+  assert.equal((neonDrainedLine.match(/Gemini .*spent/g) || []).length, 1);
+
+  // 4) Unmentioned family slug change does not trigger spurious hook "Model budget changed" notice
+  const slugHome = tmp(t);
+  seedHome(slugHome, { expiresAt: Date.now() + HOUR });
+  seedMark(slugHome);
+  const nowSlug = Date.now();
+  seedT3(slugHome, { ...t3({ week: 70, fable: 20, checkedAt: nowSlug - 60000, reset: nowSlug + 70 * HOUR }), models: [{ slug: "claude-opus-5-5" }, { slug: "claude-fable-5-2" }] });
+  const slugStart = runHook(slugHome, { hook_event_name: "SessionStart", session_id: "s-slug" }, { cache: null });
+  assert.match(slugStart.context.additionalContext, /Fable guardrail active — use Opus 5\.5 high/);
+  // Fable sibling bumps to 5.3 while Fable is capped (unmentioned in advice) -> silent
+  seedT3(slugHome, { ...t3({ week: 70, fable: 20, checkedAt: nowSlug - 50000, reset: nowSlug + 70 * HOUR }), models: [{ slug: "claude-opus-5-5" }, { slug: "claude-fable-5-3" }] });
+  assert.equal(runHook(slugHome, { hook_event_name: "PostToolUse", session_id: "s-slug" }, { cache: null }).context, null);
+
+  // Invalid fit throws in API and exits 1 in CLI
+  assert.throws(() => decide(usage(), NOW, { fit: "sonnet" }), /invalid fit/);
+
+  const home = tmp(t);
+  const now = Date.now();
+  seedHome(home, { expiresAt: now + HOUR });
+  seedMark(home);
+  seedT3(home, t3({ week: 20, fable: 20, checkedAt: now - 60000, reset: now + 70 * HOUR }));
+  seedAg(home, ag({ session: 15, week: 30, checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR }));
+  const env = { ...process.env, USERPROFILE: home, HOME: home };
+
+  const hardCli = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--fit", "hard", "--json"], { encoding: "utf8", env }).stdout);
+  assert.equal(hardCli.decision.model, "fable");
+  assert.equal(hardCli.decision.target.model, "claude-fable-5-2");
+
+  const neonCli = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--fit=neon", "--json"], { encoding: "utf8", env }).stdout);
+  assert.equal(neonCli.decision.model, "gemini");
+  assert.equal(neonCli.decision.target.model, "gemini-4-neon");
+
+  const stdCli = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env }).stdout);
+  assert.equal(stdCli.decision.model, "opus");
+  assert.equal(stdCli.decision.byFit.hard.model, "claude-fable-5-2");
+  assert.equal(stdCli.decision.byFit.neon.model, "gemini-4-neon");
+
+  const badCli = spawnSync(process.execPath, [SCRIPT, "--fit", "fast", "--json"], { encoding: "utf8", env });
+  assert.equal(badCli.status, 1);
+  assert.match(badCli.stderr, /invalid --fit/);
 });

@@ -7,7 +7,7 @@
 // this script. It applies the fixed rules below: the
 // script decides, not a model. It only reads. It never prints or stores the sign-in, calls
 // the one address below and nothing else, and redeems nothing.
-// Usage: node model-budget.mjs [--json]     exit code 1 when the reading is unknown
+// Usage: node model-budget.mjs [--json] [--fit standard|hard|neon]     exit code 1 when the reading is unknown
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { homedir } from "node:os";
@@ -41,6 +41,7 @@ const time = (v) => {
 };
 const GRANT_ID = /^[a-z0-9_-]{1,40}$/;
 const KINDS = ["session", "fable", "weekly", "full"]; // smallest first
+export const FITS = Object.freeze(["standard", "hard", "neon"]);
 
 export const DEFAULT_MODELS = Object.freeze({
   fable: Object.freeze({ providerInstanceId: "claudeAgent", model: "claude-fable-5-2", label: "Fable 5.2 high", options: Object.freeze({ effort: "high" }) }),
@@ -194,7 +195,8 @@ export function parseUsage(json) {
   return { week, fable, session, grants, resetsRead: json?.cedar_ember?.eligible === true, credits: json?.extra_usage?.is_enabled === true };
 }
 
-export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) {
+export function decide(u, now, { gemini = null, models = DEFAULT_MODELS, fit = "standard" } = {}) {
+  if (!FITS.includes(fit)) throw new Error(`invalid fit "${fit}" (expected ${FITS.join(", ")})`);
   const hoursLeft = (u.week.resetsAt - now) / HOUR;
   const pace = Math.max(0, Math.min(100, (1 - hoursLeft / WEEK_HOURS) * 100));
   const W = u.week.used;
@@ -232,30 +234,44 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) 
   const gem = geminiStatus(gemini, now, models);
 
   let claudeModel, claudeWhy, claudeWait = null;
+  let fableAvailable = false, fableWhy = "";
   const fableReset = hoursLeft >= RULES.redeemMinHours && grants.some((g) => g.kind === "fable");
   if (redeem && redeem.kind !== "session") {
-    claudeModel = "fable";
-    claudeWhy = `the ${redeem.kind} reset refills Fable`;
+    fableAvailable = true;
+    fableWhy = `the ${redeem.kind} reset refills Fable`;
+    claudeModel = fit === "hard" ? "fable" : "opus";
+    claudeWhy = fit === "hard" ? fableWhy : `standard fit; ${fableWhy} for hard jobs`;
   } else if (W >= RULES.stopAt) {
     claudeModel = "wait";
     claudeWhy = "the week is spent";
+    fableWhy = claudeWhy;
     claudeWait = { until: u.week.resetsAt };
   } else if (S !== null && S >= RULES.stopAt && !redeem) {
     claudeModel = "wait";
     claudeWhy = "the session window is spent";
+    fableWhy = claudeWhy;
     claudeWait = { until: u.session.resetsAt };
-  } else if (F !== null && F >= RULES.fableSwitch && !fableReset) {
-    claudeModel = "opus";
-    claudeWhy = "the Fable share is nearly spent";
-  } else if (W > pace + RULES.paceMargin) {
-    claudeModel = "opus";
-    claudeWhy = "the week is ahead of pace";
-  } else if (F !== null && F > pace + RULES.paceMargin && !fableReset) {
-    claudeModel = "opus";
-    claudeWhy = "Fable is ahead of pace";
   } else {
-    claudeModel = "fable";
-    claudeWhy = F === null ? "the week is on pace" : fableReset ? "a Fable reset is banked" : "Fable is on pace";
+    if (F !== null && F >= RULES.fableSwitch && !fableReset) {
+      fableAvailable = false;
+      fableWhy = "the Fable share is nearly spent";
+    } else if (W > pace + RULES.paceMargin) {
+      fableAvailable = false;
+      fableWhy = "the week is ahead of pace";
+    } else if (F !== null && F > pace + RULES.paceMargin && !fableReset) {
+      fableAvailable = false;
+      fableWhy = "Fable is ahead of pace";
+    } else {
+      fableAvailable = true;
+      fableWhy = F === null ? "the week is on pace" : fableReset ? "a Fable reset is banked" : "Fable is on pace";
+    }
+    if (fit === "hard" && fableAvailable) {
+      claudeModel = "fable";
+      claudeWhy = fableWhy;
+    } else {
+      claudeModel = "opus";
+      claudeWhy = !fableAvailable ? fableWhy : `standard fit; ${fableWhy} for hard jobs`;
+    }
   }
 
   // While a banked reset awaits owner click (redeem && !held), immediate execution runs Opus
@@ -268,6 +284,19 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) 
     wait: claudeWait,
     target: claudeImmediate,
   };
+  const fableReady = fableAvailable && claude.available && !redeem;
+  const fable = {
+    available: fableReady,
+    afterRedeem: fableAvailable && claudeModel !== "wait",
+    why: fableWhy,
+    target: fableReady ? models.fable : null,
+  };
+  const geminiScoped = gem.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null;
+  const byFit = {
+    standard: claude.available ? models.opus : geminiScoped,
+    hard: claude.available ? (fableReady ? models.fable : models.opus) : geminiScoped,
+    neon: geminiScoped ?? (claude.available ? models.opus : null),
+  };
 
   let model = claudeModel;
   let why = claudeWhy;
@@ -275,7 +304,51 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) 
   let target = claude.target;
   let failover = null;
 
-  if (claudeModel === "wait") {
+  if (fit === "neon") {
+    if (gem.available === true) {
+      model = "gemini";
+      why = "Gemini has capacity for fit TOKYO-BEANS/* work";
+      wait = null;
+      target = models.gemini;
+    } else if (claude.available) {
+      model = "opus";
+      why = `${gem.why}; use ${models.opus.label}`;
+      wait = null;
+      target = models.opus;
+      if (gem.drained === true) {
+        failover = {
+          from: "antigravity",
+          to: "claudeAgent",
+          model: models.opus.model,
+          label: models.opus.label,
+          options: models.opus.options,
+          scope: "all",
+          why: `${gem.why}; fail over to ${models.opus.label}`,
+        };
+      }
+    } else if (redeem) {
+      model = claudeModel;
+      why = claudeWhy;
+      wait = null;
+      target = null;
+    } else if (gem.drained === true && claudeWait) {
+      model = "wait";
+      why = `both Claude and Gemini are spent (${claudeWhy}; ${gem.why})`;
+      const until = gem.wait?.until != null ? Math.min(claudeWait.until, gem.wait.until) : claudeWait.until;
+      wait = { until, claudeUntil: claudeWait.until, geminiUntil: gem.wait?.until ?? null };
+      target = null;
+    } else if (claudeWait) {
+      model = "wait";
+      why = `${gem.why}; ${claudeWhy}`;
+      wait = claudeWait;
+      target = null;
+    } else {
+      model = "wait";
+      why = gem.why;
+      wait = gem.wait;
+      target = null;
+    }
+  } else if (claudeModel === "wait") {
     if (gem.available === true) {
       model = "gemini";
       why = `${claudeWhy}; Gemini has capacity`;
@@ -309,7 +382,7 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS } = {}) 
     };
   }
 
-  return { model, why, redeem, wait, pace, warn, held, target, failover, claude, gemini: gem, models };
+  return { fit, model, why, redeem, wait, pace, warn, held, target, failover, fable, byFit, claude, gemini: gem, models };
 }
 
 const KIND_LABEL = { session: "session", fable: "Fable", weekly: "weekly", full: "full" };
@@ -329,19 +402,35 @@ export function line(u, d, now, timeZone, geminiUsage = null) {
   const claudeReading = [`week ${pct(u.week.used)} used`, u.fable && `Fable ${pct(u.fable.used)} of its share`, u.session && `session ${pct(u.session.used)} used`, `pace ${pct(d.pace)}`].filter(Boolean).join(", ");
   const gemParts = geminiUsage ? [geminiUsage.session && `5h ${pct(geminiUsage.session.used)}`, geminiUsage.week && `weekly ${pct(geminiUsage.week.used)}`].filter(Boolean) : [];
   const reading = gemParts.length ? `${claudeReading}; Gemini ${gemParts.join(", ")}` : claudeReading;
+  const waitLabel = (w) => (w?.until != null ? weekday(w.until, timeZone) : "reset");
   let act;
-  if (d.redeem) {
-    const use = d.model === "wait" ? `Nothing left: wait for ${weekday(d.wait.until, timeZone)}.` : null;
-    act = `Redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset), then ${use ?? `use ${labelOf(M, d.model)}.`}`;
-  } else if (d.model === "gemini") {
-    const until = weekday(d.claude.wait.until, timeZone);
+  if (d.fit === "neon" && d.model === "gemini") {
+    act = `Use ${labelOf(M, "gemini")}: ${d.why}.`;
+  } else if (d.redeem) {
+    const use = d.model === "wait"
+      ? `Nothing left: wait for ${waitLabel(d.wait)}.`
+      : d.fit === "standard" && d.fable?.afterRedeem
+        ? `${labelOf(M, "fable")} is available for hard jobs (${labelOf(M, "opus")} for standard work).`
+        : `use ${labelOf(M, d.model)}.`;
+    act = `Redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset), then ${use}`;
+  } else if (d.model === "gemini" && d.failover?.from === "claudeAgent") {
+    const until = waitLabel(d.claude.wait);
     act = `Claude is spent (resets ${until}); fail over to ${labelOf(M, "gemini")} on TOKYO-BEANS/* repos (Claude-only/untrusted jobs wait for ${until}).`;
   } else if (d.model === "wait" && d.gemini?.drained === true) {
-    act = `Both Claude and Gemini are spent: wait for ${weekday(d.wait.until, timeZone)}.`;
+    act = `Both Claude and Gemini are spent: wait for ${waitLabel(d.wait)}.`;
   } else if (d.model === "wait") {
-    act = `Nothing left: wait for ${weekday(d.wait.until, timeZone)}.`;
+    act = `Nothing left: wait for ${waitLabel(d.wait)}.`;
+  } else if (d.fit === "standard") {
+    const gemOpt = d.gemini?.available === true ? `, or ${labelOf(M, "gemini")} (fit TOKYO-BEANS/*)` : "";
+    const extra = d.failover?.from === "antigravity" ? ` Gemini is spent: fail over to ${labelOf(M, "opus")}.` : "";
+    if (d.fable?.available) {
+      const sep = gemOpt ? ", " : " or ";
+      act = `Fit-first: ${labelOf(M, "opus")} (standard)${sep}${labelOf(M, "fable")} (hard: ${d.fable.why})${gemOpt}.${extra}`;
+    } else {
+      act = `Fable guardrail active (${d.fable?.why ?? d.why}): use ${labelOf(M, "opus")}${gemOpt}.${extra}`;
+    }
   } else {
-    const extra = d.failover?.from === "antigravity" ? ` Gemini is spent: fail over to ${labelOf(M, d.model)}.` : "";
+    const extra = d.fit !== "neon" && d.failover?.from === "antigravity" ? ` Gemini is spent: fail over to ${labelOf(M, d.model)}.` : "";
     act = `Use ${labelOf(M, d.model)}: ${d.why}.${extra}`;
   }
   const live = u.grants.filter((g) => g.endsAt === null || g.endsAt > now);
@@ -358,12 +447,30 @@ export function line(u, d, now, timeZone, geminiUsage = null) {
 // What a hook may put into a session: the action only, with no figures, times or counts.
 export function advice(d, models = null) {
   const M = models ?? d.models ?? DEFAULT_MODELS;
-  const then = d.model === "wait" ? "nothing runs until the reset" : `use ${labelOf(M, d.model)}`;
+  if (d.fit === "neon" && d.model === "gemini") return `Model budget: use ${labelOf(M, "gemini")}.`;
+  const then = d.model === "wait"
+    ? "nothing runs until the reset"
+    : d.fit === "standard" && d.fable?.afterRedeem
+      ? `${labelOf(M, "fable")} is available for hard jobs (${labelOf(M, "opus")} for standard work)`
+      : `use ${labelOf(M, d.model)}`;
   const until = d.held ? "until then nothing runs: stop at a safe point" : `until then use ${labelOf(M, "opus")}`;
   if (d.redeem) return `Model budget: a banked ${KIND_LABEL[d.redeem.kind]} reset is worth using now: ask the owner to redeem it, and ${until}; after it, ${then}.`;
-  if (d.model === "gemini") return `Model budget: Claude is spent; fail over to ${labelOf(M, "gemini")} on TOKYO-BEANS/* repos via t3_thread_launch (Claude-only/untrusted jobs stop at a safe point).`;
+  if (d.model === "gemini" && d.failover?.from === "claudeAgent") return `Model budget: Claude is spent; fail over to ${labelOf(M, "gemini")} on TOKYO-BEANS/* repos via t3_thread_launch (Claude-only/untrusted jobs stop at a safe point).`;
   if (d.model === "wait" && d.gemini?.drained === true) return "Model budget: both Claude and Gemini are spent until the reset. Stop at a safe point.";
   if (d.model === "wait") return "Model budget: nothing left until the reset. Stop at a safe point.";
+  if (d.fit === "standard") {
+    const gemNote = d.gemini?.available === true ? `, or ${labelOf(M, "gemini")} for fit TOKYO-BEANS/* work` : "";
+    if (d.failover?.from === "antigravity") {
+      return d.fable?.available
+        ? `Model budget: Gemini is spent; keep work on Claude — ${labelOf(M, "opus")} for standard work or ${labelOf(M, "fable")} for hard jobs.`
+        : `Model budget: Gemini is spent and Fable guardrail active — use ${labelOf(M, "opus")}.`;
+    }
+    if (d.fable?.available) {
+      const sep = gemNote ? ", " : " or ";
+      return `Model budget: choose by job fit — ${labelOf(M, "opus")} for standard work${sep}${labelOf(M, "fable")} for hard jobs${gemNote}.`;
+    }
+    return `Model budget: Fable guardrail active — use ${labelOf(M, "opus")} (switch active Fable threads to Opus)${gemNote}.`;
+  }
   if (d.failover?.from === "antigravity") return `Model budget: use ${labelOf(M, d.model)} (Gemini is spent; keep work on Claude).`;
   return `Model budget: use ${labelOf(M, d.model)}.`;
 }
@@ -702,23 +809,49 @@ async function readFigures({ stateDir, token, t3, now, fetchImpl, cacheOnly }) {
   return { usage, at: now, source: "live" };
 }
 
+function parseCliFit(argv) {
+  let fit = "standard";
+  for (let i = 2; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--fit") {
+      fit = argv[++i] ?? "";
+    } else if (a.startsWith("--fit=")) {
+      fit = a.slice("--fit=".length);
+    }
+  }
+  if (!FITS.includes(fit)) return { error: `invalid --fit "${fit}" (expected ${FITS.join(", ")})` };
+  return { fit };
+}
+
 // realpath on both sides, so a run through a junction or symlink still prints.
 if (process.argv[1] && realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1])) {
   const json = process.argv.includes("--json");
-  const now = Date.now();
-  const r = await readUsage({ now });
-  const models = r.models ?? DEFAULT_MODELS;
-  const gemStatus = geminiStatus(r.gemini?.usage ?? null, now, models);
-  if (!r.usage) {
-    const failover = gemStatus.available === true
-      ? { from: "claudeAgent", to: "antigravity", model: models.gemini.model, label: models.gemini.label, options: models.gemini.options, scope: "tokyo-beans-only", why: `Claude usage unknown; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos` }
-      : null;
-    console.log(json ? JSON.stringify({ error: r.error, gemini: r.gemini ?? null, geminiStatus: gemStatus, models, failover }) : unknownLine(r.error, gemStatus, models));
+  const parsedFit = parseCliFit(process.argv);
+  if (parsedFit.error) {
+    console.error(json ? JSON.stringify({ error: parsedFit.error }) : parsedFit.error);
     process.exitCode = 1;
   } else {
-    const decision = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models });
-    const from = { t3: " Source: T3 Code's saved reading.", stale: " Source: the script's own reading, over ten minutes old." }[r.source] ?? "";
-    const resets = r.resetsSeen === undefined ? "" : " The banked resets are T3 Code's list, as its file shows it now.";
-    console.log(json ? JSON.stringify({ source: r.source, at: r.at, resetsSeen: r.resetsSeen ?? null, usage: r.usage, gemini: r.gemini ?? null, models, decision }) : line(r.usage, decision, now, undefined, r.gemini?.usage ?? null) + from + resets);
+    const fit = parsedFit.fit;
+    const now = Date.now();
+    const r = await readUsage({ now });
+    const models = r.models ?? DEFAULT_MODELS;
+    const gemStatus = geminiStatus(r.gemini?.usage ?? null, now, models);
+    if (!r.usage) {
+      const failover = gemStatus.available === true
+        ? { from: "claudeAgent", to: "antigravity", model: models.gemini.model, label: models.gemini.label, options: models.gemini.options, scope: "tokyo-beans-only", why: `Claude usage unknown; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos` }
+        : null;
+      const byFit = {
+        standard: gemStatus.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null,
+        hard: gemStatus.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null,
+        neon: gemStatus.available === true ? { ...models.gemini, scope: "tokyo-beans-only" } : null,
+      };
+      console.log(json ? JSON.stringify({ error: r.error, fit, gemini: r.gemini ?? null, geminiStatus: gemStatus, models, byFit, failover }) : unknownLine(r.error, gemStatus, models));
+      process.exitCode = 1;
+    } else {
+      const decision = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models, fit });
+      const from = { t3: " Source: T3 Code's saved reading.", stale: " Source: the script's own reading, over ten minutes old." }[r.source] ?? "";
+      const resets = r.resetsSeen === undefined ? "" : " The banked resets are T3 Code's list, as its file shows it now.";
+      console.log(json ? JSON.stringify({ source: r.source, at: r.at, resetsSeen: r.resetsSeen ?? null, usage: r.usage, gemini: r.gemini ?? null, models, decision }) : line(r.usage, decision, now, undefined, r.gemini?.usage ?? null) + from + resets);
+    }
   }
 }
