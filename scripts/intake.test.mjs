@@ -226,6 +226,9 @@ test("listAttachments: one chat's files, shaped for the upload call, with the li
   const big = listAttachments({ dir: "/a", thread: "abc12345", read: () => Object.keys(many), stat: () => ({ size: 1 }) });
   assert.deepEqual([big.files.length, big.skipped.length], [ATTACH_LIMITS.count, 2]);
   assert.equal(listAttachments({ dir: "/a", thread: "abc12345", read: () => ["abc12345-x.png"], stat: () => ({ size: ATTACH_LIMITS.image + 1 }) }).skipped.length, 1);
+  // A file gone since the folder was read, or not a file at all, is skipped, never a crash.
+  const gone = listAttachments({ dir: "/a", thread: "abc12345", read: () => ["abc12345-x.png", "abc12345-y.png"], stat: (p) => { if (p.endsWith("x.png")) throw new Error("ENOENT"); return { size: 5, isFile: () => false }; } });
+  assert.deepEqual([gone.files.length, gone.skipped.map((f) => f.why), gone.error], [0, ["cannot be read as a file: name it in the brief", "cannot be read as a file: name it in the brief"], null]);
 });
 
 test("setup: marks the folder and writes the same words for the three agents; refuses a checkout", () => {
@@ -276,6 +279,7 @@ test("hook, first message: the Inbox is told to dispatch, an owner's project cha
   const agent = prompt({ prompt: "[T3 Code: the agent in T3 thread \"x\" sent this message, not the user.]\n\nRepository: TOKYO-BEANS/example-shop" });
   assert.equal(said(decidePrompt({ input: agent, env: T3, now: NOW, intakeDir: true })), INTAKE_NOTE);
   assert.equal(said(decidePrompt({ input: agent, env: T3, now: NOW })), undefined);
+  assert.equal(said(decidePrompt({ input: prompt({ prompt: BRIEF }), env: T3, now: NOW })), undefined, "a dispatched brief without the T3 header is still dispatched");
   assert.equal(said(decidePrompt({ input: prompt(), env: T3, now: NOW })), FAST_NOTE);
   assert.equal(said(decidePrompt({ input: prompt(), env: {}, now: NOW })), undefined, "outside T3 Code nothing can be launched");
   assert.equal(said(decidePrompt({ input: prompt(), env: T3, now: NOW, state: { at: NOW - 1 }, intakeDir: true })), undefined, "once per session");

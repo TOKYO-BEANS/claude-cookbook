@@ -194,9 +194,17 @@ export function listAttachments({ dir, thread, read = readdirSync, stat = statSy
     const ext = extname(name).toLowerCase();
     const mimeType = MIME[ext] ?? "application/octet-stream";
     const type = mimeType.startsWith("image/") ? "image" : "file";
-    const sizeBytes = stat(join(dir, name)).size;
+    let st = null;
+    try {
+      st = stat(join(dir, name));
+    } catch {
+      // removed since the folder was read, or unreadable
+    }
+    const regular = typeof st?.size === "number" && (typeof st.isFile !== "function" || st.isFile());
+    const sizeBytes = regular ? st.size : 0;
     const item = { path: join(dir, name), upload: { type, name: name.slice(prefix.length), mimeType, sizeBytes } };
-    if (sizeBytes < 1 || sizeBytes > ATTACH_LIMITS[type]) skipped.push({ ...item, why: "empty or over the size T3 Code takes: name it in the brief" });
+    if (!regular) skipped.push({ ...item, why: "cannot be read as a file: name it in the brief" });
+    else if (sizeBytes < 1 || sizeBytes > ATTACH_LIMITS[type]) skipped.push({ ...item, why: "empty or over the size T3 Code takes: name it in the brief" });
     else if (files.length >= ATTACH_LIMITS.count) skipped.push({ ...item, why: `over ${ATTACH_LIMITS.count} per launch: send the rest with t3_thread_send_attachments` });
     else files.push(item);
   }

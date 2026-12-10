@@ -39,7 +39,9 @@ export function decidePrompt({ input, env = {}, now, state = {}, intakeDir = fal
   const next = { at: now };
   const said = (text) => ({ output: { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: text } }, state: next });
   if (intakeDir) return said(INTAKE_NOTE);
-  if (str(env.T3CODE_THREAD_ID) && !AGENT_SENT.test(str(input?.prompt))) return said(FAST_NOTE);
+  // Dispatched: the T3 header another chat's message carries, or the brief's own intake line.
+  const dispatched = AGENT_SENT.test(str(input?.prompt)) || /^Intake: dispatched from \S+/m.test(str(input?.prompt));
+  if (str(env.T3CODE_THREAD_ID) && !dispatched) return said(FAST_NOTE);
   return { output: null, state: next };
 }
 
