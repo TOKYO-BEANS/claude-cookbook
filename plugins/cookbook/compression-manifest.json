@@ -469,9 +469,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/intake-fast-path.md": {
-      "compressed_sha": "771ef668f16a38ea",
-      "bytes": 1888,
-      "est_tokens": 472,
+      "compressed_sha": "30e26914c200a21e",
+      "bytes": 1915,
+      "est_tokens": 479,
       "audited": true,
       "updated_at": "2026-12-10"
     },
@@ -483,8 +483,8 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/intake.md": {
-      "compressed_sha": "a2057bbfa8ff229f",
-      "bytes": 7992,
+      "compressed_sha": "a17bd4b1ae13ed7e",
+      "bytes": 7991,
       "est_tokens": 1998,
       "audited": true,
       "updated_at": "2026-12-10"
