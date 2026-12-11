@@ -768,7 +768,8 @@ test("hook: a subagent's event is not told and does not use up the change", (t) 
 
 test("hook: a session told to use Opus until a reset is redeemed is told to stop when the limit is spent", (t) => {
   const home = tmp(t);
-  const weekly = grant({ id: "w1", gives_back_weekly: false, type: "weekly" });
+  const far = new Date(Date.now() + 20 * 24 * HOUR).toISOString();
+  const weekly = grant({ id: "w1", gives_back_weekly: false, type: "weekly", ends_at: far });
   const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-8" }, { cache: live({ week: 96, fable: 100, grants: [weekly] }) });
   assert.match(start.context.additionalContext, /until then use Opus 5\.5 high/);
   const spent = live({ week: 99, fable: 100, grants: [weekly] });

@@ -140,6 +140,44 @@
       "preferredTeammate": "auto",
       "brief": "Close the .git-suffix protected-repository bypass in plugins/cookbook/skills/cookbook/scripts/work-queue.mjs (normalize and reject .git suffixes in repo validation, same-repo claim matching, and protected-path segment checks) and replace its duplicated inline file read and atomic JSON write helpers with imports from shared plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs, adding regression tests for .git-suffix rejection and countQueueActiveLanes.",
       "priority": 20
+    },
+    {
+      "id": "work-queue-auto-wake-on-wait",
+      "title": "Add computeWakeAtIso and wakeAt/wakeRecommended fields to work-queue.mjs on WAIT",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/work-queue",
+        "cookbook/auto-wake"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/work-queue.mjs",
+        "plugins/cookbook/skills/cookbook/recipes/work-queue.md",
+        "scripts/work-queue.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Promote auto-wake calculation on budget WAIT into Cookbook's canonical plugins/cookbook/skills/cookbook/scripts/work-queue.mjs: export WAKE_BUFFER_MS (5m), WAKE_FALLBACK_MS (30m), and computeWakeAtIso(waitUntilMs, { bufferMs, nowMs }) with stale/overflow guards; emit wakeAt, wakeSource ('budget-reset' | 'fallback-30m' | null), and wakeRecommended (activeLanes === 0) on action='wait' plus note/wakeHint text output; update recipes/work-queue.md (passing context-density-check) and add unit tests covering future waitUntil, stale/missing waitUntil 30m fallback, and activeLanes===0 vs >0.",
+      "priority": 10
+    },
+    {
+      "id": "harden-atomic-io-bigint-and-async-read",
+      "title": "Harden lib/atomic-io.mjs Windows BigInt stat checks, EMLINK/singleLink, and async descriptor reader",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/atomic-io"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs",
+        "scripts/atomic-io.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Harden plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs and scripts/atomic-io.test.mjs: add fsOps.oNoFollow <= 0x7fffffff upper-bound validation; use { bigint: true } on lstatSync/fstatSync in the oNoFollow===0 Windows fallback, comparing BigInt dev/ino directly (rejecting 0n/0 ino, validating numeric mock IDs with Number.isSafeInteger) and using BigInt(maxBytes) size comparisons so 64-bit NTFS File Reference Numbers never lose low bits; treat FreeBSD EMLINK alongside ELOOP for symlink refusal; add optional singleLink (nlink === 1) guard and safeReadRegularFileAsync (single FileHandle open/fstat/bounded-read); add regression tests including a name-swap TOCTOU check proving callers never re-open by path.",
+      "priority": 20
     }
   ]
 }
