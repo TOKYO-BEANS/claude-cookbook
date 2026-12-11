@@ -1592,6 +1592,55 @@ describe("work-queue.mjs shared queue-file overlap exclusion", () => {
       assert.equal(parsed.skipped[0].id, "blocked-sibling");
       assert.match(parsed.skipped[0].reason, /file:ops\/other\.json/);
       assert.doesNotMatch(parsed.skipped[0].reason, /custom-queue\.json/);
+
+      // Running from a subdirectory (repo/ops) inside a git repo resolves --file relative to repo root,
+      // so ops/custom-queue.json is excluded while an unrelated root-level custom-queue.json still blocks.
+      mkdirSync(join(dir, ".git"), { recursive: true });
+      const rootConflictQueue = join(dir, "ops", "subdir-queue.json");
+      writeJsonAtomic(
+        rootConflictQueue,
+        makeQueue([
+          makeItem({
+            id: "root-collision",
+            areas: ["cookbook/root-collision"],
+            ownedFiles: ["subdir-queue.json"],
+            priority: 10,
+          }),
+          makeItem({
+            id: "subdir-runnable",
+            areas: ["cookbook/subdir-runnable"],
+            ownedFiles: ["ops/subdir-queue.json", "scripts/subdir.mjs"],
+            priority: 20,
+          }),
+        ]),
+      );
+      writeFileSync(
+        boardPath,
+        JSON.stringify({
+          claims: [
+            {
+              chat: "c-subdir-wait",
+              repo: "TOKYO-BEANS/claude-cookbook",
+              areas: ["cookbook/other-lane"],
+              files: ["ops/subdir-queue.json", "subdir-queue.json"],
+              waiting: "time: waiting",
+              updated: "2026-12-11T10:00:00Z",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const subRes = runCli(
+        ["next", "--file", "subdir-queue.json", "--board-json", boardPath, "--budget-json", budgetPath, "--now", "2026-12-11T12:00:00Z", "--json"],
+        { cwd: join(dir, "ops") },
+      );
+      assert.equal(subRes.code, 0, subRes.out);
+      const subParsed = JSON.parse(subRes.out);
+      assert.equal(subParsed.action, "launch");
+      assert.equal(subParsed.item.id, "subdir-runnable");
+      assert.equal(subParsed.skipped.length, 1);
+      assert.equal(subParsed.skipped[0].id, "root-collision");
+      assert.match(subParsed.skipped[0].reason, /file:subdir-queue\.json/);
     });
   });
 });
@@ -1680,7 +1729,20 @@ describe("work-queue.mjs waiting-claim future-wake staleness", () => {
     );
     assert.equal(parseClaimWakeAtMs({ eta: "2026-02-30 18:00Z", waiting: "wake 2026-12-12 04:20Z" }), null);
     assert.equal(parseClaimWakeAtMs({ eta: "2026-12-12 04:20", waiting: "wake 2026-12-12 04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ eta: "2026-12-12T04:20", waiting: "wake 2026-12-12 04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ eta: "x".repeat(3000), waiting: "wake 2026-12-12 04:20Z" }), null);
     assert.equal(parseClaimWakeAtMs({ eta: "-", waiting: "time: wake 2026-12-12 04:20Z" }), expected);
+
+    // Dash placeholder waiting: "-" is treated as empty ("working") and counts as a working lane.
+    assert.equal(claimState({ waiting: "-" }), "working");
+    const dashBoard = normalizeBoardClaims(
+      [{ chat: "c-dash", repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/dash"], waiting: "-", updated: NOW }],
+      NOW,
+    );
+    assert.equal(dashBoard.active.length, 1);
+    assert.equal(dashBoard.active[0].state, "working");
+    assert.equal(dashBoard.active[0].waiting, "");
+    assert.equal(countQueueActiveLanes(makeQueue([makeItem()]), dashBoard.active), 1);
   });
 
   it("honours waiting claims past 12h with a bounded future wake in both board JSON and board.mjs look", () => {
@@ -1834,6 +1896,19 @@ describe("work-queue.mjs waiting-claim future-wake staleness", () => {
     assert.equal(spoof.state, "working");
     assert.equal(spoof.waiting, "");
     assert.equal(spoof.stale, true);
+
+    // ` | why ` inside `what` is preserved (lastIndexOf separator matching).
+    const whyInWhat = parseBoardLookOutput(
+      [
+        "- working, updated 5 min ago. Says:",
+        "  chat c-why | machine spine",
+        "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/why | files -",
+        "  what fix | why not | why real reason | ETA - | waiting on -",
+      ].join("\n"),
+      NOW,
+    );
+    assert.equal(whyInWhat.length, 1);
+    assert.equal(whyInWhat[0].what, "fix | why not");
 
     // End-to-end CLI next with live board + --now: c-honoured blocks cookbook/c4, launches unrelated slice sharing docs/work-queue.json
     withTempDir((dir) => {

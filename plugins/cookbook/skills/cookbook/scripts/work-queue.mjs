@@ -19,6 +19,7 @@ import { randomBytes, randomInt } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
+  existsSync,
   fstatSync,
   lstatSync,
   mkdirSync,
@@ -728,6 +729,22 @@ export function isSharedQueueFile(filePath, options = {}) {
   return resolveSharedQueueFiles(options).has(norm);
 }
 
+function findRepoRoot(startDir) {
+  let dir = resolve(startDir);
+  while (true) {
+    if (existsSync(join(dir, ".git"))) return dir;
+    const parent = dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+function resolveRepoRelativeQueueFile(filePath, cwd) {
+  const repoRoot = findRepoRoot(dirname(filePath));
+  const baseDir = repoRoot ?? cwd;
+  return toSafeSharedQueuePath(relative(baseDir, filePath));
+}
+
 // --- Waiting-claim wake/ETA timestamp parsing & bounded staleness ---
 
 const MAX_WAKE_TEXT_LENGTH = 2048;
@@ -735,7 +752,9 @@ const MAX_WAKE_TEXT_LENGTH = 2048;
 //   YYYY-MM-DD[T| ]HH:MM[:SS[.fraction]](Z|UTC|[+-]HH:MM)
 const WAKE_TIMESTAMP_RE =
   /(?<![0-9A-Za-z+-])(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?: ?(Z|UTC)|([+-])(\d{2}):(\d{2}))(?![0-9A-Za-z:+-])/gi;
-const DATE_LIKE_RE = /(?<![0-9A-Za-z+-])\d{4}-\d{2}-\d{2}(?![0-9A-Za-z])/;
+// Matches any ISO-shaped date token, including timezone-less `YYYY-MM-DDTHH:MM`, so an `eta`
+// field that tried to state a date never silently falls through to `waiting`.
+const DATE_LIKE_RE = /(?<![0-9A-Za-z+-])\d{4}-\d{2}-\d{2}(?:[Tt](?=\d)|(?![0-9A-Za-z]))/;
 const LOOK_AGE_RE = /,\s*updated\s+(\d+)\s+(min|h|days?)\s+ago\b/;
 
 function parseMatchedWakeTimestamp(match) {
@@ -780,8 +799,12 @@ function parseMatchedWakeTimestamp(match) {
 }
 
 function parseWakeTimestampField(text) {
-  if (typeof text !== "string" || text.length === 0 || text.length > MAX_WAKE_TEXT_LENGTH) {
+  if (typeof text !== "string" || text.length === 0) {
     return { matched: false, ms: null };
+  }
+  if (text.length > MAX_WAKE_TEXT_LENGTH) {
+    // Fail closed on oversize wake/ETA strings so an oversize `eta` never falls through to `waiting`.
+    return { matched: true, ms: null };
   }
   const matches = [...text.matchAll(WAKE_TIMESTAMP_RE)];
   if (matches.length === 0) {
@@ -874,13 +897,15 @@ function parseLookUpdatedAgeMs(line) {
   const unit = m[2];
   if (unit === "min") return n * 60_000;
   if (unit === "h") return n * 3_600_000;
+  // board.mjs rounds >=48h to whole days (60-83h prints `3 days ago`). Treating `3 days ago` as
+  // 72h fails closed so an 83h claim can never exceed WAITING_CLAIM_MAX_AGE_MS.
   return n * 24 * 3_600_000;
 }
 
 function parseLookWhatLine(content) {
   // board.mjs prints: `what <W> | why <Y> | ETA <E> | waiting on <T>`
-  // Parse structurally from the right so a crafted `| ETA ...` inside `what` or `why`
-  // cannot override the real `ETA` field.
+  // Parse structurally from the right so a crafted `| why`, `| ETA`, or `| waiting on`
+  // inside earlier fields cannot truncate `what` or override later fields.
   const waitingIdx = content.lastIndexOf(" | waiting on ");
   const beforeWaiting = waitingIdx >= 0 ? content.slice(0, waitingIdx) : content;
   const waitingRaw = waitingIdx >= 0 ? content.slice(waitingIdx + 14).trim() : "";
@@ -889,7 +914,7 @@ function parseLookWhatLine(content) {
   const beforeEta = etaIdx >= 0 ? beforeWaiting.slice(0, etaIdx) : beforeWaiting;
   const etaRaw = etaIdx >= 0 ? beforeWaiting.slice(etaIdx + 7).trim() : "";
 
-  const whyIdx = beforeEta.indexOf(" | why ");
+  const whyIdx = beforeEta.lastIndexOf(" | why ");
   const whatSeg = whyIdx >= 0 ? beforeEta.slice(0, whyIdx) : beforeEta;
   const whatRaw = whatSeg.startsWith("what ") ? whatSeg.slice(5).trim() : "";
 
@@ -2123,7 +2148,7 @@ export function runCli(
         budget = loadLiveBudget(budgetScript, runScript);
       }
 
-      const relQueueFile = toSafeSharedQueuePath(relative(cwd, filePath));
+      const relQueueFile = resolveRepoRelativeQueueFile(filePath, cwd);
       const result = pickNextSlice({
         queue,
         maxLanes,
