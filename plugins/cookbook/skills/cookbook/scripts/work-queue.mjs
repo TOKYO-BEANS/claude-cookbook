@@ -215,7 +215,7 @@ const WAKE_HINT_SUFFIX = " to rerun `work-queue.mjs next`, & snooze this thread 
 /** Wake hint whose wording matches why wakeAt was chosen (wakeSource); null when there is no wake time. */
 export function wakeHintFor(wakeSource) {
   if (wakeSource === "budget-reset") return `${WAKE_HINT_PREFIX} (5m after the earliest budget reset)${WAKE_HINT_SUFFIX}`;
-  if (wakeSource === "fallback-30m") return `${WAKE_HINT_PREFIX} (30m from now: no usable future reset time)${WAKE_HINT_SUFFIX}`;
+  if (wakeSource === "fallback-30m") return `${WAKE_HINT_PREFIX} (30m from now: a reset time is past, unknown or invalid)${WAKE_HINT_SUFFIX}`;
   return null;
 }
 
@@ -1401,7 +1401,11 @@ export function pickNextSlice({
 
   if (budgetBlockedCount > 0) {
     const nextReset = earliestFutureWait(wakeCandidates, nowMs);
-    const { wakeAt, wakeSource } = computeWake(nextReset, { nowMs });
+    // why: a past, missing or invalid reset means that provider may already be usable again (or its reading is
+    // unknown), so a far-future reset from the other provider must not push the wake past now + 30m.
+    const anyUnusableReset = wakeCandidates.length === 0 || wakeCandidates.some((v) => !(isDateMs(v) && v > nowMs));
+    const capWake = anyUnusableReset && nextReset !== null && nextReset + WAKE_BUFFER_MS > nowMs + WAKE_FALLBACK_MS;
+    const { wakeAt, wakeSource } = computeWake(capWake ? null : nextReset, { nowMs });
     // why: with 0 active lanes no lane close will rerun refill, so the caller must schedule a wake.
     const wakeRecommended = computedActiveLanes === 0 && wakeAt !== null;
     return {

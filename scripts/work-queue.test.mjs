@@ -1204,18 +1204,36 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(busy.wakeHint, null);
   });
 
-  it("a stale reset never hides a later future reset (wake from the earliest future one)", () => {
-    // Claude's reset already passed, Gemini resets in 1h: wake 5m after Gemini's reset, not the 30m fallback
-    const geminiUntil = NOW + 3_600_000;
-    const mixed = waitResult({ claudeUntil: NOW - 60_000, geminiUntil });
+  it("a stale or unknown reset caps the wake at now + 30m; a sooner future reset still wins", () => {
+    // Claude's reset already passed, Gemini resets in 10m: wake 5m after Gemini's reset (sooner than 30m)
+    const soonGemini = NOW + 10 * 60_000;
+    const mixed = waitResult({ claudeUntil: NOW - 60_000, geminiUntil: soonGemini });
     assert.equal(mixed.action, "wait");
     assert.equal(mixed.waitUntil, NOW - 60_000);
     assert.equal(mixed.wakeSource, "budget-reset");
-    assert.equal(mixed.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
+    assert.equal(mixed.wakeAt, new Date(soonGemini + WAKE_BUFFER_MS).toISOString());
     assert.equal(mixed.wakeHint, wakeHintFor("budget-reset"));
-    assert.equal(mixed.nextResetAt, new Date(geminiUntil).toISOString());
+    assert.equal(mixed.nextResetAt, new Date(soonGemini).toISOString());
 
-    // Across slices: a Claude-only slice (stale Claude reset) and an auto slice (future Gemini reset)
+    // Claude's reset passed 1m ago, Gemini resets in 5h: Claude may be usable again, so wake in 30m, not 5h05m
+    const farGemini = NOW + 5 * 3_600_000;
+    const capped = waitResult({ claudeUntil: NOW - 60_000, geminiUntil: farGemini });
+    assert.equal(capped.wakeSource, "fallback-30m");
+    assert.equal(capped.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
+    assert.equal(capped.wakeHint, wakeHintFor("fallback-30m"));
+    assert.equal(capped.nextResetAt, new Date(farGemini).toISOString());
+
+    // Claude's weekly reset is 6 days away, Gemini's reset unknown: wake in 30m, not 6 days
+    const unknownGemini = waitResult({ claudeUntil: NOW + 6 * 86_400_000 });
+    assert.equal(unknownGemini.wakeSource, "fallback-30m");
+    assert.equal(unknownGemini.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
+
+    // Both resets known & future: no cap, even when far away
+    const bothFar = waitResult({ claudeUntil: NOW + 6 * 86_400_000, geminiUntil: farGemini });
+    assert.equal(bothFar.wakeSource, "budget-reset");
+    assert.equal(bothFar.wakeAt, new Date(farGemini + WAKE_BUFFER_MS).toISOString());
+
+    // Across slices: a Claude-only slice (stale Claude reset) and an auto slice (Gemini resets in 10m)
     const twoSlices = pickNextSlice({
       queue: makeQueue([
         makeItem({ id: "claude-only", preferredTeammate: "claude", areas: ["area/a"], ownedFiles: ["a.mjs"] }),
@@ -1223,11 +1241,11 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
       ]),
       activeLanes: 0,
       boardClaims: [],
-      budget: interpretBudget(drainedBudgetRaw(NOW - 60_000, geminiUntil)),
+      budget: interpretBudget(drainedBudgetRaw(NOW - 60_000, soonGemini)),
       nowMs: NOW,
     });
     assert.equal(twoSlices.action, "wait");
-    assert.equal(twoSlices.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
+    assert.equal(twoSlices.wakeAt, new Date(soonGemini + WAKE_BUFFER_MS).toISOString());
 
     assert.equal(earliestFutureWait([NOW - 1, NOW, NOW + 10, NOW + 5, 1e20, Number.NaN, null], NOW), NOW + 5);
     assert.equal(earliestFutureWait([NOW - 1, null], NOW), null);
@@ -1244,7 +1262,7 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(stale.nextResetAt, null);
     // The hint must not claim a reset-based wake on the fallback path
     assert.equal(stale.wakeHint, wakeHintFor("fallback-30m"));
-    assert.match(stale.wakeHint, /30m from now: no usable future reset time/);
+    assert.match(stale.wakeHint, /30m from now: a reset time is past, unknown or invalid/);
     assert.doesNotMatch(stale.wakeHint, /after the earliest budget reset|past reset/);
     assert.equal(wakeHintFor(null), null);
 
