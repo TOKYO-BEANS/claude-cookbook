@@ -25,9 +25,11 @@
 
 ## Verification
 
-- `node scripts/check.mjs --room`: pending final manifest update.
-- Independent non-author semantic audit of `recipes/work-queue.md`: recorded after re-audit.
-- Depot sandbox full suite (`npm ci --ignore-scripts && npm test`): recorded after sandbox run.
+- `node scripts/check.mjs --room`: `Cookbook check passed.`; `recipes/work-queue.md` 8,486 of 8,500 bytes (14 left).
+- `node scripts/agents.mjs`: `Dispatch profile check passed.`
+- Independent non-author semantic audit of `recipes/work-queue.md`: first pass found 0 HIGH, 2 MEDIUM (`real file` vs `overlapping non-shared file`, dropped `.git suffix` and path `segment` qualifiers), 3 LOW; all repaired, re-audit confirmed 0 HIGH / 0 MEDIUM. Manifest entry refreshed (`compressed_sha: f8d78dc8ae9ba24f`, `audited: true`); `context-density-check.mjs --strict`: `hard_errors=0 | drift_or_new=0 | needs_audit=0 | bloat_warnings=0`.
+- Depot sandbox full suite (`t22cz9xldj7sx01`, 16.1 s at 4 vCPU, commit `b95358d`): `npm ci --ignore-scripts && npm test` -> `tests 1053, pass 1050, fail 0, skipped 3`.
+- Final head checks and AI review: see the PR.
 
 ## Outstanding / dead ends
 
