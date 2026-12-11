@@ -160,6 +160,65 @@ function earliestWait(a, b) {
   return vals.length > 0 ? Math.min(...vals) : null;
 }
 
+// --- Auto-wake on budget WAIT ---
+
+export const WAKE_BUFFER_MS = 5 * 60_000; // wake 5m after the earliest budget reset
+export const WAKE_FALLBACK_MS = 30 * 60_000; // wake in 30m when no usable future reset is known
+const MAX_DATE_MS = 8.64e15; // ECMAScript Date range limit (±100,000,000 days)
+
+function isDateMs(ms) {
+  return typeof ms === "number" && Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS;
+}
+
+function nonNegativeMs(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** ISO string for a timestamp, or null when it is not a representable date. */
+export function safeIso(ms) {
+  return isDateMs(ms) ? new Date(ms).toISOString() : null;
+}
+
+/**
+ * Wake time for a budget WAIT: `waitUntil + buffer` when waitUntil is a future representable date,
+ * else `now + fallback` (stale, missing, invalid, or overflowing waitUntil). `wakeAt` is null only
+ * when `nowMs` itself is not a representable date.
+ * @returns {{ wakeAt: string | null, wakeSource: "budget-reset" | "fallback-30m" | null }}
+ */
+// No custom fallback option: the fallback is always WAKE_FALLBACK_MS, so the `fallback-30m` label always holds.
+export function computeWake(waitUntilMs, { bufferMs = WAKE_BUFFER_MS, nowMs = Date.now() } = {}) {
+  if (!isDateMs(nowMs)) return { wakeAt: null, wakeSource: null };
+  const buffer = nonNegativeMs(bufferMs, WAKE_BUFFER_MS);
+  if (isDateMs(waitUntilMs) && waitUntilMs > nowMs) {
+    const wakeAt = safeIso(waitUntilMs + buffer);
+    if (wakeAt) return { wakeAt, wakeSource: "budget-reset" };
+  }
+  // Clamp to the Date maximum so a valid nowMs near the upper bound still yields a wake time.
+  return { wakeAt: safeIso(Math.min(nowMs + WAKE_FALLBACK_MS, MAX_DATE_MS)), wakeSource: "fallback-30m" };
+}
+
+/** Earliest representable reset strictly after nowMs, or null (stale, invalid & overflowing values are ignored). */
+export function earliestFutureWait(values, nowMs) {
+  if (!isDateMs(nowMs)) return null;
+  const future = values.filter((v) => isDateMs(v) && v > nowMs);
+  return future.length > 0 ? Math.min(...future) : null;
+}
+
+export function computeWakeAtIso(waitUntilMs, opts = {}) {
+  return computeWake(waitUntilMs, opts).wakeAt;
+}
+
+const WAKE_HINT_PREFIX =
+  "No active lanes: no lane close will rerun refill. Schedule a one-time wake task (schedule_task, type once, bindToCurrentThread) at wakeAt";
+const WAKE_HINT_SUFFIX = " to rerun `work-queue.mjs next`, & snooze this thread until then.";
+
+/** Wake hint whose wording matches why wakeAt was chosen (wakeSource); null when there is no wake time. */
+export function wakeHintFor(wakeSource) {
+  if (wakeSource === "budget-reset") return `${WAKE_HINT_PREFIX} (5m after the earliest budget reset)${WAKE_HINT_SUFFIX}`;
+  if (wakeSource === "fallback-30m") return `${WAKE_HINT_PREFIX} (30m from now: a reset time is past, unknown or invalid)${WAKE_HINT_SUFFIX}`;
+  return null;
+}
+
 // --- Safe bounded regular-file & atomic JSON I/O (shared lib/atomic-io.mjs) ---
 
 function assertTargetPath(filePath, what) {
@@ -1021,6 +1080,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     return {
       runnable: false,
       waitUntil: budget.claude.waitUntil,
+      waitCandidates: [budget.claude.waitUntil],
       reason: `non-TOKYO-BEANS repo requires Claude, which is unavailable (${budget.claude.why})`,
     };
   }
@@ -1036,6 +1096,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     return {
       runnable: false,
       waitUntil: budget.claude.waitUntil,
+      waitCandidates: [budget.claude.waitUntil],
       reason: `preferredTeammate=claude waiting for Claude budget (${budget.claude.why})`,
     };
   }
@@ -1058,6 +1119,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     return {
       runnable: false,
       waitUntil: earliestWait(budget.claude.waitUntil, budget.gemini.waitUntil),
+      waitCandidates: [budget.claude.waitUntil, budget.gemini.waitUntil],
       reason: `both Gemini (${budget.gemini.why}) and Claude (${budget.claude.why}) are unavailable`,
     };
   }
@@ -1109,6 +1171,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
   return {
     runnable: false,
     waitUntil: earliestWait(budget.claude.waitUntil, budget.gemini.waitUntil),
+    waitCandidates: [budget.claude.waitUntil, budget.gemini.waitUntil],
     reason: `both Claude (${budget.claude.why}) and Gemini (${budget.gemini.why}) are unavailable`,
   };
 }
@@ -1229,6 +1292,7 @@ export function pickNextSlice({
   staleBoardClaims = [],
   boardWarning = null,
   budget,
+  nowMs = Date.now(),
 }) {
   const computedActiveLanes = activeLanes !== null ? activeLanes : countQueueActiveLanes(queue, boardClaims);
   const activeLanesSource = activeLanes !== null ? "flag" : "board";
@@ -1268,6 +1332,7 @@ export function pickNextSlice({
   const skipped = [];
   let budgetBlockedCount = 0;
   let earliestBudgetWait = null;
+  const wakeCandidates = []; // every reset that could unblock a slice, kept apart so a stale one cannot hide a future one
 
   const inProgressClaims = inProgressAsSyntheticClaims(queue);
   const allOverlapClaims = [...boardClaims, ...inProgressClaims];
@@ -1298,6 +1363,7 @@ export function pickNextSlice({
     if (!selection.runnable) {
       budgetBlockedCount += 1;
       earliestBudgetWait = earliestWait(earliestBudgetWait, selection.waitUntil);
+      wakeCandidates.push(...(selection.waitCandidates ?? [selection.waitUntil]));
       skipped.push({
         id: item.id,
         reason: selection.reason,
@@ -1334,11 +1400,24 @@ export function pickNextSlice({
   }
 
   if (budgetBlockedCount > 0) {
+    const nextReset = earliestFutureWait(wakeCandidates, nowMs);
+    // why: a past, missing or invalid reset means that provider may already be usable again (or its reading is
+    // unknown), so a far-future reset from the other provider must not push the wake past now + 30m.
+    const anyUnusableReset = wakeCandidates.length === 0 || wakeCandidates.some((v) => !(isDateMs(v) && v > nowMs));
+    const capWake = anyUnusableReset && nextReset !== null && nextReset + WAKE_BUFFER_MS > nowMs + WAKE_FALLBACK_MS;
+    const { wakeAt, wakeSource } = computeWake(capWake ? null : nextReset, { nowMs });
+    // why: with 0 active lanes no lane close will rerun refill, so the caller must schedule a wake.
+    const wakeRecommended = computedActiveLanes === 0 && wakeAt !== null;
     return {
       ...base,
       action: "wait",
       reason: `${budgetBlockedCount} unblocked ready slice(s) waiting on subscription budget.`,
       waitUntil: earliestBudgetWait,
+      nextResetAt: safeIso(nextReset), // earliest reset still ahead of nowMs (the one wakeAt uses), or null
+      wakeAt,
+      wakeSource,
+      wakeRecommended,
+      wakeHint: wakeRecommended ? wakeHintFor(wakeSource) : null,
       item: null,
       teammate: null,
       launchHint: null,
@@ -1530,9 +1609,8 @@ function parseIntFlag(raw, name, { min, max }) {
 
 function parseNowFlag(raw) {
   if (raw === undefined) return Date.now();
-  if (/^\d+$/.test(String(raw))) return Number.parseInt(String(raw), 10);
-  const ms = Date.parse(String(raw));
-  if (!Number.isFinite(ms)) throw new Error(`invalid --now timestamp: ${raw}`);
+  const ms = /^\d+$/.test(String(raw)) ? Number(String(raw)) : Date.parse(String(raw));
+  if (!isDateMs(ms)) throw new Error(`invalid --now timestamp: ${raw}`);
   return ms;
 }
 
@@ -1578,8 +1656,14 @@ function formatNextText(result) {
       lines.push(`Start check (required before non-Claude launch): ${result.launchHint.codexStartCheckCmd}`);
     }
     lines.push(`Brief: ${result.item.brief}`);
-  } else if (result.action === "wait" && result.waitUntil) {
-    lines.push(`Earliest reset: ${new Date(result.waitUntil).toISOString()}`);
+    if (result.item.note) lines.push(`Note: ${result.item.note}`);
+  } else if (result.action === "wait") {
+    // Only a reset still ahead: a past waitUntil would contradict a fallback wake time.
+    if (result.nextResetAt) lines.push(`Earliest reset: ${result.nextResetAt}`);
+    if (result.wakeRecommended && result.wakeAt) {
+      lines.push(`Wake at: ${result.wakeAt} (${result.wakeSource})`);
+      lines.push(`Wake hint: ${result.wakeHint ?? wakeHintFor(result.wakeSource)}`);
+    }
   }
   if (result.skipped.length > 0) {
     lines.push(`Skipped (${result.skipped.length}):`);
@@ -1768,6 +1852,7 @@ export function runCli(
         staleBoardClaims,
         boardWarning,
         budget,
+        nowMs: now,
       });
       return emit(0, { file: filePath, ...result }, formatNextText(result));
     }

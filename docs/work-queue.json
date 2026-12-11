@@ -156,7 +156,7 @@
         "scripts/work-queue.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Promote auto-wake calculation on budget WAIT into Cookbook's canonical plugins/cookbook/skills/cookbook/scripts/work-queue.mjs: export WAKE_BUFFER_MS (5m), WAKE_FALLBACK_MS (30m), and computeWakeAtIso(waitUntilMs, { bufferMs, nowMs }) with stale/overflow guards; emit wakeAt, wakeSource ('budget-reset' | 'fallback-30m' | null), and wakeRecommended (activeLanes === 0) on action='wait' plus note/wakeHint text output; update recipes/work-queue.md (passing context-density-check) and add unit tests covering future waitUntil, stale/missing waitUntil 30m fallback, and activeLanes===0 vs >0.",
       "priority": 10

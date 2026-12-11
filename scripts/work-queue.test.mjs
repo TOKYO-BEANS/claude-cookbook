@@ -21,6 +21,9 @@ import {
   addItem,
   buildStatusReport,
   claimState,
+  computeWake,
+  computeWakeAtIso,
+  earliestFutureWait,
   countQueueActiveLanes,
   findBoardOverlaps,
   isStackAtlasRepo,
@@ -38,6 +41,9 @@ import {
   safeReadRegularFile,
   selectTeammate,
   validateQueue,
+  WAKE_BUFFER_MS,
+  WAKE_FALLBACK_MS,
+  wakeHintFor,
   withQueueLock,
   writeJsonAtomic,
 } from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
@@ -1076,5 +1082,299 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
     const status = buildStatusReport(makeQueue([makeItem({ status: "done" })]));
     assert.equal(status.counts.done, 1);
     assert.equal(status.counts.ready, 0);
+  });
+});
+
+describe("work-queue.mjs auto-wake on budget WAIT", () => {
+  const NOW = Date.parse("2026-12-11T10:00:00.000Z");
+  const MAX_DATE_MS = 8.64e15;
+
+  function drainedBudgetRaw(claudeUntil, geminiUntil) {
+    return {
+      source: "live",
+      decision: {
+        model: "wait",
+        why: "both Claude and Gemini are spent",
+        held: true,
+        claude: {
+          model: "wait",
+          available: false,
+          why: "the week is spent",
+          wait: claudeUntil === undefined ? null : { until: claudeUntil },
+          target: null,
+        },
+        gemini: {
+          available: false,
+          drained: true,
+          why: "Gemini 5-hour limit is spent",
+          wait: geminiUntil === undefined ? null : { until: geminiUntil },
+          target: null,
+        },
+      },
+    };
+  }
+
+  function waitResult({ claudeUntil, geminiUntil, activeLanes = 0, nowMs = NOW } = {}) {
+    return pickNextSlice({
+      queue: makeQueue([makeItem({ note: "carry-over note" })]),
+      maxLanes: 4,
+      activeLanes,
+      boardClaims: [],
+      budget: interpretBudget(drainedBudgetRaw(claudeUntil, geminiUntil)),
+      nowMs,
+    });
+  }
+
+  it("exports the 5m buffer and 30m fallback constants", () => {
+    assert.equal(WAKE_BUFFER_MS, 5 * 60_000);
+    assert.equal(WAKE_FALLBACK_MS, 30 * 60_000);
+  });
+
+  it("wakes 5m after a future waitUntil", () => {
+    const until = NOW + 2 * 3_600_000;
+    assert.equal(computeWakeAtIso(until, { nowMs: NOW }), new Date(until + WAKE_BUFFER_MS).toISOString());
+    assert.deepEqual(computeWake(until, { nowMs: NOW }), {
+      wakeAt: new Date(until + WAKE_BUFFER_MS).toISOString(),
+      wakeSource: "budget-reset",
+    });
+    // Custom buffer honoured; invalid buffers fall back to the default
+    assert.equal(computeWakeAtIso(until, { nowMs: NOW, bufferMs: 0 }), new Date(until).toISOString());
+    for (const bufferMs of [-1, Number.NaN, Infinity, "300000", null]) {
+      assert.equal(computeWakeAtIso(until, { nowMs: NOW, bufferMs }), new Date(until + WAKE_BUFFER_MS).toISOString());
+    }
+  });
+
+  it("falls back to now + 30m for stale, equal-to-now, missing, or invalid waitUntil", () => {
+    const fallback = new Date(NOW + WAKE_FALLBACK_MS).toISOString();
+    for (const until of [NOW - 1, NOW, 0, -5, null, undefined, Number.NaN, Infinity, -Infinity, "2026-12-11T12:00:00Z", {}]) {
+      assert.deepEqual(computeWake(until, { nowMs: NOW }), { wakeAt: fallback, wakeSource: "fallback-30m" }, String(until));
+    }
+    // A caller-supplied fallbackMs is ignored, so the fallback-30m label & hint always match the wake time
+    assert.deepEqual(computeWake(null, { nowMs: NOW, fallbackMs: 60_000 }), { wakeAt: fallback, wakeSource: "fallback-30m" });
+    assert.match(wakeHintFor("fallback-30m"), /30m from now/);
+  });
+
+  it("guards Date overflow: huge waitUntil falls back, unrepresentable now yields null", () => {
+    const fallback = new Date(NOW + WAKE_FALLBACK_MS).toISOString();
+    for (const until of [1e20, Number.MAX_VALUE, MAX_DATE_MS + 1, MAX_DATE_MS - 1, MAX_DATE_MS]) {
+      // MAX_DATE_MS +/- small values: waitUntil + 5m leaves the Date range, so never throws, falls back instead
+      assert.deepEqual(computeWake(until, { nowMs: NOW }), { wakeAt: fallback, wakeSource: "fallback-30m" }, String(until));
+    }
+    for (const nowMs of [Number.NaN, Infinity, 1e20, MAX_DATE_MS + 1, -MAX_DATE_MS - 1, "now"]) {
+      assert.deepEqual(computeWake(NOW + 1000, { nowMs }), { wakeAt: null, wakeSource: null }, String(nowMs));
+    }
+    // A valid nowMs at or near the Date maximum still wakes: the fallback clamps to the maximum date
+    const maxIso = new Date(MAX_DATE_MS).toISOString();
+    for (const nowMs of [MAX_DATE_MS, MAX_DATE_MS - 1, MAX_DATE_MS - WAKE_FALLBACK_MS + 1]) {
+      assert.deepEqual(computeWake(null, { nowMs }), { wakeAt: maxIso, wakeSource: "fallback-30m" }, String(nowMs));
+    }
+    const boundary = pickNextSlice({
+      queue: makeQueue([makeItem()]),
+      activeLanes: 0,
+      boardClaims: [],
+      budget: interpretBudget(drainedBudgetRaw()),
+      nowMs: MAX_DATE_MS,
+    });
+    assert.equal(boundary.wakeAt, maxIso);
+    assert.equal(boundary.wakeRecommended, true);
+    assert.equal(boundary.wakeHint, wakeHintFor("fallback-30m"));
+    // Default nowMs is Date.now(): a reset 1h ahead wakes 5m after it
+    const future = Date.now() + 3_600_000;
+    assert.equal(computeWakeAtIso(future), new Date(future + WAKE_BUFFER_MS).toISOString());
+  });
+
+  it("emits wakeAt/wakeSource on wait and recommends a wake only with 0 active lanes", () => {
+    const claudeUntil = NOW + 4 * 3_600_000;
+    const geminiUntil = NOW + 1 * 3_600_000;
+    const idle = waitResult({ claudeUntil, geminiUntil, activeLanes: 0 });
+    assert.equal(idle.action, "wait");
+    assert.equal(idle.waitUntil, geminiUntil);
+    assert.equal(idle.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
+    assert.equal(idle.wakeSource, "budget-reset");
+    assert.equal(idle.wakeRecommended, true);
+    assert.equal(idle.wakeHint, wakeHintFor("budget-reset"));
+    assert.match(idle.wakeHint, /5m after the earliest budget reset/);
+    assert.doesNotMatch(idle.wakeHint, /30m from now/);
+
+    const busy = waitResult({ claudeUntil, geminiUntil, activeLanes: 2 });
+    assert.equal(busy.action, "wait");
+    assert.equal(busy.wakeAt, idle.wakeAt);
+    assert.equal(busy.wakeSource, "budget-reset");
+    assert.equal(busy.wakeRecommended, false);
+    assert.equal(busy.wakeHint, null);
+  });
+
+  it("a stale or unknown reset caps the wake at now + 30m; a sooner future reset still wins", () => {
+    // Claude's reset already passed, Gemini resets in 10m: wake 5m after Gemini's reset (sooner than 30m)
+    const soonGemini = NOW + 10 * 60_000;
+    const mixed = waitResult({ claudeUntil: NOW - 60_000, geminiUntil: soonGemini });
+    assert.equal(mixed.action, "wait");
+    assert.equal(mixed.waitUntil, NOW - 60_000);
+    assert.equal(mixed.wakeSource, "budget-reset");
+    assert.equal(mixed.wakeAt, new Date(soonGemini + WAKE_BUFFER_MS).toISOString());
+    assert.equal(mixed.wakeHint, wakeHintFor("budget-reset"));
+    assert.equal(mixed.nextResetAt, new Date(soonGemini).toISOString());
+
+    // Claude's reset passed 1m ago, Gemini resets in 5h: Claude may be usable again, so wake in 30m, not 5h05m
+    const farGemini = NOW + 5 * 3_600_000;
+    const capped = waitResult({ claudeUntil: NOW - 60_000, geminiUntil: farGemini });
+    assert.equal(capped.wakeSource, "fallback-30m");
+    assert.equal(capped.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
+    assert.equal(capped.wakeHint, wakeHintFor("fallback-30m"));
+    assert.equal(capped.nextResetAt, new Date(farGemini).toISOString());
+
+    // Claude's weekly reset is 6 days away, Gemini's reset unknown: wake in 30m, not 6 days
+    const unknownGemini = waitResult({ claudeUntil: NOW + 6 * 86_400_000 });
+    assert.equal(unknownGemini.wakeSource, "fallback-30m");
+    assert.equal(unknownGemini.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
+
+    // Both resets known & future: no cap, even when far away
+    const bothFar = waitResult({ claudeUntil: NOW + 6 * 86_400_000, geminiUntil: farGemini });
+    assert.equal(bothFar.wakeSource, "budget-reset");
+    assert.equal(bothFar.wakeAt, new Date(farGemini + WAKE_BUFFER_MS).toISOString());
+
+    // Across slices: a Claude-only slice (stale Claude reset) and an auto slice (Gemini resets in 10m)
+    const twoSlices = pickNextSlice({
+      queue: makeQueue([
+        makeItem({ id: "claude-only", preferredTeammate: "claude", areas: ["area/a"], ownedFiles: ["a.mjs"] }),
+        makeItem({ id: "auto-slice", areas: ["area/b"], ownedFiles: ["b.mjs"] }),
+      ]),
+      activeLanes: 0,
+      boardClaims: [],
+      budget: interpretBudget(drainedBudgetRaw(NOW - 60_000, soonGemini)),
+      nowMs: NOW,
+    });
+    assert.equal(twoSlices.action, "wait");
+    assert.equal(twoSlices.wakeAt, new Date(soonGemini + WAKE_BUFFER_MS).toISOString());
+
+    assert.equal(earliestFutureWait([NOW - 1, NOW, NOW + 10, NOW + 5, 1e20, Number.NaN, null], NOW), NOW + 5);
+    assert.equal(earliestFutureWait([NOW - 1, null], NOW), null);
+    assert.equal(earliestFutureWait([NOW + 5], Number.NaN), null);
+  });
+
+  it("uses the 30m fallback on wait when resets are stale or missing", () => {
+    const stale = waitResult({ claudeUntil: NOW - 60_000, geminiUntil: NOW - 120_000 });
+    assert.equal(stale.action, "wait");
+    assert.equal(stale.waitUntil, NOW - 120_000);
+    assert.equal(stale.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
+    assert.equal(stale.wakeSource, "fallback-30m");
+    assert.equal(stale.wakeRecommended, true);
+    assert.equal(stale.nextResetAt, null);
+    // The hint must not claim a reset-based wake on the fallback path
+    assert.equal(stale.wakeHint, wakeHintFor("fallback-30m"));
+    assert.match(stale.wakeHint, /30m from now: a reset time is past, unknown or invalid/);
+    assert.doesNotMatch(stale.wakeHint, /after the earliest budget reset|past reset/);
+    assert.equal(wakeHintFor(null), null);
+
+    const missing = waitResult({});
+    assert.equal(missing.action, "wait");
+    assert.equal(missing.waitUntil, null);
+    assert.equal(missing.wakeSource, "fallback-30m");
+    assert.equal(missing.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
+
+    const overflow = waitResult({ claudeUntil: 1e20, geminiUntil: 1e20 });
+    assert.equal(overflow.action, "wait");
+    assert.equal(overflow.wakeSource, "fallback-30m");
+  });
+
+  it("never sets wake fields on launch, idle, or cap-reached", () => {
+    const capped = waitResult({ claudeUntil: NOW + 1000, activeLanes: 4 });
+    assert.equal(capped.action, "cap-reached");
+    assert.equal(capped.wakeAt, undefined);
+    assert.equal(capped.wakeRecommended, undefined);
+    const idle = pickNextSlice({
+      queue: makeQueue([makeItem({ status: "done" })]),
+      activeLanes: 0,
+      boardClaims: [],
+      budget: interpretBudget(drainedBudgetRaw(NOW + 1000)),
+      nowMs: NOW,
+    });
+    assert.equal(idle.action, "idle");
+    assert.equal(idle.wakeAt, undefined);
+  });
+
+  it("CLI next --now prints wake fields in JSON & text, the note on launch, and rejects unrepresentable --now", () => {
+    withTempDir((dir) => {
+      const queuePath = join(dir, "work-queue.json");
+      const boardPath = join(dir, "board.json");
+      const budgetPath = join(dir, "budget.json");
+      writeJsonAtomic(queuePath, makeQueue([makeItem({ note: "Resume from PR 12 review" })]));
+      writeFileSync(boardPath, JSON.stringify({ claims: [] }), "utf8");
+      const geminiUntil = NOW + 3_600_000;
+      writeFileSync(budgetPath, JSON.stringify(drainedBudgetRaw(NOW + 7_200_000, geminiUntil)), "utf8");
+      const base = ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath];
+      const expectedWake = new Date(geminiUntil + WAKE_BUFFER_MS).toISOString();
+
+      for (const nowArg of ["2026-12-11T10:00:00Z", String(NOW)]) {
+        const json = runCli([...base, "--now", nowArg, "--json"], { cwd: dir });
+        assert.equal(json.code, 0, json.out);
+        const parsed = JSON.parse(json.out);
+        assert.equal(parsed.action, "wait");
+        assert.equal(parsed.wakeAt, expectedWake);
+        assert.equal(parsed.wakeSource, "budget-reset");
+        assert.equal(parsed.wakeRecommended, true);
+        assert.equal(parsed.wakeHint, wakeHintFor("budget-reset"));
+      }
+
+      const text = runCli([...base, "--now", "2026-12-11T10:00:00Z"], { cwd: dir });
+      assert.equal(text.code, 0, text.out);
+      assert.match(text.out, /^Action: wait/m);
+      assert.match(text.out, new RegExp(`^Earliest reset: ${new Date(geminiUntil).toISOString()}$`, "m"));
+      assert.match(text.out, new RegExp(`^Wake at: ${expectedWake} \\(budget-reset\\)$`, "m"));
+      assert.match(text.out, /^Wake hint: No active lanes/m);
+
+      // Busy lanes: wakeAt still in JSON, but no wake lines in text
+      const busyText = runCli([...base, "--now", "2026-12-11T10:00:00Z", "--active-lanes", "1"], { cwd: dir });
+      assert.equal(busyText.code, 0, busyText.out);
+      assert.doesNotMatch(busyText.out, /Wake (at|hint):/);
+      const busyJson = JSON.parse(runCli([...base, "--now", "2026-12-11T10:00:00Z", "--active-lanes", "1", "--json"], { cwd: dir }).out);
+      assert.equal(busyJson.wakeRecommended, false);
+      assert.equal(busyJson.wakeAt, expectedWake);
+
+      // Stale resets at --now: 30m fallback
+      const late = JSON.parse(runCli([...base, "--now", "2026-12-11T15:00:00Z", "--json"], { cwd: dir }).out);
+      assert.equal(late.wakeSource, "fallback-30m");
+      assert.equal(late.wakeHint, wakeHintFor("fallback-30m"));
+      assert.equal(late.nextResetAt, null);
+      // Text never shows a past reset beside a fallback wake
+      const lateText = runCli([...base, "--now", "2026-12-11T15:00:00Z"], { cwd: dir });
+      assert.equal(lateText.code, 0, lateText.out);
+      assert.doesNotMatch(lateText.out, /Earliest reset:/);
+      assert.match(lateText.out, /^Wake at: 2026-12-11T15:30:00\.000Z \(fallback-30m\)$/m);
+      assert.equal(late.wakeAt, "2026-12-11T15:30:00.000Z");
+
+      // Unrepresentable --now rejected instead of overflowing later
+      for (const badNow of ["99999999999999999999", "not-a-date"]) {
+        const bad = runCli([...base, "--now", badNow], { cwd: dir });
+        assert.equal(bad.code, 1);
+        assert.match(bad.out, /invalid --now timestamp/);
+      }
+
+      // Launch prints the item note
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          source: "live",
+          decision: {
+            model: "opus",
+            held: false,
+            why: "ahead of pace",
+            claude: {
+              model: "opus",
+              available: true,
+              why: "ahead of pace",
+              target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+            },
+            gemini: { available: false, drained: true, why: "Gemini spent", target: null },
+          },
+        }),
+        "utf8",
+      );
+      const launch = runCli([...base, "--now", "2026-12-11T10:00:00Z"], { cwd: dir });
+      assert.equal(launch.code, 0, launch.out);
+      assert.match(launch.out, /^Action: launch/m);
+      assert.match(launch.out, /^Note: Resume from PR 12 review$/m);
+      assert.doesNotMatch(launch.out, /Wake (at|hint):/);
+    });
   });
 });
