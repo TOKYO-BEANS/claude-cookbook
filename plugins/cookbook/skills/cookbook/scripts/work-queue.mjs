@@ -185,16 +185,16 @@ export function safeIso(ms) {
  * when `nowMs` itself is not a representable date.
  * @returns {{ wakeAt: string | null, wakeSource: "budget-reset" | "fallback-30m" | null }}
  */
-export function computeWake(waitUntilMs, { bufferMs = WAKE_BUFFER_MS, fallbackMs = WAKE_FALLBACK_MS, nowMs = Date.now() } = {}) {
+// No custom fallback option: the fallback is always WAKE_FALLBACK_MS, so the `fallback-30m` label always holds.
+export function computeWake(waitUntilMs, { bufferMs = WAKE_BUFFER_MS, nowMs = Date.now() } = {}) {
   if (!isDateMs(nowMs)) return { wakeAt: null, wakeSource: null };
   const buffer = nonNegativeMs(bufferMs, WAKE_BUFFER_MS);
-  const fallback = nonNegativeMs(fallbackMs, WAKE_FALLBACK_MS);
   if (isDateMs(waitUntilMs) && waitUntilMs > nowMs) {
     const wakeAt = safeIso(waitUntilMs + buffer);
     if (wakeAt) return { wakeAt, wakeSource: "budget-reset" };
   }
   // Clamp to the Date maximum so a valid nowMs near the upper bound still yields a wake time.
-  return { wakeAt: safeIso(Math.min(nowMs + fallback, MAX_DATE_MS)), wakeSource: "fallback-30m" };
+  return { wakeAt: safeIso(Math.min(nowMs + WAKE_FALLBACK_MS, MAX_DATE_MS)), wakeSource: "fallback-30m" };
 }
 
 /** Earliest representable reset strictly after nowMs, or null (stale, invalid & overflowing values are ignored). */

@@ -1149,8 +1149,9 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     for (const until of [NOW - 1, NOW, 0, -5, null, undefined, Number.NaN, Infinity, -Infinity, "2026-12-11T12:00:00Z", {}]) {
       assert.deepEqual(computeWake(until, { nowMs: NOW }), { wakeAt: fallback, wakeSource: "fallback-30m" }, String(until));
     }
-    assert.equal(computeWakeAtIso(null, { nowMs: NOW, fallbackMs: 60_000 }), new Date(NOW + 60_000).toISOString());
-    assert.equal(computeWakeAtIso(null, { nowMs: NOW, fallbackMs: -1 }), fallback);
+    // A caller-supplied fallbackMs is ignored, so the fallback-30m label & hint always match the wake time
+    assert.deepEqual(computeWake(null, { nowMs: NOW, fallbackMs: 60_000 }), { wakeAt: fallback, wakeSource: "fallback-30m" });
+    assert.match(wakeHintFor("fallback-30m"), /30m from now/);
   });
 
   it("guards Date overflow: huge waitUntil falls back, unrepresentable now yields null", () => {
