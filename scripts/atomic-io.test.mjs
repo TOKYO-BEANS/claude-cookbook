@@ -20,7 +20,8 @@ import fs, {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import fsPromises from 'node:fs/promises';
+import fsPromises, { readFile as fsPromisesReadFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -1609,19 +1610,43 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     const dir = mkdtempSync(join(tmpdir(), 'cookbook-atomic-io-toctou-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
 
+    // Static check (before mocking readFileSync): lib/atomic-io.mjs never imports readFile or readFileSync
+    const atomicIoSource = readFileSync(
+      new URL('../plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', import.meta.url),
+      'utf8',
+    );
+    assert.doesNotMatch(atomicIoSource, /\breadFile(?:Sync)?\b/);
+
+    const syncOrig = join(dir, 'sync-target.txt');
+    const syncAttacker = join(dir, 'sync-attacker.txt');
+    writeFileSync(syncOrig, 'original-sync-fd', 'utf8');
+    writeFileSync(syncAttacker, 'attacker-replacement', 'utf8');
+
+    const asyncOrig = join(dir, 'async-target.txt');
+    const asyncAttacker = join(dir, 'async-attacker.txt');
+    writeFileSync(asyncOrig, 'original-async-fh', 'utf8');
+    writeFileSync(asyncAttacker, 'attacker-symlink-target', 'utf8');
+
     const readFileSyncSpy = t.mock.method(fs, 'readFileSync', () => {
       throw new Error('must never call fs.readFileSync');
     });
     const readFileAsyncSpy = t.mock.method(fsPromises, 'readFile', async () => {
       throw new Error('must never call fs.promises.readFile');
     });
+    t.after(() => {
+      readFileSyncSpy.mock.restore();
+      readFileAsyncSpy.mock.restore();
+      syncBuiltinESMExports();
+    });
+    syncBuiltinESMExports();
 
-    // Sync: swap path on disk (both file rename and symlink swap) right after openSync, before readSync
-    const syncOrig = join(dir, 'sync-target.txt');
-    const syncAttacker = join(dir, 'sync-attacker.txt');
-    writeFileSync(syncOrig, 'original-sync-fd', 'utf8');
-    writeFileSync(syncAttacker, 'attacker-replacement', 'utf8');
+    // Prove ESM named bindings picked up both spies before running the readers
+    assert.throws(() => readFileSync(syncOrig), /must never call fs\.readFileSync/);
+    await assert.rejects(() => fsPromisesReadFile(asyncOrig), /must never call fs\.promises\.readFile/);
+    readFileSyncSpy.mock.resetCalls();
+    readFileAsyncSpy.mock.resetCalls();
 
+    // Sync: swap path on disk right after openSync, before readSync
     let syncOpens = 0;
     const syncRes = safeReadRegularFileNoFollow(syncOrig, 64, {
       fsOps: {
@@ -1650,11 +1675,6 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     assert.equal(readFileSyncSpy.mock.callCount(), 0);
 
     // Async: swap path on disk to a symlink right after fs.promises.open, before handle.read
-    const asyncOrig = join(dir, 'async-target.txt');
-    const asyncAttacker = join(dir, 'async-attacker.txt');
-    writeFileSync(asyncOrig, 'original-async-fh', 'utf8');
-    writeFileSync(asyncAttacker, 'attacker-symlink-target', 'utf8');
-
     let asyncOpens = 0;
     const asyncRes = await safeReadRegularFileNoFollowAsync(asyncOrig, 64, {
       fsOps: {
