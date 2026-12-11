@@ -19,28 +19,39 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
   addItem,
+  BOARD_DROP_MS,
+  BOARD_STALE_MS,
   buildStatusReport,
+  claimOwnsItem,
   claimState,
   computeWake,
   computeWakeAtIso,
-  earliestFutureWait,
   countQueueActiveLanes,
+  DEFAULT_SHARED_QUEUE_FILES,
+  earliestFutureWait,
   findBoardOverlaps,
+  interpretBudget,
+  isSharedQueueFile,
   isStackAtlasRepo,
   isValidRepo,
-  normalizeRepo,
-  interpretBudget,
+  isWaitingWakeHonoured,
   loadJsonFile,
   loadLiveBoard,
   loadLiveBudget,
   markItem,
   normalizeBoardClaims,
+  normalizeRepo,
   parseBoardLookOutput,
+  parseClaimWakeAtMs,
+  parseWakeTimestampMs,
   pickNextSlice,
+  resolveSharedQueueFiles,
   runCli,
   safeReadRegularFile,
   selectTeammate,
   validateQueue,
+  WAITING_CLAIM_MAX_AGE_MS,
+  WAITING_CLAIM_MAX_FUTURE_MS,
   WAKE_BUFFER_MS,
   WAKE_FALLBACK_MS,
   wakeHintFor,
@@ -1376,5 +1387,679 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
       assert.match(launch.out, /^Note: Resume from PR 12 review$/m);
       assert.doesNotMatch(launch.out, /Wake (at|hint):/);
     });
+  });
+});
+
+describe("work-queue.mjs shared queue-file overlap exclusion", () => {
+  const HEALTHY_BUDGET = interpretBudget({
+    source: "live",
+    decision: {
+      model: "opus",
+      held: false,
+      why: "ahead of pace",
+      claude: {
+        model: "opus",
+        available: true,
+        why: "ahead of pace",
+        target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+      },
+      gemini: {
+        available: true,
+        drained: false,
+        why: "Gemini has capacity",
+        target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+      },
+    },
+  });
+
+  it("does not block unrelated ready slices solely because both list docs/work-queue.json", () => {
+    assert.deepEqual([...DEFAULT_SHARED_QUEUE_FILES], ["docs/work-queue.json"]);
+    assert.equal(isSharedQueueFile("docs/work-queue.json"), true);
+    assert.equal(isSharedQueueFile("./docs/work-queue.json"), true);
+    assert.equal(isSharedQueueFile("docs\\work-queue.json"), true);
+    assert.equal(isSharedQueueFile("docs/cutover-proof.md"), false);
+
+    // Real-world scenario: sleeping waiting lane claims docs/work-queue.json alongside its own code/docs;
+    // unrelated ready slice also lists docs/work-queue.json for atomic `mark <id> done`.
+    const waitingClaim = {
+      chat: "mcp:d64c9d99-c0cf-4992-9de4-9d568b133305",
+      machine: "spine",
+      repo: "TOKYO-BEANS/example-repo",
+      areas: ["example/gap-closure", "example/scorecard"],
+      files: ["docs/scorecard.md", "docs/proof.md", "scripts/shadow.mjs", "docs/work-queue.json"],
+      what: "Waiting for 20 samples",
+      eta: "re-audit 2026-12-12 04:20Z (wake task)",
+      waiting: "time: >=20 samples",
+      state: "waiting",
+      stale: false,
+    };
+
+    const sameSlice = makeItem({
+      id: "gap-closure",
+      repo: "TOKYO-BEANS/example-repo",
+      areas: ["example/gap-closure"],
+      ownedFiles: ["docs/scorecard.md", "docs/work-queue.json"],
+    });
+    const unrelatedReady = makeItem({
+      id: "unrelated-browser-tests",
+      repo: "TOKYO-BEANS/example-repo",
+      areas: ["example/browser-tests"],
+      ownedFiles: ["infra/steps.json", "docs/work-queue.json", "scripts/audit.mjs"],
+    });
+    const realDocOverlap = makeItem({
+      id: "overlaps-real-doc",
+      repo: "TOKYO-BEANS/example-repo",
+      areas: ["example/review"],
+      ownedFiles: ["docs/proof.md", "docs/work-queue.json"],
+    });
+
+    const queue = makeQueue([sameSlice, realDocOverlap, unrelatedReady]);
+    const res = pickNextSlice({ queue, maxLanes: 4, boardClaims: [waitingClaim], budget: HEALTHY_BUDGET });
+    assert.equal(res.action, "launch");
+    assert.equal(res.item.id, "unrelated-browser-tests");
+    assert.equal(res.activeLanes, 0);
+    assert.equal(res.waitingBoardClaims, 1);
+
+    // Same slice and real-doc overlapping slice remain strictly blocked (and matches exclude docs/work-queue.json).
+    const sameOverlaps = findBoardOverlaps(sameSlice, [waitingClaim]);
+    assert.equal(sameOverlaps.length, 1);
+    assert.deepEqual(sameOverlaps[0].matches, ["area:example/gap-closure", "file:docs/scorecard.md"]);
+    const docOverlaps = findBoardOverlaps(realDocOverlap, [waitingClaim]);
+    assert.equal(docOverlaps.length, 1);
+    assert.deepEqual(docOverlaps[0].matches, ["file:docs/proof.md"]);
+    assert.equal(findBoardOverlaps(unrelatedReady, [waitingClaim]).length, 0);
+  });
+
+  it("ignores shared queue file for in-progress synthetic claims, directory prefixes, and claimOwnsItem", () => {
+    const inProgress = makeItem({
+      id: "active-a",
+      status: "in-progress",
+      areas: ["cookbook/a"],
+      ownedFiles: ["scripts/a.mjs", "docs/work-queue.json"],
+    });
+    const readyB = makeItem({
+      id: "ready-b",
+      status: "ready",
+      areas: ["cookbook/b"],
+      ownedFiles: ["scripts/b.mjs", "docs/work-queue.json"],
+    });
+    const picked = pickNextSlice({ queue: makeQueue([inProgress, readyB]), maxLanes: 4, boardClaims: [], budget: HEALTHY_BUDGET });
+    assert.equal(picked.action, "launch");
+    assert.equal(picked.item.id, "ready-b");
+    assert.equal(picked.activeLanes, 1);
+
+    // Waiting claim listing docs/work-queue.json must NOT falsely "own" an unrelated in-progress item.
+    const unrelatedWaiting = {
+      chat: "c-wait",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["cookbook/other"],
+      files: ["docs/work-queue.json", "scripts/other.mjs"],
+      state: "waiting",
+    };
+    assert.equal(claimOwnsItem(unrelatedWaiting, inProgress), false);
+    assert.equal(countQueueActiveLanes(makeQueue([inProgress]), [unrelatedWaiting]), 1);
+
+    // A claim on `docs/**` does NOT block a slice whose only docs file is docs/work-queue.json,
+    // but DOES still block a slice that owns another doc file like docs/vision-board.md.
+    const docsDirClaim = {
+      chat: "c-docs",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["cookbook/docs-rewrite"],
+      files: ["docs/**"],
+      state: "working",
+    };
+    assert.equal(findBoardOverlaps(readyB, [docsDirClaim]).length, 0);
+    const otherDocSlice = makeItem({
+      id: "other-doc",
+      areas: ["cookbook/c"],
+      ownedFiles: ["docs/work-queue.json", "docs/vision-board.md"],
+    });
+    assert.equal(findBoardOverlaps(otherDocSlice, [docsDirClaim]).length, 1);
+
+    // Explicit sharedFiles: [] opts out; traversal/absolute paths in options are rejected.
+    assert.equal(findBoardOverlaps(readyB, [unrelatedWaiting], { sharedFiles: [] }).length, 1);
+    const resolved = resolveSharedQueueFiles({ queueFile: "../escape/work-queue.json", sharedFiles: ["/etc/passwd", "C:/win.json", "./ops/queue.json"] });
+    assert.deepEqual([...resolved], ["ops/queue.json"]);
+  });
+
+  it("ignores custom repo-relative --file queue paths in CLI next while blocking other files in the same dir", () => {
+    withTempDir((dir) => {
+      const queuePath = join(dir, "ops", "custom-queue.json");
+      const boardPath = join(dir, "board.json");
+      const budgetPath = join(dir, "budget.json");
+      mkdirSync(join(dir, "ops"), { recursive: true });
+      writeJsonAtomic(
+        queuePath,
+        makeQueue([
+          makeItem({
+            id: "blocked-sibling",
+            areas: ["cookbook/blocked"],
+            ownedFiles: ["ops/custom-queue.json", "ops/other.json"],
+            priority: 10,
+          }),
+          makeItem({
+            id: "runnable-custom",
+            areas: ["cookbook/runnable"],
+            ownedFiles: ["ops/custom-queue.json", "scripts/runnable.mjs"],
+            priority: 20,
+          }),
+        ]),
+      );
+      writeFileSync(
+        boardPath,
+        JSON.stringify({
+          claims: [
+            {
+              chat: "c-custom-wait",
+              repo: "TOKYO-BEANS/claude-cookbook",
+              areas: ["cookbook/waiting-lane"],
+              files: ["ops/custom-queue.json", "ops/other.json"],
+              waiting: "time: waiting on batch",
+              updated: "2026-12-11T10:00:00Z",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          source: "live",
+          decision: {
+            model: "opus",
+            held: false,
+            why: "ok",
+            claude: {
+              model: "opus",
+              available: true,
+              why: "ok",
+              target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+            },
+            gemini: { available: false, drained: true, why: "spent", target: null },
+          },
+        }),
+        "utf8",
+      );
+      const res = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--now", "2026-12-11T12:00:00Z", "--json"],
+        { cwd: dir },
+      );
+      assert.equal(res.code, 0, res.out);
+      const parsed = JSON.parse(res.out);
+      assert.equal(parsed.action, "launch");
+      assert.equal(parsed.item.id, "runnable-custom");
+      assert.equal(parsed.skipped.length, 1);
+      assert.equal(parsed.skipped[0].id, "blocked-sibling");
+      assert.match(parsed.skipped[0].reason, /file:ops\/other\.json/);
+      assert.doesNotMatch(parsed.skipped[0].reason, /custom-queue\.json/);
+
+      // Running from a subdirectory (repo/ops) inside a git repo resolves --file relative to repo root,
+      // so ops/custom-queue.json is excluded while an unrelated root-level custom-queue.json still blocks.
+      mkdirSync(join(dir, ".git"), { recursive: true });
+      const rootConflictQueue = join(dir, "ops", "subdir-queue.json");
+      writeJsonAtomic(
+        rootConflictQueue,
+        makeQueue([
+          makeItem({
+            id: "root-collision",
+            areas: ["cookbook/root-collision"],
+            ownedFiles: ["subdir-queue.json"],
+            priority: 10,
+          }),
+          makeItem({
+            id: "subdir-runnable",
+            areas: ["cookbook/subdir-runnable"],
+            ownedFiles: ["ops/subdir-queue.json", "scripts/subdir.mjs"],
+            priority: 20,
+          }),
+        ]),
+      );
+      writeFileSync(
+        boardPath,
+        JSON.stringify({
+          claims: [
+            {
+              chat: "c-subdir-wait",
+              repo: "TOKYO-BEANS/claude-cookbook",
+              areas: ["cookbook/other-lane"],
+              files: ["ops/subdir-queue.json", "subdir-queue.json"],
+              waiting: "time: waiting",
+              updated: "2026-12-11T10:00:00Z",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const subRes = runCli(
+        ["next", "--file", "subdir-queue.json", "--board-json", boardPath, "--budget-json", budgetPath, "--now", "2026-12-11T12:00:00Z", "--json"],
+        { cwd: join(dir, "ops") },
+      );
+      assert.equal(subRes.code, 0, subRes.out);
+      const subParsed = JSON.parse(subRes.out);
+      assert.equal(subParsed.action, "launch");
+      assert.equal(subParsed.item.id, "subdir-runnable");
+      assert.equal(subParsed.skipped.length, 1);
+      assert.equal(subParsed.skipped[0].id, "root-collision");
+      assert.match(subParsed.skipped[0].reason, /file:subdir-queue\.json/);
+    });
+  });
+});
+
+describe("work-queue.mjs waiting-claim future-wake staleness", () => {
+  const NOW = Date.parse("2026-12-11T16:37:00.000Z");
+
+  it("exports waiting-claim upper safety bounds", () => {
+    assert.equal(WAITING_CLAIM_MAX_AGE_MS, 72 * 3_600_000);
+    assert.equal(WAITING_CLAIM_MAX_FUTURE_MS, BOARD_DROP_MS);
+    assert.ok(WAITING_CLAIM_MAX_AGE_MS > BOARD_STALE_MS);
+    assert.ok(WAITING_CLAIM_MAX_AGE_MS < BOARD_DROP_MS);
+  });
+
+  it("parses strict UTC and explicit-offset wake timestamps and rejects malformed/ambiguous strings", () => {
+    const expected = Date.UTC(2026, 11, 12, 4, 20, 0, 0);
+    for (const valid of [
+      "2026-12-12T04:20:00Z",
+      "2026-12-12T04:20:00.000Z",
+      "2026-12-12T04:20Z",
+      "2026-12-12 04:20Z",
+      "2026-12-12 04:20:00Z",
+      "re-audit 2026-12-12 04:20Z (wake task)",
+      "re-audit 2026-12-12 04:20 UTC",
+      "ETA:2026-12-12T04:20Z.",
+      "2026-12-12T05:20:00+01:00",
+      "2026-12-11T23:20:00-05:00",
+      "2026-12-12t04:20utc",
+      "rescheduled 2026-12-11 18:00Z -> 2026-12-12 04:20Z",
+    ]) {
+      assert.equal(parseWakeTimestampMs(valid), expected, valid);
+    }
+    assert.equal(parseWakeTimestampMs("2026-12-12T04:20:00.5Z"), expected + 500);
+    assert.equal(parseWakeTimestampMs("2026-12-12T04:20:00.123456Z"), expected + 123);
+    assert.equal(parseWakeTimestampMs("2028-02-29T12:00Z"), Date.UTC(2028, 1, 29, 12, 0, 0, 0));
+
+    // Adversarial & malformed ETA strings must all fail closed (return null)
+    for (const bad of [
+      "",
+      "-",
+      "30m",
+      "3h",
+      "after owner answer",
+      "2026-12-12",
+      "04:20Z",
+      "2026-12-12 04:20",
+      "2026-12-12T04:20:00",
+      "2026-02-29T12:00Z", // non-leap year
+      "2026-02-30T12:00Z", // calendar rollover
+      "2026-04-31T00:00Z", // calendar rollover
+      "2026-13-01T12:00Z",
+      "2026-00-10T12:00Z",
+      "2026-12-00T12:00Z",
+      "2026-12-12T24:00Z",
+      "2026-12-12T25:00Z",
+      "2026-12-12T04:60Z",
+      "2026-12-12T04:20:60Z",
+      "2026-12-12T04:20+24:00",
+      "2026-12-12T04:20+01:60",
+      "2026-12-12T04:20:00.Z",
+      "2026-12-12T04:20:00.1234567890Z",
+      "2026-12-12T04:20Z+01:00",
+      "2026-12-12T04:20Zabc",
+      "foo2026-12-12T04:20Z",
+      "2026-12-12T04:20Z / 2026-02-30T04:20Z", // valid + malformed fails closed
+      "1969-12-31T23:59Z",
+      "x".repeat(3000) + " 2026-12-12T04:20Z",
+      null,
+      undefined,
+      12345,
+    ]) {
+      assert.equal(parseWakeTimestampMs(bad), null, String(bad));
+    }
+
+    // Precedence: explicit wakeAt > eta > waiting; past/malformed higher field never falls through.
+    assert.equal(
+      parseClaimWakeAtMs({ wakeAt: "2026-12-12T04:20Z", eta: "2026-12-13T00:00Z", waiting: "2026-12-14T00:00Z" }),
+      expected,
+    );
+    assert.equal(parseClaimWakeAtMs({ wakeAt: "not-a-date", eta: "2026-12-12T04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ wakeAt: expected }), expected);
+    assert.equal(parseClaimWakeAtMs({ wakeAt: -1, eta: "2026-12-12T04:20Z" }), null);
+    assert.equal(
+      parseClaimWakeAtMs({ eta: "re-audit 2026-12-11 18:00Z", waiting: "deadline 2026-12-15 00:00Z" }),
+      Date.UTC(2026, 11, 11, 18, 0, 0, 0),
+    );
+    assert.equal(parseClaimWakeAtMs({ eta: "2026-02-30 18:00Z", waiting: "wake 2026-12-12 04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ eta: "2026-12-12 04:20", waiting: "wake 2026-12-12 04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ eta: "2026-12-12T04:20", waiting: "wake 2026-12-12 04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ eta: "x".repeat(3000), waiting: "wake 2026-12-12 04:20Z" }), null);
+    assert.equal(parseClaimWakeAtMs({ eta: "-", waiting: "time: wake 2026-12-12 04:20Z" }), expected);
+
+    // Dash placeholder waiting: "-" is treated as empty ("working") and counts as a working lane.
+    assert.equal(claimState({ waiting: "-" }), "working");
+    const dashBoard = normalizeBoardClaims(
+      [{ chat: "c-dash", repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/dash"], waiting: "-", updated: NOW }],
+      NOW,
+    );
+    assert.equal(dashBoard.active.length, 1);
+    assert.equal(dashBoard.active[0].state, "working");
+    assert.equal(dashBoard.active[0].waiting, "");
+    assert.equal(countQueueActiveLanes(makeQueue([makeItem()]), dashBoard.active), 1);
+  });
+
+  it("honours waiting claims past 12h with a bounded future wake in both board JSON and board.mjs look", () => {
+    // Exact spine incident: updated 04:33Z, snooze/ETA 18:04Z, checked at 16:37Z (12h04m old).
+    const claims = [
+      {
+        chat: "c-waiting-future",
+        repo: "TOKYO-BEANS/claude-cookbook",
+        areas: ["cookbook/gap-closure"],
+        files: ["scripts/gap.mjs", "docs/work-queue.json"],
+        eta: "re-audit 2026-12-11 18:04Z (wake task)",
+        waiting: "time: >=20 samples",
+        updated: "2026-12-11T04:33:00Z",
+      },
+      {
+        chat: "c-waiting-past",
+        repo: "TOKYO-BEANS/claude-cookbook",
+        areas: ["cookbook/past"],
+        eta: "re-audit 2026-12-11 16:00Z",
+        waiting: "time: expired wait",
+        updated: "2026-12-11T02:00:00Z",
+      },
+      {
+        chat: "c-working-future",
+        repo: "TOKYO-BEANS/claude-cookbook",
+        areas: ["cookbook/working"],
+        eta: "2026-12-11T18:04Z",
+        waiting: "",
+        updated: "2026-12-11T04:33:00Z",
+      },
+      {
+        chat: "c-waiting-too-old",
+        repo: "TOKYO-BEANS/claude-cookbook",
+        areas: ["cookbook/abandoned"],
+        eta: "2026-12-12T04:20Z",
+        waiting: "time: abandoned",
+        updated: new Date(NOW - WAITING_CLAIM_MAX_AGE_MS).toISOString(),
+      },
+      {
+        chat: "c-waiting-far-future",
+        repo: "TOKYO-BEANS/claude-cookbook",
+        areas: ["cookbook/far-future"],
+        eta: "2099-01-01T00:00Z",
+        waiting: "time: bogus year",
+        updated: "2026-12-11T04:00:00Z",
+      },
+      {
+        chat: "c-waiting-explicit-stale",
+        repo: "TOKYO-BEANS/claude-cookbook",
+        areas: ["cookbook/explicit-stale"],
+        eta: "2026-12-11T18:04Z",
+        waiting: "time: explicit",
+        updated: "2026-12-11T04:33:00Z",
+        stale: true,
+      },
+    ];
+
+    const norm = normalizeBoardClaims({ claims }, NOW);
+    assert.deepEqual(
+      norm.active.map((c) => c.chat),
+      ["c-waiting-future"],
+    );
+    assert.equal(norm.active[0].honouredFutureWake, true);
+    assert.equal(norm.active[0].wakeAt, "2026-12-11T18:04:00.000Z");
+    assert.deepEqual(
+      norm.stale.map((c) => c.chat).sort(),
+      ["c-waiting-explicit-stale", "c-waiting-far-future", "c-waiting-past", "c-waiting-too-old", "c-working-future"],
+    );
+
+    // At exact wake timestamp (18:04:00Z), the wake is no longer in the future -> becomes stale!
+    const atWake = normalizeBoardClaims({ claims: [claims[0]] }, Date.parse("2026-12-11T18:04:00.000Z"));
+    assert.equal(atWake.active.length, 0);
+    assert.equal(atWake.stale.length, 1);
+
+    // Just under 72h age & exact +7d future horizon -> honoured; +7d+1ms -> stale.
+    const edgeOk = normalizeBoardClaims(
+      [
+        {
+          chat: "c-edge-ok",
+          repo: "TOKYO-BEANS/claude-cookbook",
+          areas: ["cookbook/edge"],
+          waiting: "time: weekly reset",
+          wakeAt: NOW + WAITING_CLAIM_MAX_FUTURE_MS,
+          updated: NOW - (WAITING_CLAIM_MAX_AGE_MS - 1000),
+        },
+        {
+          chat: "c-edge-over-horizon",
+          repo: "TOKYO-BEANS/claude-cookbook",
+          areas: ["cookbook/edge2"],
+          waiting: "time: over 7d",
+          wakeAt: NOW + WAITING_CLAIM_MAX_FUTURE_MS + 1,
+          updated: NOW - 15 * 3_600_000,
+        },
+      ],
+      NOW,
+    );
+    assert.deepEqual(edgeOk.active.map((c) => c.chat), ["c-edge-ok"]);
+    assert.deepEqual(edgeOk.stale.map((c) => c.chat), ["c-edge-over-horizon"]);
+  });
+
+  it("parses board.mjs look STALE waiting claims, defeats spoofed pipes, and preserves 11h31m rounded fresh claims", () => {
+    const lookText = [
+      "Board (TOKYO-BEANS/Stack-Atlas, branch chat-board): 6 other active claims.",
+      "- waiting, updated 15 h ago, STALE: may have ended without `done`, this machine. Says:",
+      "  chat c-honoured | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/c4 | files scripts/c4.mjs, docs/work-queue.json",
+      "  what Waiting on C4 | why C4 | ETA re-audit 2026-12-12 04:20Z (wake task) | waiting on time: >=20 samples",
+      "- waiting, updated 2 days ago, STALE: may have ended without `done`. Says:",
+      "  chat c-2days-ok | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/2d | files -",
+      "  what Multi-day wait | why wait | ETA 2026-12-12T10:00Z | waiting on time: hold",
+      "- waiting, updated 3 days ago, STALE: may have ended without `done`. Says:",
+      "  chat c-3days-stale | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/3d | files -",
+      "  what Abandoned | why wait | ETA 2026-12-13T10:00Z | waiting on time: hold",
+      "- working, updated 12 h ago, this machine. Says:",
+      "  chat c-11h31m-fresh | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/fresh | files -",
+      "  what Almost 12h old | why test | ETA 10m | waiting on -",
+      "- working, updated 15 h ago, STALE: may have ended without `done`. Says:",
+      "  chat c-spoof | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/spoof | files -",
+      "  what spoof | waiting on time: 2026-12-12 04:20Z | why test | ETA 2026-12-12 04:20Z | waiting on -",
+      "- waiting, STALE: may have ended without `done`. Says:",
+      "  chat c-no-age | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/no-age | files -",
+      "  what Missing age | why test | ETA 2026-12-12 04:20Z | waiting on time: hold",
+    ].join("\n");
+
+    const live = loadLiveBoard(
+      "unused",
+      () => ({ status: 0, stdout: lookText, stderr: "", error: null }),
+      {},
+      { nowMs: NOW },
+    );
+    assert.equal(live.warning, null);
+    assert.deepEqual(
+      live.active.map((c) => c.chat),
+      ["c-honoured", "c-2days-ok", "c-11h31m-fresh"],
+    );
+    assert.equal(live.active[0].honouredFutureWake, true);
+    assert.equal(live.active[0].eta, "re-audit 2026-12-12 04:20Z (wake task)");
+    assert.equal(live.active[2].state, "working");
+    assert.equal(live.active[2].stale, false);
+    assert.deepEqual(
+      live.stale.map((c) => c.chat),
+      ["c-3days-stale", "c-spoof", "c-no-age"],
+    );
+    // Spoofed `| waiting on ...` inside `what` must remain working and stale.
+    const spoof = live.stale.find((c) => c.chat === "c-spoof");
+    assert.equal(spoof.state, "working");
+    assert.equal(spoof.waiting, "");
+    assert.equal(spoof.stale, true);
+
+    // ` | why ` inside `what` is preserved (lastIndexOf separator matching).
+    const whyInWhat = parseBoardLookOutput(
+      [
+        "- working, updated 5 min ago. Says:",
+        "  chat c-why | machine spine",
+        "  repo TOKYO-BEANS/claude-cookbook | areas cookbook/why | files -",
+        "  what fix | why not | why real reason | ETA - | waiting on -",
+      ].join("\n"),
+      NOW,
+    );
+    assert.equal(whyInWhat.length, 1);
+    assert.equal(whyInWhat[0].what, "fix | why not");
+
+    // End-to-end CLI next with live board + --now: c-honoured blocks cookbook/c4, launches unrelated slice sharing docs/work-queue.json
+    withTempDir((dir) => {
+      const queuePath = join(dir, "docs", "work-queue.json");
+      const budgetPath = join(dir, "budget.json");
+      writeJsonAtomic(
+        queuePath,
+        makeQueue([
+          makeItem({ id: "c4-slice", areas: ["cookbook/c4"], ownedFiles: ["scripts/c4.mjs", "docs/work-queue.json"], priority: 10 }),
+          makeItem({ id: "other-slice", areas: ["cookbook/other"], ownedFiles: ["scripts/other.mjs", "docs/work-queue.json"], priority: 20 }),
+        ]),
+      );
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          source: "live",
+          decision: {
+            model: "opus",
+            held: false,
+            why: "ok",
+            claude: {
+              model: "opus",
+              available: true,
+              why: "ok",
+              target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+            },
+            gemini: { available: false, drained: true, why: "spent", target: null },
+          },
+        }),
+        "utf8",
+      );
+      const res = runCli(
+        ["next", "--file", queuePath, "--budget-json", budgetPath, "--now", "2026-12-11T16:37:00Z", "--json"],
+        {
+          cwd: dir,
+          runScript: () => ({ status: 0, stdout: lookText, stderr: "", error: null }),
+        },
+      );
+      assert.equal(res.code, 0, res.out);
+      const parsed = JSON.parse(res.out);
+      assert.equal(parsed.action, "launch");
+      assert.equal(parsed.item.id, "other-slice");
+      assert.equal(parsed.skipped.length, 1);
+      assert.equal(parsed.skipped[0].id, "c4-slice");
+    });
+  });
+
+  it("seeded property tests: parser round-trip, waiting staleness bounds, and shared-file overlap invariance", () => {
+    // Deterministic xorshift32 PRNG (fixed seed for reproducible CI gate per recipes/property-tests.md)
+    let seed = 0x51a7c0de;
+    const nextU32 = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return seed >>> 0;
+    };
+    const pick = (arr) => arr[nextU32() % arr.length];
+    const randInt = (min, max) => min + (nextU32() % (max - min + 1));
+
+    // Property 1: valid UTC/offset timestamps round-trip to exact epoch ms across formats & leap years
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const pad3 = (n) => String(n).padStart(3, "0");
+    let validChecked = 0;
+    for (let i = 0; i < 400; i += 1) {
+      const year = randInt(1970, 2099);
+      const month = randInt(1, 12);
+      const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+      const day = randInt(1, maxDay);
+      const hour = randInt(0, 23);
+      const minute = randInt(0, 59);
+      const hasSec = (nextU32() & 1) === 1;
+      const sec = hasSec ? randInt(0, 59) : 0;
+      const hasMs = hasSec && (nextU32() & 1) === 1;
+      const ms = hasMs ? randInt(0, 999) : 0;
+      const sep = pick(["T", " "]);
+      const tzMode = pick(["Z", "UTC", " UTC", "offset"]);
+      let tzStr = tzMode;
+      let offsetMs = 0;
+      if (tzMode === "offset") {
+        const sign = pick(["+", "-"]);
+        const tzH = randInt(0, 14);
+        const tzM = pick([0, 15, 30, 45]);
+        tzStr = `${sign}${pad2(tzH)}:${pad2(tzM)}`;
+        offsetMs = (sign === "+" ? 1 : -1) * (tzH * 60 + tzM) * 60_000;
+      }
+      const prefix = pick(["", "re-audit ", "wake:", "ETA="]);
+      const suffix = pick(["", " (wake task)", ".", ", next"]);
+      const formatted = `${prefix}${year}-${pad2(month)}-${pad2(day)}${sep}${pad2(hour)}:${pad2(minute)}${hasSec ? `:${pad2(sec)}${hasMs ? `.${pad3(ms)}` : ""}` : ""}${tzStr}${suffix}`;
+      const expectedMs = Date.UTC(year, month - 1, day, hour, minute, sec, ms) - offsetMs;
+      assert.equal(parseWakeTimestampMs(formatted), expectedMs, formatted);
+      validChecked += 1;
+    }
+    assert.equal(validChecked, 400);
+
+    // Property 2: waiting staleness bounds hold for every generated (state, ageMs, wakeOffsetMs)
+    const branchCounts = { working: 0, overAge: 0, pastWake: 0, overFuture: 0, honoured: 0 };
+    const baseNow = Date.UTC(2026, 11, 11, 18, 0, 0, 0);
+    for (let i = 0; i < 600; i += 1) {
+      const state = pick(["working", "waiting"]);
+      const ageHours = pick([0, 11, 12, 24, 48, 71, 72, 96, 167]);
+      const ageMs = ageHours * 3_600_000 + randInt(0, 59_000);
+      const wakeOffsetHours = pick([-48, -1, 0, 1, 12, 72, 167, 168, 200, 1000]);
+      const wakeOffsetMs = wakeOffsetHours * 3_600_000;
+      const claim = {
+        state,
+        waiting: state === "waiting" ? "time: wait" : "",
+        wakeAt: baseNow + wakeOffsetMs,
+      };
+      const got = isWaitingWakeHonoured(claim, { nowMs: baseNow, ageMs });
+      const expected =
+        state === "waiting" &&
+        ageMs < WAITING_CLAIM_MAX_AGE_MS &&
+        wakeOffsetMs > 0 &&
+        wakeOffsetMs <= WAITING_CLAIM_MAX_FUTURE_MS;
+      assert.equal(got, expected, JSON.stringify({ state, ageMs, wakeOffsetMs }));
+      if (state === "working") branchCounts.working += 1;
+      else if (ageMs >= WAITING_CLAIM_MAX_AGE_MS) branchCounts.overAge += 1;
+      else if (wakeOffsetMs <= 0) branchCounts.pastWake += 1;
+      else if (wakeOffsetMs > WAITING_CLAIM_MAX_FUTURE_MS) branchCounts.overFuture += 1;
+      else branchCounts.honoured += 1;
+    }
+    for (const [branch, count] of Object.entries(branchCounts)) {
+      assert.ok(count > 0, `Property 2 branch '${branch}' never reached`);
+    }
+
+    // Property 3: adding/removing shared queue file never changes overlap or ownership verdict
+    const areaPool = ["app/a", "app/b", "app/c", "cookbook/x", "cookbook/y"];
+    const filePool = ["scripts/a.mjs", "scripts/b.mjs", "docs/proof.md", "packages/core/index.ts", "infra/steps.json"];
+    const queueFiles = ["docs/work-queue.json", "ops/custom-queue.json"];
+    let overlapHits = 0;
+    let disjointHits = 0;
+    for (let i = 0; i < 400; i += 1) {
+      const qf = pick(queueFiles);
+      const repoA = pick(["TOKYO-BEANS/example-repo", "TOKYO-BEANS/claude-cookbook"]);
+      const repoB = pick(["TOKYO-BEANS/example-repo", "TOKYO-BEANS/claude-cookbook"]);
+      const itemAreas = [pick(areaPool)];
+      const claimAreas = [pick(areaPool)];
+      const itemFiles = [pick(filePool)];
+      const claimFiles = [pick(filePool)];
+      const itemBase = makeItem({ repo: repoA, areas: itemAreas, ownedFiles: itemFiles });
+      const claimBase = { chat: "c-prop", repo: repoB, areas: claimAreas, files: claimFiles, state: pick(["working", "waiting"]) };
+      const itemWithShared = { ...itemBase, ownedFiles: [...itemFiles, qf, "docs/work-queue.json"] };
+      const claimWithShared = { ...claimBase, files: [...claimFiles, qf, "docs/work-queue.json"] };
+
+      const baseOv = findBoardOverlaps(itemBase, [claimBase], { queueFile: qf });
+      const sharedOv = findBoardOverlaps(itemWithShared, [claimWithShared], { queueFile: qf });
+      assert.deepEqual(sharedOv, baseOv);
+      assert.equal(claimOwnsItem(claimWithShared, itemWithShared, { queueFile: qf }), claimOwnsItem(claimBase, itemBase, { queueFile: qf }));
+      if (baseOv.length > 0) overlapHits += 1;
+      else disjointHits += 1;
+    }
+    assert.ok(overlapHits > 0 && disjointHits > 0, `Expected both overlap (${overlapHits}) and disjoint (${disjointHits}) cases`);
   });
 });
