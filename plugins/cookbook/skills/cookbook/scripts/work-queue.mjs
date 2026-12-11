@@ -28,7 +28,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeReadRegularFileNoFollow, writeFileAtomic } from "./lib/atomic-io.mjs";
 
@@ -42,7 +42,10 @@ export const MAX_JSON_FILE_BYTES = 1024 * 1024; // 1 MiB
 export const LOCK_TIMEOUT_MS = 5000;
 export const LOCK_STALE_MS = 30_000;
 export const BOARD_STALE_MS = 12 * 3_600_000; // matches board.mjs STALE_MS
+export const WAITING_CLAIM_MAX_AGE_MS = 72 * 3_600_000; // max age a waiting claim's future wake can extend past BOARD_STALE_MS
 export const BOARD_DROP_MS = 7 * 24 * 3_600_000; // matches board.mjs DROP_MS
+export const WAITING_CLAIM_MAX_FUTURE_MS = BOARD_DROP_MS; // max future horizon trusted for a waiting claim's parsed wake/ETA
+export const DEFAULT_SHARED_QUEUE_FILES = Object.freeze(["docs/work-queue.json"]);
 export const DEFAULT_PRIORITY = 100;
 
 export const VALID_STATUSES = Object.freeze(["ready", "in-progress", "blocked-on-owner", "done"]);
@@ -686,6 +689,217 @@ export function validateQueue(queue) {
   return { ok: errors.length === 0, errors, itemCount: queue.items.length };
 }
 
+// --- Shared queue-metadata file resolution ---
+
+function toSafeSharedQueuePath(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.includes("\0")) return "";
+  if (trimmed.startsWith("/") || trimmed.startsWith("\\") || /^[A-Za-z]:/.test(trimmed)) return "";
+  const rawParts = trimmed.replaceAll("\\", "/").split("/");
+  if (rawParts.some((part) => part === "..")) return "";
+  const norm = normalizeFilePath(trimmed);
+  if (!norm || norm === "-" || hasPathTraversalOrAbsolute(norm)) return "";
+  return norm;
+}
+
+/**
+ * Resolve the set of normalized repo-relative shared queue-metadata file paths
+ * (defaults to `docs/work-queue.json`, plus `queueFile` when repo-relative).
+ * Sharing these files alone never blocks unrelated slices or claims ownership.
+ */
+export function resolveSharedQueueFiles({ queueFile, sharedFiles } = {}) {
+  const out = new Set();
+  const base = sharedFiles !== undefined ? sharedFiles : DEFAULT_SHARED_QUEUE_FILES;
+  if (base && typeof base[Symbol.iterator] === "function" && typeof base !== "string") {
+    for (const entry of base) {
+      const safe = toSafeSharedQueuePath(entry);
+      if (safe) out.add(safe);
+    }
+  }
+  const safeQueueFile = toSafeSharedQueuePath(queueFile);
+  if (safeQueueFile) out.add(safeQueueFile);
+  return out;
+}
+
+export function isSharedQueueFile(filePath, options = {}) {
+  const norm = normalizeFilePath(filePath);
+  if (!norm) return false;
+  return resolveSharedQueueFiles(options).has(norm);
+}
+
+// --- Waiting-claim wake/ETA timestamp parsing & bounded staleness ---
+
+const MAX_WAKE_TEXT_LENGTH = 2048;
+// Strict UTC or explicit-offset ISO timestamp (no nested quantifiers, linear-time):
+//   YYYY-MM-DD[T| ]HH:MM[:SS[.fraction]](Z|UTC|[+-]HH:MM)
+const WAKE_TIMESTAMP_RE =
+  /(?<![0-9A-Za-z+-])(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?: ?(Z|UTC)|([+-])(\d{2}):(\d{2}))(?![0-9A-Za-z:+-])/gi;
+const DATE_LIKE_RE = /(?<![0-9A-Za-z+-])\d{4}-\d{2}-\d{2}(?![0-9A-Za-z])/;
+const LOOK_AGE_RE = /,\s*updated\s+(\d+)\s+(min|h|days?)\s+ago\b/;
+
+function parseMatchedWakeTimestamp(match) {
+  const year = Number.parseInt(match[1], 10);
+  const month = Number.parseInt(match[2], 10);
+  const day = Number.parseInt(match[3], 10);
+  const hour = Number.parseInt(match[4], 10);
+  const minute = Number.parseInt(match[5], 10);
+  const second = match[6] !== undefined ? Number.parseInt(match[6], 10) : 0;
+  const ms = match[7] !== undefined ? Number.parseInt(match[7].padEnd(3, "0").slice(0, 3), 10) : 0;
+
+  if (year < 1970 || year > 9999) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return null;
+
+  const tzSign = match[9];
+  let offsetMs = 0;
+  if (tzSign) {
+    const tzHour = Number.parseInt(match[10], 10);
+    const tzMin = Number.parseInt(match[11], 10);
+    if (tzHour < 0 || tzHour > 23 || tzMin < 0 || tzMin > 59) return null;
+    offsetMs = (tzSign === "+" ? 1 : -1) * (tzHour * 60 + tzMin) * 60_000;
+  }
+
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second, ms);
+  if (!isDateMs(utcMs)) return null;
+  // Reject calendar rollovers that Date.UTC silently normalizes (e.g. 2026-02-29, 2026-02-30, 2026-04-31).
+  const check = new Date(utcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+
+  const epochMs = utcMs - offsetMs;
+  return isDateMs(epochMs) ? epochMs : null;
+}
+
+function parseWakeTimestampField(text) {
+  if (typeof text !== "string" || text.length === 0 || text.length > MAX_WAKE_TEXT_LENGTH) {
+    return { matched: false, ms: null };
+  }
+  const matches = [...text.matchAll(WAKE_TIMESTAMP_RE)];
+  if (matches.length === 0) {
+    return { matched: DATE_LIKE_RE.test(text), ms: null };
+  }
+  const parsed = [];
+  for (const m of matches) {
+    const epochMs = parseMatchedWakeTimestamp(m);
+    if (epochMs === null) {
+      // Fail closed if any timestamp candidate in the field is calendar-invalid or out of range.
+      return { matched: true, ms: null };
+    }
+    parsed.push(epochMs);
+  }
+  return { matched: true, ms: Math.max(...parsed) };
+}
+
+/**
+ * Parse a strict UTC / explicit-offset ISO wake timestamp from free text (e.g.
+ * `re-audit 2026-12-12 04:20Z (wake task)` or `2026-12-12T04:20:00Z`).
+ * Rejects bare dates, timezone-less times, calendar rollovers, and malformed strings.
+ */
+export function parseWakeTimestampMs(text) {
+  return parseWakeTimestampField(text).ms;
+}
+
+/**
+ * Extract the wake/ETA timestamp (epoch ms) from a board claim, checking
+ * explicit `wakeAt`, then `eta`, then `waiting` (only when `eta` has no date candidate).
+ */
+export function parseClaimWakeAtMs(claim) {
+  if (!isPlainObject(claim)) return null;
+  if (claim.wakeAt !== undefined && claim.wakeAt !== null && claim.wakeAt !== "") {
+    if (typeof claim.wakeAt === "number") {
+      return isDateMs(claim.wakeAt) && claim.wakeAt >= 0 ? claim.wakeAt : null;
+    }
+    if (typeof claim.wakeAt === "string") {
+      return parseWakeTimestampMs(claim.wakeAt);
+    }
+    return null;
+  }
+  if (typeof claim.eta === "string") {
+    const eta = claim.eta.trim();
+    if (eta !== "" && eta !== "-") {
+      const fromEta = parseWakeTimestampField(eta);
+      if (fromEta.matched) return fromEta.ms;
+    }
+  }
+  if (typeof claim.waiting === "string") {
+    const waiting = claim.waiting.trim();
+    if (waiting !== "" && waiting !== "-") {
+      return parseWakeTimestampMs(waiting);
+    }
+  }
+  return null;
+}
+
+/**
+ * Decide whether a `waiting` claim older than `BOARD_STALE_MS` (12 h) stays active
+ * because its parsed wake/ETA timestamp is still in the future within safety bounds:
+ * - claim state must be `waiting`
+ * - claim age must be known, non-negative, and strictly under `WAITING_CLAIM_MAX_AGE_MS` (72 h)
+ * - wake/ETA timestamp must satisfy `nowMs < wakeAtMs <= nowMs + WAITING_CLAIM_MAX_FUTURE_MS` (7 d)
+ */
+export function isWaitingWakeHonoured(
+  claim,
+  {
+    nowMs = Date.now(),
+    ageMs = null,
+    maxAgeMs = WAITING_CLAIM_MAX_AGE_MS,
+    maxFutureMs = WAITING_CLAIM_MAX_FUTURE_MS,
+  } = {},
+) {
+  if (claimState(claim) !== "waiting") return false;
+  if (!isDateMs(nowMs)) return false;
+  if (typeof ageMs !== "number" || !Number.isFinite(ageMs) || ageMs < 0) return false;
+  const ageBound = nonNegativeMs(maxAgeMs, WAITING_CLAIM_MAX_AGE_MS);
+  const futureBound = nonNegativeMs(maxFutureMs, WAITING_CLAIM_MAX_FUTURE_MS);
+  if (ageMs >= ageBound) return false;
+  const wakeAtMs = parseClaimWakeAtMs(claim);
+  if (wakeAtMs === null || !isDateMs(wakeAtMs)) return false;
+  return wakeAtMs > nowMs && wakeAtMs - nowMs <= futureBound;
+}
+
+function parseLookUpdatedAgeMs(line) {
+  const m = LOOK_AGE_RE.exec(line);
+  if (!m) return null;
+  const n = Number.parseInt(m[1], 10);
+  if (!Number.isSafeInteger(n) || n < 0 || n > 10_000) return null;
+  const unit = m[2];
+  if (unit === "min") return n * 60_000;
+  if (unit === "h") return n * 3_600_000;
+  return n * 24 * 3_600_000;
+}
+
+function parseLookWhatLine(content) {
+  // board.mjs prints: `what <W> | why <Y> | ETA <E> | waiting on <T>`
+  // Parse structurally from the right so a crafted `| ETA ...` inside `what` or `why`
+  // cannot override the real `ETA` field.
+  const waitingIdx = content.lastIndexOf(" | waiting on ");
+  const beforeWaiting = waitingIdx >= 0 ? content.slice(0, waitingIdx) : content;
+  const waitingRaw = waitingIdx >= 0 ? content.slice(waitingIdx + 14).trim() : "";
+
+  const etaIdx = beforeWaiting.lastIndexOf(" | ETA ");
+  const beforeEta = etaIdx >= 0 ? beforeWaiting.slice(0, etaIdx) : beforeWaiting;
+  const etaRaw = etaIdx >= 0 ? beforeWaiting.slice(etaIdx + 7).trim() : "";
+
+  const whyIdx = beforeEta.indexOf(" | why ");
+  const whatSeg = whyIdx >= 0 ? beforeEta.slice(0, whyIdx) : beforeEta;
+  const whatRaw = whatSeg.startsWith("what ") ? whatSeg.slice(5).trim() : "";
+
+  return {
+    what: whatRaw === "-" ? "" : whatRaw,
+    eta: etaRaw === "-" ? "" : etaRaw,
+    waiting: waitingRaw === "-" ? "" : waitingRaw,
+  };
+}
+
 // --- Board claims parsing & overlap detection ---
 
 function splitCsvList(raw, normalizeFn) {
@@ -695,7 +909,7 @@ function splitCsvList(raw, normalizeFn) {
   return [...new Set(trimmed.split(",").map((part) => normalizeFn(part)).filter(Boolean))];
 }
 
-export function parseBoardLookOutput(text) {
+export function parseBoardLookOutput(text, nowMs = Date.now()) {
   if (typeof text !== "string" || text.length === 0) return [];
   const claims = [];
   let current = null;
@@ -703,7 +917,7 @@ export function parseBoardLookOutput(text) {
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trimEnd();
     if (line.startsWith("- ") && line.endsWith("Says:")) {
-      if (current) claims.push(finishLookClaim(current));
+      if (current) claims.push(finishLookClaim(current, nowMs));
       const stateMatch = /^- (?:OVERLAP, |SAME REPO, )?(working|waiting),/.exec(line);
       current = {
         chat: "",
@@ -712,15 +926,17 @@ export function parseBoardLookOutput(text) {
         areas: [],
         files: [],
         what: "",
+        eta: "",
         waiting: "",
         state: stateMatch ? stateMatch[1] : "working",
         stale: line.includes("STALE:"),
+        updatedAgeMs: parseLookUpdatedAgeMs(line),
       };
       continue;
     }
     if (!current) continue;
     if (!line.startsWith("  ")) {
-      claims.push(finishLookClaim(current));
+      claims.push(finishLookClaim(current, nowMs));
       current = null;
       continue;
     }
@@ -745,24 +961,39 @@ export function parseBoardLookOutput(text) {
         }
       }
     } else if (content.startsWith("what ")) {
-      for (const seg of content.split(" | ")) {
-        if (seg.startsWith("what ")) {
-          const w = seg.slice(5).trim();
-          current.what = w === "-" ? "" : w;
-        } else if (seg.startsWith("waiting on ")) {
-          const w = seg.slice(11).trim();
-          current.waiting = w === "-" ? "" : w;
-        }
-      }
+      const parsedWhat = parseLookWhatLine(content);
+      current.what = parsedWhat.what;
+      current.eta = parsedWhat.eta;
+      current.waiting = parsedWhat.waiting;
     }
   }
-  if (current) claims.push(finishLookClaim(current));
+  if (current) claims.push(finishLookClaim(current, nowMs));
   return claims.filter((c) => c.chat || c.repo || c.areas.length > 0 || c.files.length > 0);
 }
 
-function finishLookClaim(claim) {
+function finishLookClaim(claim, nowMs) {
   // board.mjs prints "waiting" exactly when the claim's waiting field is set; trust either signal.
-  return claim.waiting ? { ...claim, state: "waiting" } : claim;
+  const state = claim.waiting ? "waiting" : claim.state;
+  const wakeCandidate = { state, eta: claim.eta, waiting: claim.waiting };
+  const wakeAtMs = parseClaimWakeAtMs(wakeCandidate);
+  // Trust board.mjs's exact STALE: marker rather than the rounded `updated N h ago` text
+  // (e.g. an 11h31m claim prints `updated 12 h ago` without STALE: and is still fresh).
+  const honouredFutureWake =
+    claim.stale && isWaitingWakeHonoured(wakeCandidate, { nowMs, ageMs: claim.updatedAgeMs });
+  return {
+    chat: claim.chat,
+    machine: claim.machine,
+    repo: claim.repo,
+    areas: claim.areas,
+    files: claim.files,
+    what: claim.what,
+    eta: claim.eta,
+    waiting: claim.waiting,
+    state,
+    stale: claim.stale && !honouredFutureWake,
+    ...(wakeAtMs !== null ? { wakeAt: safeIso(wakeAtMs) } : {}),
+    ...(honouredFutureWake ? { honouredFutureWake: true } : {}),
+  };
 }
 
 // A board claim is `waiting` (parked or snoozed chat: owner question, time-only wait) or
@@ -770,7 +1001,9 @@ function finishLookClaim(claim) {
 export function claimState(claim) {
   if (!claim || typeof claim !== "object") return "working";
   if (claim.state === "waiting") return "waiting";
-  return typeof claim.waiting === "string" && claim.waiting.trim() !== "" ? "waiting" : "working";
+  if (typeof claim.waiting !== "string") return "working";
+  const trimmed = claim.waiting.trim();
+  return trimmed !== "" && trimmed !== "-" ? "waiting" : "working";
 }
 
 export function normalizeBoardClaims(raw, now = Date.now()) {
@@ -796,15 +1029,29 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
         continue;
       }
     }
-    const isStale =
-      entry.stale === true || (Number.isFinite(updatedMs) && now - Math.min(updatedMs, now) >= BOARD_STALE_MS);
     const areas = Array.isArray(entry.areas)
       ? [...new Set(entry.areas.map(normalizeTag).filter(Boolean))]
       : splitCsvList(entry.areas, normalizeTag);
     const files = Array.isArray(entry.files)
       ? [...new Set(entry.files.map(normalizeFilePath).filter(Boolean))]
       : splitCsvList(entry.files, normalizeFilePath);
-    const waiting = typeof entry.waiting === "string" ? entry.waiting.trim() : "";
+    const rawEta = typeof entry.eta === "string" ? entry.eta.trim() : "";
+    const eta = rawEta === "-" ? "" : rawEta;
+    const rawWaiting = typeof entry.waiting === "string" ? entry.waiting.trim() : "";
+    const waiting = rawWaiting === "-" ? "" : rawWaiting;
+    const state = entry.state === "waiting" || waiting !== "" ? "waiting" : "working";
+    const ageMs = Number.isFinite(updatedMs) ? now - Math.min(updatedMs, now) : null;
+    const wakeCandidate = {
+      state,
+      eta,
+      waiting,
+      ...(entry.wakeAt !== undefined ? { wakeAt: entry.wakeAt } : {}),
+    };
+    const wakeAtMs = parseClaimWakeAtMs(wakeCandidate);
+    const ageStale = ageMs !== null && ageMs >= BOARD_STALE_MS;
+    const honouredFutureWake =
+      entry.stale !== true && ageStale && isWaitingWakeHonoured(wakeCandidate, { nowMs: now, ageMs });
+    const isStale = entry.stale === true || (ageStale && !honouredFutureWake);
     const normalized = {
       chat: typeof entry.chat === "string" ? entry.chat : "",
       machine: typeof entry.machine === "string" ? entry.machine : "",
@@ -812,9 +1059,12 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
       areas,
       files,
       what: typeof entry.what === "string" ? entry.what : "",
+      eta,
       waiting,
-      state: entry.state === "waiting" || waiting !== "" ? "waiting" : "working",
+      state,
       stale: isStale,
+      ...(wakeAtMs !== null ? { wakeAt: safeIso(wakeAtMs) } : {}),
+      ...(honouredFutureWake ? { honouredFutureWake: true } : {}),
     };
     if (isStale) stale.push(normalized);
     else active.push(normalized);
@@ -822,22 +1072,35 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
   return { active, stale, expiredCount };
 }
 
-export function findBoardOverlaps(item, activeClaims) {
+export function findBoardOverlaps(item, activeClaims, options = {}) {
+  const sharedFiles = resolveSharedQueueFiles(options);
   const itemAreas = (item.areas ?? []).map(normalizeTag).filter(Boolean);
-  const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter(Boolean);
+  const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter((f) => f && !sharedFiles.has(f));
   const overlaps = [];
 
   for (const claim of activeClaims) {
     const matches = [];
-    for (const claimArea of claim.areas ?? []) {
-      if (itemAreas.some((a) => under(a, claimArea))) {
-        matches.push(`area:${claimArea}`);
+    const seenMatches = new Set();
+    for (const rawArea of claim.areas ?? []) {
+      const claimArea = normalizeTag(rawArea);
+      if (claimArea && itemAreas.some((a) => under(a, claimArea))) {
+        const key = `area:${claimArea}`;
+        if (!seenMatches.has(key)) {
+          seenMatches.add(key);
+          matches.push(key);
+        }
       }
     }
     if (sameRepo(item.repo, claim.repo)) {
-      for (const claimFile of claim.files ?? []) {
+      for (const rawFile of claim.files ?? []) {
+        const claimFile = normalizeFilePath(rawFile);
+        if (!claimFile || sharedFiles.has(claimFile)) continue;
         if (itemFiles.some((f) => under(f, claimFile))) {
-          matches.push(`file:${claimFile}`);
+          const key = `file:${claimFile}`;
+          if (!seenMatches.has(key)) {
+            seenMatches.add(key);
+            matches.push(key);
+          }
         }
       }
     }
@@ -1205,7 +1468,7 @@ function inProgressAsSyntheticClaims(queue) {
     }));
 }
 
-export function countQueueActiveLanes(queue, activeClaims) {
+export function countQueueActiveLanes(queue, activeClaims, options = {}) {
   const activeItems = queue.items.filter((item) => item.status === "in-progress" || item.status === "ready");
   const queueRepos = new Set(activeItems.map((item) => normalizeRepo(item.repo)));
   let count = 0;
@@ -1217,7 +1480,7 @@ export function countQueueActiveLanes(queue, activeClaims) {
       count += 1;
       continue;
     }
-    if (activeItems.some((item) => findBoardOverlaps(item, [claim]).length > 0)) {
+    if (activeItems.some((item) => findBoardOverlaps(item, [claim], options).length > 0)) {
       count += 1;
     }
   }
@@ -1229,20 +1492,24 @@ export function countQueueActiveLanes(queue, activeClaims) {
   const waitingClaims = activeClaims.filter((claim) => claimState(claim) === "waiting");
   for (const item of queue.items) {
     if (item.status !== "in-progress") continue;
-    if (findBoardOverlaps(item, workingClaims).length > 0) continue;
-    if (waitingClaims.some((claim) => claimOwnsItem(claim, item))) continue;
+    if (findBoardOverlaps(item, workingClaims, options).length > 0) continue;
+    if (waitingClaims.some((claim) => claimOwnsItem(claim, item, options))) continue;
     count += 1;
   }
   return count;
 }
 
-// Same repository and an exact area tag or an overlapping owned file: the claim is that item's own chat.
-export function claimOwnsItem(claim, item) {
+// Same repository and an exact area tag or an overlapping non-shared owned file: the claim is that item's own chat.
+export function claimOwnsItem(claim, item, options = {}) {
   if (!sameRepo(item.repo, claim.repo)) return false;
   const itemAreas = new Set((item.areas ?? []).map(normalizeTag).filter(Boolean));
   if ((claim.areas ?? []).some((area) => itemAreas.has(normalizeTag(area)))) return true;
-  const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter(Boolean);
-  return (claim.files ?? []).some((file) => itemFiles.some((f) => under(f, normalizeFilePath(file))));
+  const sharedFiles = resolveSharedQueueFiles(options);
+  const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter((f) => f && !sharedFiles.has(f));
+  return (claim.files ?? []).some((file) => {
+    const norm = normalizeFilePath(file);
+    return Boolean(norm && !sharedFiles.has(norm) && itemFiles.some((f) => under(f, norm)));
+  });
 }
 
 export function buildStatusReport(queue) {
@@ -1293,8 +1560,15 @@ export function pickNextSlice({
   boardWarning = null,
   budget,
   nowMs = Date.now(),
+  queueFile,
+  sharedFiles,
 }) {
-  const computedActiveLanes = activeLanes !== null ? activeLanes : countQueueActiveLanes(queue, boardClaims);
+  const overlapOptions = {
+    ...(queueFile !== undefined ? { queueFile } : {}),
+    ...(sharedFiles !== undefined ? { sharedFiles } : {}),
+  };
+  const computedActiveLanes =
+    activeLanes !== null ? activeLanes : countQueueActiveLanes(queue, boardClaims, overlapOptions);
   const activeLanesSource = activeLanes !== null ? "flag" : "board";
   const itemById = new Map(queue.items.map((item) => [item.id, item]));
 
@@ -1349,7 +1623,7 @@ export function pickNextSlice({
       continue;
     }
 
-    const overlaps = findBoardOverlaps(item, allOverlapClaims);
+    const overlaps = findBoardOverlaps(item, allOverlapClaims, overlapOptions);
     if (overlaps.length > 0) {
       const detail = overlaps.map((o) => `${o.chat} (${o.matches.join(", ")})`).join("; ");
       skipped.push({
@@ -1512,7 +1786,12 @@ function runNodeScript(scriptPath, args, { timeoutMs = 25_000, env } = {}) {
   };
 }
 
-export function loadLiveBoard(boardScript = DEFAULT_BOARD_SCRIPT, runScript = runNodeScript, baseEnv = process.env) {
+export function loadLiveBoard(
+  boardScript = DEFAULT_BOARD_SCRIPT,
+  runScript = runNodeScript,
+  baseEnv = process.env,
+  { nowMs = Date.now() } = {},
+) {
   // Strip T3CODE_THREAD_ID so board.mjs look returns ALL active claims, including this
   // thread's own claim if called before `board.mjs done` (avoids undercounting activeLanes
   // or missing self-overlap).
@@ -1533,7 +1812,7 @@ export function loadLiveBoard(boardScript = DEFAULT_BOARD_SCRIPT, runScript = ru
       warning: `board.mjs look exited ${res.status}: check t3_thread_list and open PRs manually`,
     };
   }
-  const parsed = parseBoardLookOutput(res.stdout);
+  const parsed = parseBoardLookOutput(res.stdout, nowMs);
   const active = parsed.filter((c) => !c.stale);
   const stale = parsed.filter((c) => c.stale);
   return { active, stale, warning: null };
@@ -1829,7 +2108,7 @@ export function runCli(
         boardClaims = norm.active;
         staleBoardClaims = norm.stale;
       } else {
-        const live = loadLiveBoard(boardScript, runScript);
+        const live = loadLiveBoard(boardScript, runScript, process.env, { nowMs: now });
         boardClaims = live.active;
         staleBoardClaims = live.stale;
         boardWarning = live.warning;
@@ -1844,6 +2123,7 @@ export function runCli(
         budget = loadLiveBudget(budgetScript, runScript);
       }
 
+      const relQueueFile = toSafeSharedQueuePath(relative(cwd, filePath));
       const result = pickNextSlice({
         queue,
         maxLanes,
@@ -1853,6 +2133,7 @@ export function runCli(
         boardWarning,
         budget,
         nowMs: now,
+        ...(relQueueFile ? { queueFile: relQueueFile } : {}),
       });
       return emit(0, { file: filePath, ...result }, formatNextText(result));
     }
