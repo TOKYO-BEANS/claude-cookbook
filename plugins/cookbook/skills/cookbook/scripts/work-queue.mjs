@@ -193,16 +193,24 @@ export function computeWake(waitUntilMs, { bufferMs = WAKE_BUFFER_MS, fallbackMs
     const wakeAt = safeIso(waitUntilMs + buffer);
     if (wakeAt) return { wakeAt, wakeSource: "budget-reset" };
   }
-  const wakeAt = safeIso(nowMs + fallback);
-  return wakeAt ? { wakeAt, wakeSource: "fallback-30m" } : { wakeAt: null, wakeSource: null };
+  // Clamp to the Date maximum so a valid nowMs near the upper bound still yields a wake time.
+  return { wakeAt: safeIso(Math.min(nowMs + fallback, MAX_DATE_MS)), wakeSource: "fallback-30m" };
 }
 
 export function computeWakeAtIso(waitUntilMs, opts = {}) {
   return computeWake(waitUntilMs, opts).wakeAt;
 }
 
-export const WAKE_HINT =
-  "No active lanes: no lane close will rerun refill. Schedule a one-time wake task (schedule_task, type once, bindToCurrentThread) at wakeAt (already +5m past reset) to rerun `work-queue.mjs next`, & snooze this thread until then.";
+const WAKE_HINT_PREFIX =
+  "No active lanes: no lane close will rerun refill. Schedule a one-time wake task (schedule_task, type once, bindToCurrentThread) at wakeAt";
+const WAKE_HINT_SUFFIX = " to rerun `work-queue.mjs next`, & snooze this thread until then.";
+
+/** Wake hint whose wording matches why wakeAt was chosen (wakeSource); null when there is no wake time. */
+export function wakeHintFor(wakeSource) {
+  if (wakeSource === "budget-reset") return `${WAKE_HINT_PREFIX} (5m after the earliest budget reset)${WAKE_HINT_SUFFIX}`;
+  if (wakeSource === "fallback-30m") return `${WAKE_HINT_PREFIX} (30m from now: no usable future reset time)${WAKE_HINT_SUFFIX}`;
+  return null;
+}
 
 // --- Safe bounded regular-file & atomic JSON I/O (shared lib/atomic-io.mjs) ---
 
@@ -1390,7 +1398,7 @@ export function pickNextSlice({
       wakeAt,
       wakeSource,
       wakeRecommended,
-      wakeHint: wakeRecommended ? WAKE_HINT : null,
+      wakeHint: wakeRecommended ? wakeHintFor(wakeSource) : null,
       item: null,
       teammate: null,
       launchHint: null,
@@ -1635,7 +1643,7 @@ function formatNextText(result) {
     if (reset) lines.push(`Earliest reset: ${reset}`);
     if (result.wakeRecommended && result.wakeAt) {
       lines.push(`Wake at: ${result.wakeAt} (${result.wakeSource})`);
-      lines.push(`Wake hint: ${result.wakeHint ?? WAKE_HINT}`);
+      lines.push(`Wake hint: ${result.wakeHint ?? wakeHintFor(result.wakeSource)}`);
     }
   }
   if (result.skipped.length > 0) {

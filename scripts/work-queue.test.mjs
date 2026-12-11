@@ -42,7 +42,7 @@ import {
   validateQueue,
   WAKE_BUFFER_MS,
   WAKE_FALLBACK_MS,
-  WAKE_HINT,
+  wakeHintFor,
   withQueueLock,
   writeJsonAtomic,
 } from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
@@ -1158,9 +1158,24 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
       // MAX_DATE_MS +/- small values: waitUntil + 5m leaves the Date range, so never throws, falls back instead
       assert.deepEqual(computeWake(until, { nowMs: NOW }), { wakeAt: fallback, wakeSource: "fallback-30m" }, String(until));
     }
-    for (const nowMs of [Number.NaN, Infinity, 1e20, MAX_DATE_MS, "now"]) {
+    for (const nowMs of [Number.NaN, Infinity, 1e20, MAX_DATE_MS + 1, -MAX_DATE_MS - 1, "now"]) {
       assert.deepEqual(computeWake(NOW + 1000, { nowMs }), { wakeAt: null, wakeSource: null }, String(nowMs));
     }
+    // A valid nowMs at or near the Date maximum still wakes: the fallback clamps to the maximum date
+    const maxIso = new Date(MAX_DATE_MS).toISOString();
+    for (const nowMs of [MAX_DATE_MS, MAX_DATE_MS - 1, MAX_DATE_MS - WAKE_FALLBACK_MS + 1]) {
+      assert.deepEqual(computeWake(null, { nowMs }), { wakeAt: maxIso, wakeSource: "fallback-30m" }, String(nowMs));
+    }
+    const boundary = pickNextSlice({
+      queue: makeQueue([makeItem()]),
+      activeLanes: 0,
+      boardClaims: [],
+      budget: interpretBudget(drainedBudgetRaw()),
+      nowMs: MAX_DATE_MS,
+    });
+    assert.equal(boundary.wakeAt, maxIso);
+    assert.equal(boundary.wakeRecommended, true);
+    assert.equal(boundary.wakeHint, wakeHintFor("fallback-30m"));
     // Default nowMs is Date.now(): a reset 1h ahead wakes 5m after it
     const future = Date.now() + 3_600_000;
     assert.equal(computeWakeAtIso(future), new Date(future + WAKE_BUFFER_MS).toISOString());
@@ -1175,7 +1190,9 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(idle.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
     assert.equal(idle.wakeSource, "budget-reset");
     assert.equal(idle.wakeRecommended, true);
-    assert.equal(idle.wakeHint, WAKE_HINT);
+    assert.equal(idle.wakeHint, wakeHintFor("budget-reset"));
+    assert.match(idle.wakeHint, /5m after the earliest budget reset/);
+    assert.doesNotMatch(idle.wakeHint, /30m from now/);
 
     const busy = waitResult({ claudeUntil, geminiUntil, activeLanes: 2 });
     assert.equal(busy.action, "wait");
@@ -1192,6 +1209,11 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(stale.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
     assert.equal(stale.wakeSource, "fallback-30m");
     assert.equal(stale.wakeRecommended, true);
+    // The hint must not claim a reset-based wake on the fallback path
+    assert.equal(stale.wakeHint, wakeHintFor("fallback-30m"));
+    assert.match(stale.wakeHint, /30m from now: no usable future reset time/);
+    assert.doesNotMatch(stale.wakeHint, /after the earliest budget reset|past reset/);
+    assert.equal(wakeHintFor(null), null);
 
     const missing = waitResult({});
     assert.equal(missing.action, "wait");
@@ -1240,7 +1262,7 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
         assert.equal(parsed.wakeAt, expectedWake);
         assert.equal(parsed.wakeSource, "budget-reset");
         assert.equal(parsed.wakeRecommended, true);
-        assert.equal(parsed.wakeHint, WAKE_HINT);
+        assert.equal(parsed.wakeHint, wakeHintFor("budget-reset"));
       }
 
       const text = runCli([...base, "--now", "2026-12-11T10:00:00Z"], { cwd: dir });
@@ -1261,6 +1283,7 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
       // Stale resets at --now: 30m fallback
       const late = JSON.parse(runCli([...base, "--now", "2026-12-11T15:00:00Z", "--json"], { cwd: dir }).out);
       assert.equal(late.wakeSource, "fallback-30m");
+      assert.equal(late.wakeHint, wakeHintFor("fallback-30m"));
       assert.equal(late.wakeAt, "2026-12-11T15:30:00.000Z");
 
       // Unrepresentable --now rejected instead of overflowing later
