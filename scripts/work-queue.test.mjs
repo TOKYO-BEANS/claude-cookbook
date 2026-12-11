@@ -1212,6 +1212,7 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(mixed.wakeSource, "budget-reset");
     assert.equal(mixed.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
     assert.equal(mixed.wakeHint, wakeHintFor("budget-reset"));
+    assert.equal(mixed.nextResetAt, new Date(geminiUntil).toISOString());
 
     // Across slices: a Claude-only slice (stale Claude reset) and an auto slice (future Gemini reset)
     const twoSlices = pickNextSlice({
@@ -1239,6 +1240,7 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(stale.wakeAt, new Date(NOW + WAKE_FALLBACK_MS).toISOString());
     assert.equal(stale.wakeSource, "fallback-30m");
     assert.equal(stale.wakeRecommended, true);
+    assert.equal(stale.nextResetAt, null);
     // The hint must not claim a reset-based wake on the fallback path
     assert.equal(stale.wakeHint, wakeHintFor("fallback-30m"));
     assert.match(stale.wakeHint, /30m from now: no usable future reset time/);
@@ -1314,6 +1316,12 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
       const late = JSON.parse(runCli([...base, "--now", "2026-12-11T15:00:00Z", "--json"], { cwd: dir }).out);
       assert.equal(late.wakeSource, "fallback-30m");
       assert.equal(late.wakeHint, wakeHintFor("fallback-30m"));
+      assert.equal(late.nextResetAt, null);
+      // Text never shows a past reset beside a fallback wake
+      const lateText = runCli([...base, "--now", "2026-12-11T15:00:00Z"], { cwd: dir });
+      assert.equal(lateText.code, 0, lateText.out);
+      assert.doesNotMatch(lateText.out, /Earliest reset:/);
+      assert.match(lateText.out, /^Wake at: 2026-12-11T15:30:00\.000Z \(fallback-30m\)$/m);
       assert.equal(late.wakeAt, "2026-12-11T15:30:00.000Z");
 
       // Unrepresentable --now rejected instead of overflowing later

@@ -1400,7 +1400,8 @@ export function pickNextSlice({
   }
 
   if (budgetBlockedCount > 0) {
-    const { wakeAt, wakeSource } = computeWake(earliestFutureWait(wakeCandidates, nowMs), { nowMs });
+    const nextReset = earliestFutureWait(wakeCandidates, nowMs);
+    const { wakeAt, wakeSource } = computeWake(nextReset, { nowMs });
     // why: with 0 active lanes no lane close will rerun refill, so the caller must schedule a wake.
     const wakeRecommended = computedActiveLanes === 0 && wakeAt !== null;
     return {
@@ -1408,6 +1409,7 @@ export function pickNextSlice({
       action: "wait",
       reason: `${budgetBlockedCount} unblocked ready slice(s) waiting on subscription budget.`,
       waitUntil: earliestBudgetWait,
+      nextResetAt: safeIso(nextReset), // earliest reset still ahead of nowMs (the one wakeAt uses), or null
       wakeAt,
       wakeSource,
       wakeRecommended,
@@ -1652,8 +1654,8 @@ function formatNextText(result) {
     lines.push(`Brief: ${result.item.brief}`);
     if (result.item.note) lines.push(`Note: ${result.item.note}`);
   } else if (result.action === "wait") {
-    const reset = safeIso(result.waitUntil);
-    if (reset) lines.push(`Earliest reset: ${reset}`);
+    // Only a reset still ahead: a past waitUntil would contradict a fallback wake time.
+    if (result.nextResetAt) lines.push(`Earliest reset: ${result.nextResetAt}`);
     if (result.wakeRecommended && result.wakeAt) {
       lines.push(`Wake at: ${result.wakeAt} (${result.wakeSource})`);
       lines.push(`Wake hint: ${result.wakeHint ?? wakeHintFor(result.wakeSource)}`);
