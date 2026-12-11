@@ -197,6 +197,13 @@ export function computeWake(waitUntilMs, { bufferMs = WAKE_BUFFER_MS, fallbackMs
   return { wakeAt: safeIso(Math.min(nowMs + fallback, MAX_DATE_MS)), wakeSource: "fallback-30m" };
 }
 
+/** Earliest representable reset strictly after nowMs, or null (stale, invalid & overflowing values are ignored). */
+export function earliestFutureWait(values, nowMs) {
+  if (!isDateMs(nowMs)) return null;
+  const future = values.filter((v) => isDateMs(v) && v > nowMs);
+  return future.length > 0 ? Math.min(...future) : null;
+}
+
 export function computeWakeAtIso(waitUntilMs, opts = {}) {
   return computeWake(waitUntilMs, opts).wakeAt;
 }
@@ -1073,6 +1080,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     return {
       runnable: false,
       waitUntil: budget.claude.waitUntil,
+      waitCandidates: [budget.claude.waitUntil],
       reason: `non-TOKYO-BEANS repo requires Claude, which is unavailable (${budget.claude.why})`,
     };
   }
@@ -1088,6 +1096,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     return {
       runnable: false,
       waitUntil: budget.claude.waitUntil,
+      waitCandidates: [budget.claude.waitUntil],
       reason: `preferredTeammate=claude waiting for Claude budget (${budget.claude.why})`,
     };
   }
@@ -1110,6 +1119,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     return {
       runnable: false,
       waitUntil: earliestWait(budget.claude.waitUntil, budget.gemini.waitUntil),
+      waitCandidates: [budget.claude.waitUntil, budget.gemini.waitUntil],
       reason: `both Gemini (${budget.gemini.why}) and Claude (${budget.claude.why}) are unavailable`,
     };
   }
@@ -1161,6 +1171,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
   return {
     runnable: false,
     waitUntil: earliestWait(budget.claude.waitUntil, budget.gemini.waitUntil),
+    waitCandidates: [budget.claude.waitUntil, budget.gemini.waitUntil],
     reason: `both Claude (${budget.claude.why}) and Gemini (${budget.gemini.why}) are unavailable`,
   };
 }
@@ -1321,6 +1332,7 @@ export function pickNextSlice({
   const skipped = [];
   let budgetBlockedCount = 0;
   let earliestBudgetWait = null;
+  const wakeCandidates = []; // every reset that could unblock a slice, kept apart so a stale one cannot hide a future one
 
   const inProgressClaims = inProgressAsSyntheticClaims(queue);
   const allOverlapClaims = [...boardClaims, ...inProgressClaims];
@@ -1351,6 +1363,7 @@ export function pickNextSlice({
     if (!selection.runnable) {
       budgetBlockedCount += 1;
       earliestBudgetWait = earliestWait(earliestBudgetWait, selection.waitUntil);
+      wakeCandidates.push(...(selection.waitCandidates ?? [selection.waitUntil]));
       skipped.push({
         id: item.id,
         reason: selection.reason,
@@ -1387,7 +1400,7 @@ export function pickNextSlice({
   }
 
   if (budgetBlockedCount > 0) {
-    const { wakeAt, wakeSource } = computeWake(earliestBudgetWait, { nowMs });
+    const { wakeAt, wakeSource } = computeWake(earliestFutureWait(wakeCandidates, nowMs), { nowMs });
     // why: with 0 active lanes no lane close will rerun refill, so the caller must schedule a wake.
     const wakeRecommended = computedActiveLanes === 0 && wakeAt !== null;
     return {

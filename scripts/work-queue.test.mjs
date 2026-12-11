@@ -23,6 +23,7 @@ import {
   claimState,
   computeWake,
   computeWakeAtIso,
+  earliestFutureWait,
   countQueueActiveLanes,
   findBoardOverlaps,
   isStackAtlasRepo,
@@ -1200,6 +1201,35 @@ describe("work-queue.mjs auto-wake on budget WAIT", () => {
     assert.equal(busy.wakeSource, "budget-reset");
     assert.equal(busy.wakeRecommended, false);
     assert.equal(busy.wakeHint, null);
+  });
+
+  it("a stale reset never hides a later future reset (wake from the earliest future one)", () => {
+    // Claude's reset already passed, Gemini resets in 1h: wake 5m after Gemini's reset, not the 30m fallback
+    const geminiUntil = NOW + 3_600_000;
+    const mixed = waitResult({ claudeUntil: NOW - 60_000, geminiUntil });
+    assert.equal(mixed.action, "wait");
+    assert.equal(mixed.waitUntil, NOW - 60_000);
+    assert.equal(mixed.wakeSource, "budget-reset");
+    assert.equal(mixed.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
+    assert.equal(mixed.wakeHint, wakeHintFor("budget-reset"));
+
+    // Across slices: a Claude-only slice (stale Claude reset) and an auto slice (future Gemini reset)
+    const twoSlices = pickNextSlice({
+      queue: makeQueue([
+        makeItem({ id: "claude-only", preferredTeammate: "claude", areas: ["area/a"], ownedFiles: ["a.mjs"] }),
+        makeItem({ id: "auto-slice", areas: ["area/b"], ownedFiles: ["b.mjs"] }),
+      ]),
+      activeLanes: 0,
+      boardClaims: [],
+      budget: interpretBudget(drainedBudgetRaw(NOW - 60_000, geminiUntil)),
+      nowMs: NOW,
+    });
+    assert.equal(twoSlices.action, "wait");
+    assert.equal(twoSlices.wakeAt, new Date(geminiUntil + WAKE_BUFFER_MS).toISOString());
+
+    assert.equal(earliestFutureWait([NOW - 1, NOW, NOW + 10, NOW + 5, 1e20, Number.NaN, null], NOW), NOW + 5);
+    assert.equal(earliestFutureWait([NOW - 1, null], NOW), null);
+    assert.equal(earliestFutureWait([NOW + 5], Number.NaN), null);
   });
 
   it("uses the 30m fallback on wait when resets are stale or missing", () => {
