@@ -160,6 +160,50 @@ function earliestWait(a, b) {
   return vals.length > 0 ? Math.min(...vals) : null;
 }
 
+// --- Auto-wake on budget WAIT ---
+
+export const WAKE_BUFFER_MS = 5 * 60_000; // wake 5m after the earliest budget reset
+export const WAKE_FALLBACK_MS = 30 * 60_000; // wake in 30m when no usable future reset is known
+const MAX_DATE_MS = 8.64e15; // ECMAScript Date range limit (±100,000,000 days)
+
+function isDateMs(ms) {
+  return typeof ms === "number" && Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS;
+}
+
+function nonNegativeMs(value, fallback) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+/** ISO string for a timestamp, or null when it is not a representable date. */
+export function safeIso(ms) {
+  return isDateMs(ms) ? new Date(ms).toISOString() : null;
+}
+
+/**
+ * Wake time for a budget WAIT: `waitUntil + buffer` when waitUntil is a future representable date,
+ * else `now + fallback` (stale, missing, invalid, or overflowing waitUntil). `wakeAt` is null only
+ * when `nowMs` itself is not a representable date.
+ * @returns {{ wakeAt: string | null, wakeSource: "budget-reset" | "fallback-30m" | null }}
+ */
+export function computeWake(waitUntilMs, { bufferMs = WAKE_BUFFER_MS, fallbackMs = WAKE_FALLBACK_MS, nowMs = Date.now() } = {}) {
+  if (!isDateMs(nowMs)) return { wakeAt: null, wakeSource: null };
+  const buffer = nonNegativeMs(bufferMs, WAKE_BUFFER_MS);
+  const fallback = nonNegativeMs(fallbackMs, WAKE_FALLBACK_MS);
+  if (isDateMs(waitUntilMs) && waitUntilMs > nowMs) {
+    const wakeAt = safeIso(waitUntilMs + buffer);
+    if (wakeAt) return { wakeAt, wakeSource: "budget-reset" };
+  }
+  const wakeAt = safeIso(nowMs + fallback);
+  return wakeAt ? { wakeAt, wakeSource: "fallback-30m" } : { wakeAt: null, wakeSource: null };
+}
+
+export function computeWakeAtIso(waitUntilMs, opts = {}) {
+  return computeWake(waitUntilMs, opts).wakeAt;
+}
+
+export const WAKE_HINT =
+  "No active lanes: no lane close will rerun refill. Schedule a one-time wake task (schedule_task, type once, bindToCurrentThread) at wakeAt (already +5m past reset) to rerun `work-queue.mjs next`, & snooze this thread until then.";
+
 // --- Safe bounded regular-file & atomic JSON I/O (shared lib/atomic-io.mjs) ---
 
 function assertTargetPath(filePath, what) {
@@ -1229,6 +1273,7 @@ export function pickNextSlice({
   staleBoardClaims = [],
   boardWarning = null,
   budget,
+  nowMs = Date.now(),
 }) {
   const computedActiveLanes = activeLanes !== null ? activeLanes : countQueueActiveLanes(queue, boardClaims);
   const activeLanesSource = activeLanes !== null ? "flag" : "board";
@@ -1334,11 +1379,18 @@ export function pickNextSlice({
   }
 
   if (budgetBlockedCount > 0) {
+    const { wakeAt, wakeSource } = computeWake(earliestBudgetWait, { nowMs });
+    // why: with 0 active lanes no lane close will rerun refill, so the caller must schedule a wake.
+    const wakeRecommended = computedActiveLanes === 0 && wakeAt !== null;
     return {
       ...base,
       action: "wait",
       reason: `${budgetBlockedCount} unblocked ready slice(s) waiting on subscription budget.`,
       waitUntil: earliestBudgetWait,
+      wakeAt,
+      wakeSource,
+      wakeRecommended,
+      wakeHint: wakeRecommended ? WAKE_HINT : null,
       item: null,
       teammate: null,
       launchHint: null,
@@ -1530,9 +1582,8 @@ function parseIntFlag(raw, name, { min, max }) {
 
 function parseNowFlag(raw) {
   if (raw === undefined) return Date.now();
-  if (/^\d+$/.test(String(raw))) return Number.parseInt(String(raw), 10);
-  const ms = Date.parse(String(raw));
-  if (!Number.isFinite(ms)) throw new Error(`invalid --now timestamp: ${raw}`);
+  const ms = /^\d+$/.test(String(raw)) ? Number(String(raw)) : Date.parse(String(raw));
+  if (!isDateMs(ms)) throw new Error(`invalid --now timestamp: ${raw}`);
   return ms;
 }
 
@@ -1578,8 +1629,14 @@ function formatNextText(result) {
       lines.push(`Start check (required before non-Claude launch): ${result.launchHint.codexStartCheckCmd}`);
     }
     lines.push(`Brief: ${result.item.brief}`);
-  } else if (result.action === "wait" && result.waitUntil) {
-    lines.push(`Earliest reset: ${new Date(result.waitUntil).toISOString()}`);
+    if (result.item.note) lines.push(`Note: ${result.item.note}`);
+  } else if (result.action === "wait") {
+    const reset = safeIso(result.waitUntil);
+    if (reset) lines.push(`Earliest reset: ${reset}`);
+    if (result.wakeRecommended && result.wakeAt) {
+      lines.push(`Wake at: ${result.wakeAt} (${result.wakeSource})`);
+      lines.push(`Wake hint: ${result.wakeHint ?? WAKE_HINT}`);
+    }
   }
   if (result.skipped.length > 0) {
     lines.push(`Skipped (${result.skipped.length}):`);
@@ -1768,6 +1825,7 @@ export function runCli(
         staleBoardClaims,
         boardWarning,
         budget,
+        nowMs: now,
       });
       return emit(0, { file: filePath, ...result }, formatNextText(result));
     }
