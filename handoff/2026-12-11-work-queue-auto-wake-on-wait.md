@@ -18,8 +18,11 @@
 
 ## Verification
 
-- `node scripts/check.mjs --room`: passes; `recipes/work-queue.md` 8,486 of 8,500 bytes.
-- Depot sandbox full suite: see below.
+- `node scripts/check.mjs --room`: `Cookbook check passed.`; `recipes/work-queue.md` 8,499 of 8,500 bytes.
+- `node scripts/agents.mjs`: `Dispatch profile check passed.` `work-queue.mjs validate --file docs/work-queue.json --json`: `ok: true`.
+- Independent non-author semantic audit of the recipe edit: 0 HIGH, 1 MEDIUM (step 5 said settle while step 6 said snooze on the wake path; step 5 now says snooze, never settle), LOWs on wording (the remote-brief sentence reworded; `--now` -> now). Then only this recipe's manifest entry was refreshed. `context-density-check --strict`: `drift_or_new=0`.
+- Depot sandbox full suite (`n923xqf8sv0ql3g`, 14.7 s at 4 vCPU, commit `90f87d3`): `npm ci --ignore-scripts && npm test` -> `tests 1040, pass 1037, fail 0, skipped 3`.
+- Final head checks and AI review: see the PR.
 
 ## Outstanding / dead ends
 
