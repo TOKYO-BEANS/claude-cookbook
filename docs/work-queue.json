@@ -176,7 +176,7 @@
       "dependsOn": [],
       "status": "ready",
       "preferredTeammate": "auto",
-      "brief": "Harden plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs and scripts/atomic-io.test.mjs: add fsOps.oNoFollow <= 0x7fffffff upper-bound validation; use { bigint: true } on lstatSync/fstatSync in the oNoFollow===0 Windows fallback with Number.isSafeInteger identity checks and BigInt(maxBytes) size comparisons so 64-bit NTFS File Reference Numbers never lose low bits; treat FreeBSD EMLINK alongside ELOOP for symlink refusal; add optional singleLink (nlink === 1) guard and safeReadRegularFileAsync (single FileHandle open/fstat/bounded-read); add regression tests including a name-swap TOCTOU check proving callers never re-open by path.",
+      "brief": "Harden plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs and scripts/atomic-io.test.mjs: add fsOps.oNoFollow <= 0x7fffffff upper-bound validation; use { bigint: true } on lstatSync/fstatSync in the oNoFollow===0 Windows fallback, comparing BigInt dev/ino directly (rejecting 0n/0 ino, validating numeric mock IDs with Number.isSafeInteger) and using BigInt(maxBytes) size comparisons so 64-bit NTFS File Reference Numbers never lose low bits; treat FreeBSD EMLINK alongside ELOOP for symlink refusal; add optional singleLink (nlink === 1) guard and safeReadRegularFileAsync (single FileHandle open/fstat/bounded-read); add regression tests including a name-swap TOCTOU check proving callers never re-open by path.",
       "priority": 20
     }
   ]
