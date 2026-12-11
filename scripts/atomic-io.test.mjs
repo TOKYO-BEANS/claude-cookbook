@@ -1,30 +1,38 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import {
+import fs, {
   chmodSync,
   closeSync,
   constants as fsConstants,
   fstatSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fsPromises from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   ATOMIC_WRITE_MAX_OPEN_ATTEMPTS,
   isSystemErrnoError,
+  resolveAsyncReadFsOps,
   resolveReadFsOps,
   resolveWriteFsOps,
+  safeReadRegularFileAsync,
   safeReadRegularFileNoFollow,
+  safeReadRegularFileNoFollowAsync,
   writeFileAtomic,
   writeJsonAtomic,
 } from '../plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs';
@@ -139,17 +147,58 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
         }),
       TypeError,
     );
-    assert.throws(
-      () =>
-        resolveReadFsOps({
-          openSync: () => 1,
-          fstatSync: () => ({ isFile: () => true, size: 0 }),
-          readSync: () => 0,
-          closeSync: () => {},
-          oNoFollow: -1,
-        }),
-      TypeError,
+    for (const badONoFollow of [-1, 0x80000000, 0x100000000, Number.MAX_SAFE_INTEGER, 1.5, Number.NaN, '0', 0n, null]) {
+      assert.throws(
+        () =>
+          resolveReadFsOps({
+            openSync: () => 1,
+            fstatSync: () => ({ isFile: () => true, size: 0 }),
+            readSync: () => 0,
+            closeSync: () => {},
+            lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true }),
+            oNoFollow: badONoFollow,
+          }),
+        TypeError,
+        `expected resolveReadFsOps to reject oNoFollow=${String(badONoFollow)}`,
+      );
+      assert.throws(
+        () =>
+          resolveAsyncReadFsOps({
+            open: async () => ({}),
+            lstat: async () => ({}),
+            oNoFollow: badONoFollow,
+          }),
+        TypeError,
+        `expected resolveAsyncReadFsOps to reject oNoFollow=${String(badONoFollow)}`,
+      );
+    }
+    assert.equal(
+      resolveReadFsOps({
+        openSync: () => 1,
+        fstatSync: () => ({ isFile: () => true, size: 0 }),
+        readSync: () => 0,
+        closeSync: () => {},
+        oNoFollow: 0x7fffffff,
+      }).oNoFollow,
+      0x7fffffff,
     );
+    assert.equal(
+      resolveAsyncReadFsOps({
+        open: async () => ({}),
+        oNoFollow: 0x7fffffff,
+      }).oNoFollow,
+      0x7fffffff,
+    );
+
+    const defAsyncRead = resolveAsyncReadFsOps(null);
+    assert.equal(typeof defAsyncRead.openFn, 'function');
+    assert.equal(typeof defAsyncRead.lstatFn, 'function');
+    assert.equal(defAsyncRead.oNoFollow, fsConstants.O_NOFOLLOW ?? 0);
+    assert.throws(() => resolveAsyncReadFsOps({ open: async () => ({}), oNoFollow: 0 }), TypeError);
+    assert.throws(() => resolveAsyncReadFsOps({ open: async () => ({}), lstat: 'not-a-fn' }), TypeError);
+    for (const bad of ['str', 42, false, {}]) {
+      assert.throws(() => resolveAsyncReadFsOps(bad), TypeError);
+    }
 
     const defWrite = resolveWriteFsOps(undefined);
     assert.equal(typeof defWrite.mkdirFn, 'function');
@@ -1019,5 +1068,623 @@ describe('plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs', () => {
     );
     assert.equal(closes, 1);
     assert.equal(unlinks, 1);
+  });
+
+  it('safeReadRegularFileNoFollow preserves 64-bit BigInt dev/ino, compares BigInt sizes, and validates numeric IDs', () => {
+    const dev64 = 0x0010_0000_0000_0001n;
+    const inoA = 0x1234_5678_9abc_def0n;
+    const inoB = 0x1234_5678_9abc_def1n;
+    // Prove float64 conversion would collapse inoA and inoB into the same Number
+    assert.equal(Number(inoA), Number(inoB));
+    assert.notEqual(inoA, inoB);
+
+    // Matching 64-bit BigInt (dev, ino) succeeds and passes { bigint: true } to lstatSync and fstatSync
+    const lstatOpts = [];
+    const fstatOpts = [];
+    let readDone = false;
+    let closeCalls = 0;
+    const ok64 = safeReadRegularFileNoFollow('/fake/ntfs-ok.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: (_p, opts) => {
+          lstatOpts.push(opts);
+          return {
+            isSymbolicLink: () => false,
+            isFile: () => true,
+            dev: dev64,
+            ino: inoA,
+            uid: 1000n,
+            mode: 0o100600n,
+            size: 2n,
+            nlink: 1n,
+          };
+        },
+        openSync: () => 41,
+        fstatSync: (_fd, opts) => {
+          fstatOpts.push(opts);
+          return {
+            isFile: () => true,
+            dev: dev64,
+            ino: inoA,
+            uid: 1000n,
+            mode: 0o100600n,
+            size: 2n,
+            nlink: 1n,
+          };
+        },
+        readSync: (_fd, buf, off) => {
+          if (readDone) return 0;
+          readDone = true;
+          buf.write('hi', off, 2, 'utf8');
+          return 2;
+        },
+        closeSync: () => {
+          closeCalls += 1;
+        },
+      },
+    });
+    assert.equal(ok64.exists, true);
+    assert.equal(ok64.ok, true);
+    assert.equal(ok64.buffer.toString('utf8'), 'hi');
+    assert.deepEqual(lstatOpts, [{ bigint: true }, { bigint: true }]);
+    assert.deepEqual(fstatOpts, [{ bigint: true }]);
+    assert.equal(ok64.stat.uid, 1000);
+    assert.equal(ok64.stat.mode, 0o100600);
+    assert.equal(ok64.stat.size, 2);
+    assert.equal(ok64.stat.nlink, 1);
+    assert.equal(typeof ok64.stat.size, 'number');
+    assert.equal(closeCalls, 1);
+
+    // 64-bit NTFS FRNs differing only in low bit (> MAX_SAFE_INTEGER) are caught as raced symlink/path
+    let reads = 0;
+    closeCalls = 0;
+    const lowBitRace = safeReadRegularFileNoFollow('/fake/ntfs-race.txt', 100, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => ({
+          isSymbolicLink: () => false,
+          isFile: () => true,
+          dev: dev64,
+          ino: inoA,
+          size: 4n,
+        }),
+        openSync: () => 42,
+        fstatSync: () => ({
+          isFile: () => true,
+          dev: dev64,
+          ino: inoB,
+          uid: 0n,
+          mode: 0o600n,
+          size: 4n,
+        }),
+        readSync: () => {
+          reads += 1;
+          return 0;
+        },
+        closeSync: () => {
+          closeCalls += 1;
+        },
+      },
+    });
+    assert.equal(lowBitRace.exists, true);
+    assert.equal(lowBitRace.ok, false);
+    assert.equal(lowBitRace.code, 'ELOOP');
+    assert.equal(reads, 0);
+    assert.equal(closeCalls, 1);
+
+    // Rejects BigInt zero inode (0n), unsafe float64 numeric IDs, and mixed number/bigint IDs
+    for (const badPair of [
+      { pre: { dev: 1n, ino: 0n }, fd: { dev: 1n, ino: 0n } },
+      { pre: { dev: 1, ino: Number.MAX_SAFE_INTEGER + 2 }, fd: { dev: 1, ino: Number.MAX_SAFE_INTEGER + 2 } },
+      { pre: { dev: Number.MAX_SAFE_INTEGER + 2, ino: 10 }, fd: { dev: Number.MAX_SAFE_INTEGER + 2, ino: 10 } },
+      { pre: { dev: 1, ino: 1.5 }, fd: { dev: 1, ino: 1.5 } },
+      { pre: { dev: 1, ino: 42 }, fd: { dev: 1n, ino: 42n } },
+    ]) {
+      reads = 0;
+      closeCalls = 0;
+      const res = safeReadRegularFileNoFollow('/fake/bad-id.txt', 100, {
+        fsOps: {
+          oNoFollow: 0,
+          lstatSync: () => ({ isSymbolicLink: () => false, isFile: () => true, ...badPair.pre, size: 1 }),
+          openSync: () => 43,
+          fstatSync: () => ({ isFile: () => true, ...badPair.fd, size: 1 }),
+          readSync: () => {
+            reads += 1;
+            return 0;
+          },
+          closeSync: () => {
+            closeCalls += 1;
+          },
+        },
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.code, 'ELOOP');
+      assert.equal(reads, 0);
+      assert.equal(closeCalls, 1);
+    }
+
+    // BigInt st.size comparison against BigInt(maxBytes) catches sizes above MAX_SAFE_INTEGER without rounding
+    reads = 0;
+    closeCalls = 0;
+    const hugeSize = safeReadRegularFileNoFollow('/fake/huge.bin', Number.MAX_SAFE_INTEGER, {
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => ({
+          isSymbolicLink: () => false,
+          isFile: () => true,
+          dev: dev64,
+          ino: inoA,
+          size: BigInt(Number.MAX_SAFE_INTEGER) + 1n,
+        }),
+        openSync: () => 44,
+        fstatSync: () => ({
+          isFile: () => true,
+          dev: dev64,
+          ino: inoA,
+          size: BigInt(Number.MAX_SAFE_INTEGER) + 1n,
+        }),
+        readSync: () => {
+          reads += 1;
+          return 0;
+        },
+        closeSync: () => {
+          closeCalls += 1;
+        },
+      },
+    });
+    assert.equal(hugeSize.exists, true);
+    assert.equal(hugeSize.ok, false);
+    assert.equal(hugeSize.code, 'EFBIG');
+    assert.equal(reads, 0);
+    assert.equal(closeCalls, 1);
+  });
+
+  it('safeReadRegularFileNoFollow treats FreeBSD EMLINK as symlink refusal and enforces optional singleLink', (t) => {
+    const mockNoFollow = fsConstants.O_NOFOLLOW || 0x20000;
+
+    // Non-boolean singleLink rejected before openSync
+    let opened = 0;
+    assert.throws(
+      () =>
+        safeReadRegularFileNoFollow('/fake/a', 10, {
+          singleLink: 'yes',
+          fsOps: {
+            oNoFollow: mockNoFollow,
+            openSync: () => {
+              opened += 1;
+              return 1;
+            },
+            fstatSync: () => ({ isFile: () => true, size: 0, nlink: 1 }),
+            readSync: () => 0,
+            closeSync: () => {},
+          },
+        }),
+      TypeError,
+    );
+    assert.equal(opened, 0);
+
+    // FreeBSD open(..., O_NOFOLLOW) returns EMLINK on symlinks -> normalized to ELOOP
+    const emlinkRes = safeReadRegularFileNoFollow('/fake/freebsd-sym', 64, {
+      fsOps: {
+        oNoFollow: mockNoFollow,
+        openSync: () => {
+          throw makeErrno('EMLINK', 'too many links (FreeBSD O_NOFOLLOW symlink)');
+        },
+        fstatSync: () => {
+          throw new Error('must not fstat');
+        },
+        readSync: () => 0,
+        closeSync: () => {
+          throw new Error('must not close');
+        },
+      },
+    });
+    assert.equal(emlinkRes.exists, true);
+    assert.equal(emlinkRes.ok, false);
+    assert.equal(emlinkRes.code, 'ELOOP');
+    assert.equal(emlinkRes.error, 'refusing symlink');
+
+    // Mock singleLink rejects nlink 2, 2n, 0, 0n, undefined and accepts 1 / 1n
+    for (const badNlink of [2, 2n, 0, 0n, undefined, Number.NaN]) {
+      let reads = 0;
+      let closes = 0;
+      const refused = safeReadRegularFileNoFollow('/fake/hl', 64, {
+        singleLink: true,
+        fsOps: {
+          oNoFollow: mockNoFollow,
+          openSync: () => 51,
+          fstatSync: () => ({ isFile: () => true, size: 2, nlink: badNlink }),
+          readSync: () => {
+            reads += 1;
+            return 0;
+          },
+          closeSync: () => {
+            closes += 1;
+          },
+        },
+      });
+      assert.equal(refused.exists, true);
+      assert.equal(refused.ok, false);
+      assert.equal(refused.code, 'EMLINK');
+      assert.equal(reads, 0);
+      assert.equal(closes, 1);
+    }
+
+    // oNoFollow === 0 catches hard link added between fstat and post-lstat
+    let raceReads = 0;
+    let raceCloses = 0;
+    let lstatStep = 0;
+    const hlRace = safeReadRegularFileNoFollow('/fake/hl-race', 64, {
+      singleLink: true,
+      fsOps: {
+        oNoFollow: 0,
+        lstatSync: () => {
+          lstatStep += 1;
+          return {
+            isSymbolicLink: () => false,
+            isFile: () => true,
+            dev: 1n,
+            ino: 99n,
+            size: 2n,
+            nlink: lstatStep === 1 ? 1n : 2n,
+          };
+        },
+        openSync: () => 52,
+        fstatSync: () => ({ isFile: () => true, dev: 1n, ino: 99n, size: 2n, nlink: 1n }),
+        readSync: () => {
+          raceReads += 1;
+          return 0;
+        },
+        closeSync: () => {
+          raceCloses += 1;
+        },
+      },
+    });
+    assert.equal(hlRace.ok, false);
+    assert.equal(hlRace.code, 'EMLINK');
+    assert.equal(raceReads, 0);
+    assert.equal(raceCloses, 1);
+
+    // Real FS hard-link refusal vs single-link acceptance
+    const dir = mkdtempSync(join(tmpdir(), 'cookbook-atomic-io-singlelink-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const solo = join(dir, 'solo.txt');
+    writeFileSync(solo, 'solo', 'utf8');
+    const soloRes = safeReadRegularFileNoFollow(solo, 64, { singleLink: true });
+    assert.equal(soloRes.ok, true);
+    assert.equal(soloRes.buffer.toString('utf8'), 'solo');
+    assert.equal(soloRes.stat.nlink, 1);
+
+    const linked = join(dir, 'linked.txt');
+    linkSync(solo, linked);
+    const defaultAllowed = safeReadRegularFileNoFollow(solo, 64);
+    assert.equal(defaultAllowed.ok, true);
+    assert.equal(defaultAllowed.stat.nlink, 2);
+
+    const singleDenied = safeReadRegularFileNoFollow(solo, 64, { singleLink: true });
+    assert.equal(singleDenied.exists, true);
+    assert.equal(singleDenied.ok, false);
+    assert.equal(singleDenied.code, 'EMLINK');
+  });
+
+  it('safeReadRegularFileNoFollowAsync reads via single FileHandle with BigInt stat, EMLINK, singleLink, and Windows fallback', async (t) => {
+    assert.equal(safeReadRegularFileAsync, safeReadRegularFileNoFollowAsync);
+
+    const dir = mkdtempSync(join(tmpdir(), 'cookbook-atomic-io-async-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    // Real FS: regular file, empty file (maxBytes=0), multi-chunk (> 64 KiB), EFBIG, ENOENT, symlinks, dir, FIFO, hard link
+    const file = join(dir, 'hello.txt');
+    writeFileSync(file, 'async-hello', 'utf8');
+    const ok = await safeReadRegularFileNoFollowAsync(file, 11);
+    assert.equal(ok.exists, true);
+    assert.equal(ok.ok, true);
+    assert.equal(ok.buffer.toString('utf8'), 'async-hello');
+    assert.equal(ok.stat.size, 11);
+    assert.equal(typeof ok.stat.uid, 'number');
+    assert.equal(typeof ok.stat.mode, 'number');
+    assert.equal(ok.stat.nlink, 1);
+
+    const empty = join(dir, 'empty.txt');
+    writeFileSync(empty, '', 'utf8');
+    const emptyRes = await safeReadRegularFileNoFollowAsync(empty, 0);
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.buffer.length, 0);
+    assert.equal(emptyRes.stat.size, 0);
+
+    const big = join(dir, 'large.bin');
+    const bigData = Buffer.alloc(140 * 1024, 0x3c);
+    bigData[0] = 0x11;
+    bigData[bigData.length - 1] = 0xee;
+    writeFileSync(big, bigData);
+    const bigOk = await safeReadRegularFileNoFollowAsync(big, bigData.length);
+    assert.equal(bigOk.ok, true);
+    assert.equal(Buffer.compare(bigOk.buffer, bigData), 0);
+
+    const bigOver = await safeReadRegularFileNoFollowAsync(big, bigData.length - 1);
+    assert.equal(bigOver.ok, false);
+    assert.equal(bigOver.code, 'EFBIG');
+
+    assert.deepEqual(await safeReadRegularFileNoFollowAsync(join(dir, 'missing.txt'), 10), { exists: false });
+
+    const sym = join(dir, 'sym.txt');
+    symlinkSync(file, sym);
+    const symRes = await safeReadRegularFileNoFollowAsync(sym, 100);
+    assert.equal(symRes.ok, false);
+    assert.equal(symRes.code, 'ELOOP');
+
+    const dangling = join(dir, 'dangling.txt');
+    symlinkSync(join(dir, 'nope.txt'), dangling);
+    const danglingRes = await safeReadRegularFileNoFollowAsync(dangling, 100);
+    assert.equal(danglingRes.ok, false);
+    assert.equal(danglingRes.code, 'ELOOP');
+
+    const sub = join(dir, 'subdir');
+    mkdirSync(sub);
+    const dirRes = await safeReadRegularFileNoFollowAsync(sub, 100);
+    assert.equal(dirRes.ok, false);
+    assert.equal(dirRes.code, 'ENOTFILE');
+
+    if (process.platform !== 'win32') {
+      const fifo = join(dir, 'pipe.fifo');
+      let madeFifo = false;
+      try {
+        execFileSync('mkfifo', [fifo], { stdio: 'ignore' });
+        madeFifo = true;
+      } catch {
+        // mkfifo unavailable
+      }
+      if (madeFifo) {
+        const fifoRes = await safeReadRegularFileNoFollowAsync(fifo, 100);
+        assert.equal(fifoRes.ok, false);
+        assert.equal(fifoRes.code, 'ENOTFILE');
+      }
+    }
+
+    // singleLink on real FS
+    const hardlink = join(dir, 'hello-hardlink.txt');
+    linkSync(file, hardlink);
+    const hlRefused = await safeReadRegularFileNoFollowAsync(file, 100, { singleLink: true });
+    assert.equal(hlRefused.ok, false);
+    assert.equal(hlRefused.code, 'EMLINK');
+
+    // Validation rejections happen before open()
+    let openCalls = 0;
+    const mockNoFollow = fsConstants.O_NOFOLLOW || 0x20000;
+    const guardAsyncOps = {
+      oNoFollow: mockNoFollow,
+      open: async () => {
+        openCalls += 1;
+        return { stat: async () => ({ isFile: () => true, size: 0n }), read: async () => ({ bytesRead: 0 }), close: async () => {} };
+      },
+    };
+    await assert.rejects(() => safeReadRegularFileNoFollowAsync('', 10, { fsOps: guardAsyncOps }), TypeError);
+    await assert.rejects(() => safeReadRegularFileNoFollowAsync('/tmp/a\0b', 10, { fsOps: guardAsyncOps }), TypeError);
+    await assert.rejects(() => safeReadRegularFileNoFollowAsync('/tmp/a', -1, { fsOps: guardAsyncOps }), RangeError);
+    await assert.rejects(() => safeReadRegularFileNoFollowAsync('/tmp/a', 10, 'bad'), TypeError);
+    await assert.rejects(() => safeReadRegularFileNoFollowAsync('/tmp/a', 10, { fsOps: guardAsyncOps, formatError: 123 }), TypeError);
+    await assert.rejects(() => safeReadRegularFileNoFollowAsync('/tmp/a', 10, { fsOps: guardAsyncOps, singleLink: 'yes' }), TypeError);
+    assert.equal(openCalls, 0);
+
+    // FreeBSD EMLINK on async open -> ELOOP
+    const asyncEmlink = await safeReadRegularFileNoFollowAsync('/fake/sym', 10, {
+      fsOps: {
+        oNoFollow: mockNoFollow,
+        open: async () => {
+          throw makeErrno('EMLINK', 'freebsd symlink');
+        },
+      },
+    });
+    assert.equal(asyncEmlink.ok, false);
+    assert.equal(asyncEmlink.code, 'ELOOP');
+
+    // Async FileHandle flags, handle.stat({ bigint: true }), mid-read growth EFBIG, invalid bytesRead, and close in finally
+    let seenFlags = null;
+    let seenStatOpts = null;
+    let closeCalls = 0;
+    let readStep = 0;
+    const asyncGrew = await safeReadRegularFileNoFollowAsync('/fake/grow', 4, {
+      fsOps: {
+        oNoFollow: mockNoFollow,
+        open: async (_p, flags) => {
+          seenFlags = flags;
+          return {
+            stat: async (opts) => {
+              seenStatOpts = opts;
+              return { isFile: () => true, size: 2n, uid: 1000n, mode: 0o600n, nlink: 1n };
+            },
+            read: async (buf, off, len) => {
+              readStep += 1;
+              if (readStep === 1) {
+                buf.write('abc', off, 3, 'utf8');
+                return { bytesRead: 3 };
+              }
+              const n = Math.min(2, len);
+              buf.write('de', off, n, 'utf8');
+              return { bytesRead: n };
+            },
+            close: async () => {
+              closeCalls += 1;
+            },
+          };
+        },
+      },
+    });
+    assert.equal(seenFlags, fsConstants.O_RDONLY | mockNoFollow | (fsConstants.O_NONBLOCK ?? 0));
+    assert.deepEqual(seenStatOpts, { bigint: true });
+    assert.equal(asyncGrew.ok, false);
+    assert.equal(asyncGrew.code, 'EFBIG');
+    assert.equal(closeCalls, 1);
+
+    // Invalid bytesRead throws RangeError and still closes handle
+    closeCalls = 0;
+    await assert.rejects(
+      () =>
+        safeReadRegularFileNoFollowAsync('/fake/bad-bytes', 10, {
+          fsOps: {
+            oNoFollow: mockNoFollow,
+            open: async () => ({
+              stat: async () => ({ isFile: () => true, size: 2n }),
+              read: async () => ({ bytesRead: 999 }),
+              close: async () => {
+                closeCalls += 1;
+              },
+            }),
+          },
+        }),
+      RangeError,
+    );
+    assert.equal(closeCalls, 1);
+
+    // Windows oNoFollow === 0 fallback in async: 64-bit BigInt FRN mismatch refused before read, match succeeds
+    const dev64 = 0x0020_0000_0000_0007n;
+    const inoA = 0x1234_5678_9abc_def0n;
+    const inoB = 0x1234_5678_9abc_def1n;
+    let asyncReads = 0;
+    closeCalls = 0;
+    const winRace = await safeReadRegularFileNoFollowAsync('/fake/win-race', 64, {
+      fsOps: {
+        oNoFollow: 0,
+        lstat: async (_p, opts) => {
+          assert.deepEqual(opts, { bigint: true });
+          return { isSymbolicLink: () => false, isFile: () => true, dev: dev64, ino: inoA, size: 4n, nlink: 1n };
+        },
+        open: async () => ({
+          stat: async (opts) => {
+            assert.deepEqual(opts, { bigint: true });
+            return { isFile: () => true, dev: dev64, ino: inoB, size: 4n, nlink: 1n };
+          },
+          read: async () => {
+            asyncReads += 1;
+            return { bytesRead: 0 };
+          },
+          close: async () => {
+            closeCalls += 1;
+          },
+        }),
+      },
+    });
+    assert.equal(winRace.ok, false);
+    assert.equal(winRace.code, 'ELOOP');
+    assert.equal(asyncReads, 0);
+    assert.equal(closeCalls, 1);
+
+    let winDone = false;
+    closeCalls = 0;
+    const winOk = await safeReadRegularFileNoFollowAsync('/fake/win-ok', 64, {
+      singleLink: true,
+      fsOps: {
+        oNoFollow: 0,
+        lstat: async (_p, opts) => {
+          assert.deepEqual(opts, { bigint: true });
+          return { isSymbolicLink: () => false, isFile: () => true, dev: dev64, ino: inoA, size: 3n, nlink: 1n };
+        },
+        open: async () => ({
+          stat: async (opts) => {
+            assert.deepEqual(opts, { bigint: true });
+            return { isFile: () => true, dev: dev64, ino: inoA, uid: 501n, mode: 0o100600n, size: 3n, nlink: 1n };
+          },
+          read: async (buf, off) => {
+            if (winDone) return { bytesRead: 0 };
+            winDone = true;
+            buf.write('win', off, 3, 'utf8');
+            return { bytesRead: 3 };
+          },
+          close: async () => {
+            closeCalls += 1;
+          },
+        }),
+      },
+    });
+    assert.equal(winOk.ok, true);
+    assert.equal(winOk.buffer.toString('utf8'), 'win');
+    assert.equal(winOk.stat.uid, 501);
+    assert.equal(winOk.stat.mode, 0o100600);
+    assert.equal(winOk.stat.size, 3);
+    assert.equal(winOk.stat.nlink, 1);
+    assert.equal(closeCalls, 1);
+  });
+
+  it('name-swap TOCTOU proves sync and async readers stay pinned to opened descriptor and never call readFileSync/fs.promises.readFile', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'cookbook-atomic-io-toctou-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+    const readFileSyncSpy = t.mock.method(fs, 'readFileSync', () => {
+      throw new Error('must never call fs.readFileSync');
+    });
+    const readFileAsyncSpy = t.mock.method(fsPromises, 'readFile', async () => {
+      throw new Error('must never call fs.promises.readFile');
+    });
+
+    // Sync: swap path on disk (both file rename and symlink swap) right after openSync, before readSync
+    const syncOrig = join(dir, 'sync-target.txt');
+    const syncAttacker = join(dir, 'sync-attacker.txt');
+    writeFileSync(syncOrig, 'original-sync-fd', 'utf8');
+    writeFileSync(syncAttacker, 'attacker-replacement', 'utf8');
+
+    let syncOpens = 0;
+    const syncRes = safeReadRegularFileNoFollow(syncOrig, 64, {
+      fsOps: {
+        openSync: (p, flags) => {
+          syncOpens += 1;
+          return openSync(p, flags);
+        },
+        fstatSync: (fd, opts) => {
+          // Attacker replaces the pathname with a different file after openSync succeeded
+          renameSync(syncAttacker, syncOrig);
+          return opts ? fstatSync(fd, opts) : fstatSync(fd);
+        },
+        readSync: (fd, buf, off, len, pos) => readSync(fd, buf, off, len, pos),
+        closeSync: (fd) => closeSync(fd),
+        lstatSync: (p, opts) => (opts ? lstatSync(p, opts) : lstatSync(p)),
+      },
+    });
+    assert.equal(syncOpens, 1);
+    if (fsConstants.O_NOFOLLOW) {
+      assert.equal(syncRes.ok, true);
+      assert.equal(syncRes.buffer.toString('utf8'), 'original-sync-fd');
+    } else {
+      assert.equal(syncRes.ok, false);
+      assert.equal(syncRes.code, 'ELOOP');
+    }
+    assert.equal(readFileSyncSpy.mock.callCount(), 0);
+
+    // Async: swap path on disk to a symlink right after fs.promises.open, before handle.read
+    const asyncOrig = join(dir, 'async-target.txt');
+    const asyncAttacker = join(dir, 'async-attacker.txt');
+    writeFileSync(asyncOrig, 'original-async-fh', 'utf8');
+    writeFileSync(asyncAttacker, 'attacker-symlink-target', 'utf8');
+
+    let asyncOpens = 0;
+    const asyncRes = await safeReadRegularFileNoFollowAsync(asyncOrig, 64, {
+      fsOps: {
+        open: async (p, flags) => {
+          asyncOpens += 1;
+          const realHandle = await fsPromises.open(p, flags);
+          return {
+            stat: async (opts) => {
+              const st = await realHandle.stat(opts);
+              // Attacker unlinks original name and plants a symlink to attacker file before handle.read
+              unlinkSync(asyncOrig);
+              symlinkSync(asyncAttacker, asyncOrig);
+              return st;
+            },
+            read: (buf, off, len, pos) => realHandle.read(buf, off, len, pos),
+            close: () => realHandle.close(),
+          };
+        },
+        lstat: (p, opts) => fsPromises.lstat(p, opts),
+      },
+    });
+    assert.equal(asyncOpens, 1);
+    if (fsConstants.O_NOFOLLOW) {
+      assert.equal(asyncRes.ok, true);
+      assert.equal(asyncRes.buffer.toString('utf8'), 'original-async-fh');
+    } else {
+      assert.equal(asyncRes.ok, false);
+      assert.equal(asyncRes.code, 'ELOOP');
+    }
+    assert.equal(lstatSync(asyncOrig).isSymbolicLink(), true);
+    assert.equal(readFileAsyncSpy.mock.callCount(), 0);
   });
 });

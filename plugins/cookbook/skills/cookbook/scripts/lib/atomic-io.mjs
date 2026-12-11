@@ -1,6 +1,6 @@
 // Shared zero-dependency symlink-safe atomic file/JSON writers, bounded
-// O_NOFOLLOW | O_NONBLOCK regular-file reader, and OS/libuv errno classifier
-// for Node 24+ scripts.
+// O_NOFOLLOW | O_NONBLOCK regular-file readers (sync & async FileHandle), and
+// OS/libuv errno classifier for Node 24+ scripts.
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -16,16 +16,91 @@ import {
   unlinkSync,
   writeSync,
 } from 'node:fs';
+import { lstat as lstatAsync, open as openAsync } from 'node:fs/promises';
 import { constants as osConstants } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { getSystemErrorMap } from 'node:util';
 
 export const ATOMIC_WRITE_MAX_OPEN_ATTEMPTS = 8;
 
+const MAX_INT32 = 0x7fffffff;
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
 const SYSTEM_ERRNO_CODES = new Set([
   ...Object.keys(osConstants.errno),
   ...[...getSystemErrorMap().values()].map(([name]) => name),
 ]);
+
+function isValidONoFollow(value) {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_INT32;
+}
+
+function isSameRegularFileIdentity(preStat, fdStat, postStat) {
+  if (!preStat || !fdStat || !postStat) return false;
+  if (postStat.isSymbolicLink() || !postStat.isFile()) return false;
+  const isValidId = (v) => (typeof v === 'number' && Number.isSafeInteger(v)) || typeof v === 'bigint';
+  const isNonZeroIno = (v) =>
+    (typeof v === 'number' && Number.isSafeInteger(v) && v !== 0) || (typeof v === 'bigint' && v !== 0n);
+  return (
+    isValidId(preStat.dev) &&
+    isValidId(fdStat.dev) &&
+    isValidId(postStat.dev) &&
+    isNonZeroIno(preStat.ino) &&
+    isNonZeroIno(fdStat.ino) &&
+    isNonZeroIno(postStat.ino) &&
+    preStat.dev === fdStat.dev &&
+    preStat.ino === fdStat.ino &&
+    postStat.dev === fdStat.dev &&
+    postStat.ino === fdStat.ino
+  );
+}
+
+function isSingleHardLink(st) {
+  return st != null && (st.nlink === 1 || st.nlink === 1n);
+}
+
+function makeHardLinkRefusal(nlink) {
+  if (nlink === 0 || nlink === 0n) {
+    return { exists: true, ok: false, code: 'EMLINK', error: 'refusing unlinked file (nlink=0)' };
+  }
+  if (typeof nlink === 'number' || typeof nlink === 'bigint') {
+    return { exists: true, ok: false, code: 'EMLINK', error: `refusing hard-linked file (nlink=${nlink})` };
+  }
+  return { exists: true, ok: false, code: 'EMLINK', error: 'refusing file with unverifiable link count' };
+}
+
+function exceedsMaxBytes(size, maxBytes) {
+  if (typeof size === 'bigint') {
+    return size > BigInt(maxBytes);
+  }
+  if (typeof size === 'number') {
+    return size > maxBytes;
+  }
+  return false;
+}
+
+function normalizeStatField(value) {
+  if (typeof value === 'bigint') {
+    if (value >= MIN_SAFE_BIGINT && value <= MAX_SAFE_BIGINT) {
+      return Number(value);
+    }
+    return value;
+  }
+  return value;
+}
+
+function normalizePublicStat(st) {
+  const out = {
+    uid: normalizeStatField(st.uid),
+    mode: normalizeStatField(st.mode),
+    size: normalizeStatField(st.size),
+  };
+  if (st.nlink !== undefined) {
+    out.nlink = normalizeStatField(st.nlink);
+  }
+  return out;
+}
 
 /**
  * True only for `Error` instances carrying OS/libuv system error codes
@@ -74,8 +149,7 @@ export function resolveReadFsOps(fsOps) {
     typeof fsOps.readSync !== 'function' ||
     typeof fsOps.closeSync !== 'function' ||
     (fsOps.lstatSync !== undefined && typeof fsOps.lstatSync !== 'function') ||
-    (fsOps.oNoFollow !== undefined &&
-      (typeof fsOps.oNoFollow !== 'number' || !Number.isSafeInteger(fsOps.oNoFollow) || fsOps.oNoFollow < 0))
+    (fsOps.oNoFollow !== undefined && !isValidONoFollow(fsOps.oNoFollow))
   ) {
     throw new TypeError('fsOps must provide openSync, fstatSync, readSync, and closeSync functions');
   }
@@ -89,6 +163,37 @@ export function resolveReadFsOps(fsOps) {
     readFn: fsOps.readSync,
     closeFn: fsOps.closeSync,
     lstatFn: fsOps.lstatSync ?? null,
+    oNoFollow,
+  };
+}
+
+/**
+ * Validate and resolve `@internal` async read `fsOps` hooks (all-or-nothing contract).
+ * @param {object|null|undefined} fsOps
+ */
+export function resolveAsyncReadFsOps(fsOps) {
+  if (fsOps == null) {
+    return {
+      openFn: openAsync,
+      lstatFn: lstatAsync,
+      oNoFollow: fsConstants.O_NOFOLLOW ?? 0,
+    };
+  }
+  if (
+    typeof fsOps !== 'object' ||
+    typeof fsOps.open !== 'function' ||
+    (fsOps.lstat !== undefined && typeof fsOps.lstat !== 'function') ||
+    (fsOps.oNoFollow !== undefined && !isValidONoFollow(fsOps.oNoFollow))
+  ) {
+    throw new TypeError('fsOps must provide an async open function');
+  }
+  const oNoFollow = fsOps.oNoFollow ?? (fsConstants.O_NOFOLLOW ?? 0);
+  if (oNoFollow === 0 && typeof fsOps.lstat !== 'function') {
+    throw new TypeError('fsOps must provide async lstat when O_NOFOLLOW is unavailable');
+  }
+  return {
+    openFn: fsOps.open,
+    lstatFn: fsOps.lstat ?? null,
     oNoFollow,
   };
 }
@@ -148,6 +253,7 @@ export function resolveWriteFsOps(fsOps) {
  * @param {object|null} [options]
  * @param {object|null} [options.fsOps] @internal test-only full `{ openSync, fstatSync, readSync, closeSync }` hook
  * @param {(msg: string) => string} [options.formatError] optional formatter/sanitizer for OS errno error strings
+ * @param {boolean} [options.singleLink=false] refuse files whose link count (`nlink`) is not `1`
  */
 export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
   if (typeof filePath !== 'string' || filePath.length === 0 || filePath.includes('\0')) {
@@ -159,18 +265,21 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
   if (options != null && typeof options !== 'object') {
     throw new TypeError('safeReadRegularFileNoFollow options must be an object');
   }
-  const { fsOps = null, formatError = (msg) => String(msg) } = options ?? {};
+  const { fsOps = null, formatError = (msg) => String(msg), singleLink = false } = options ?? {};
   if (typeof formatError !== 'function') {
     throw new TypeError('safeReadRegularFileNoFollow formatError must be a function');
   }
+  if (typeof singleLink !== 'boolean') {
+    throw new TypeError('safeReadRegularFileNoFollow singleLink must be a boolean');
+  }
   const { openFn, fstatFn, readFn, closeFn, lstatFn, oNoFollow } = resolveReadFsOps(fsOps);
 
-  // On platforms without O_NOFOLLOW (e.g. Windows), pre-check lstatSync before opening
-  // and re-verify (dev, ino) + post-open lstatSync against the opened FD before reading.
+  // On platforms without O_NOFOLLOW (e.g. Windows), pre-check lstatSync({ bigint: true })
+  // before opening and re-verify 64-bit (dev, ino) + post-open lstatSync against the opened FD.
   let preStat = null;
   if (oNoFollow === 0) {
     try {
-      preStat = lstatFn(filePath);
+      preStat = lstatFn(filePath, { bigint: true });
     } catch (err) {
       if (!isSystemErrnoError(err)) throw err;
       if (err.code === 'ENOENT') return { exists: false };
@@ -187,6 +296,9 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
     if (!preStat.isFile()) {
       return { exists: true, ok: false, code: 'ENOTFILE', error: 'not a regular file' };
     }
+    if (singleLink && preStat.nlink !== undefined && !isSingleHardLink(preStat)) {
+      return makeHardLinkRefusal(preStat.nlink);
+    }
   }
 
   let fd;
@@ -195,7 +307,7 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
   } catch (err) {
     if (!isSystemErrnoError(err)) throw err;
     if (err.code === 'ENOENT') return { exists: false };
-    if (err.code === 'ELOOP') {
+    if (err.code === 'ELOOP' || err.code === 'EMLINK') {
       return { exists: true, ok: false, code: 'ELOOP', error: 'refusing symlink' };
     }
     return {
@@ -206,26 +318,13 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
     };
   }
   try {
-    const st = fstatFn(fd);
+    const st = oNoFollow === 0 ? fstatFn(fd, { bigint: true }) : fstatFn(fd);
     if (!st.isFile()) {
       return { exists: true, ok: false, code: 'ENOTFILE', error: 'not a regular file' };
     }
     if (oNoFollow === 0) {
-      const postStat = lstatFn(filePath);
-      const isValidId = (v) => (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'bigint';
-      const isNonZeroIno = (v) => (typeof v === 'number' && Number.isFinite(v) && v !== 0) || (typeof v === 'bigint' && v !== 0n);
-      const sameIdentity =
-        isValidId(preStat.dev) &&
-        isValidId(st.dev) &&
-        isValidId(postStat.dev) &&
-        isNonZeroIno(preStat.ino) &&
-        isNonZeroIno(st.ino) &&
-        isNonZeroIno(postStat.ino) &&
-        preStat.dev === st.dev &&
-        preStat.ino === st.ino &&
-        postStat.dev === st.dev &&
-        postStat.ino === st.ino;
-      if (postStat.isSymbolicLink() || !postStat.isFile() || !sameIdentity) {
+      const postStat = lstatFn(filePath, { bigint: true });
+      if (!isSameRegularFileIdentity(preStat, st, postStat)) {
         return {
           exists: true,
           ok: false,
@@ -233,8 +332,14 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
           error: 'refusing symlink or raced path',
         };
       }
+      if (singleLink && postStat.nlink !== undefined && !isSingleHardLink(postStat)) {
+        return makeHardLinkRefusal(postStat.nlink);
+      }
     }
-    if (st.size > maxBytes) {
+    if (singleLink && !isSingleHardLink(st)) {
+      return makeHardLinkRefusal(st.nlink);
+    }
+    if (exceedsMaxBytes(st.size, maxBytes)) {
       return {
         exists: true,
         ok: false,
@@ -269,7 +374,7 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
       exists: true,
       ok: true,
       buffer: Buffer.concat(chunks, total),
-      stat: { uid: st.uid, mode: st.mode, size: st.size },
+      stat: normalizePublicStat(st),
     };
   } catch (err) {
     if (!isSystemErrnoError(err)) throw err;
@@ -287,6 +392,170 @@ export function safeReadRegularFileNoFollow(filePath, maxBytes, options = {}) {
     }
   }
 }
+
+/**
+ * Async FileHandle-pinned `O_NOFOLLOW | O_NONBLOCK` bounded regular-file reader.
+ * Opens a single `fs.promises.open` FileHandle, validates via `handle.stat({ bigint: true })`
+ * (plus pre/post `lstat({ bigint: true })` identity verification when `O_NOFOLLOW` is absent),
+ * enforces optional `singleLink` (`nlink === 1`) and `maxBytes` caps, reads exclusively from
+ * the open handle, and always closes it in `finally`.
+ * Also exported under the alias `safeReadRegularFileAsync`.
+ * @param {string} filePath
+ * @param {number} maxBytes
+ * @param {object|null} [options]
+ * @param {object|null} [options.fsOps] @internal test-only `{ open, lstat?, oNoFollow? }` async hook
+ * @param {(msg: string) => string} [options.formatError] optional formatter/sanitizer for OS errno error strings
+ * @param {boolean} [options.singleLink=false] refuse files whose link count (`nlink`) is not `1`
+ */
+export async function safeReadRegularFileNoFollowAsync(filePath, maxBytes, options = {}) {
+  if (typeof filePath !== 'string' || filePath.length === 0 || filePath.includes('\0')) {
+    throw new TypeError('safeReadRegularFileNoFollowAsync requires a non-empty filePath without NUL bytes');
+  }
+  if (typeof maxBytes !== 'number' || !Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new RangeError('safeReadRegularFileNoFollowAsync maxBytes must be a non-negative safe integer');
+  }
+  if (options != null && typeof options !== 'object') {
+    throw new TypeError('safeReadRegularFileNoFollowAsync options must be an object');
+  }
+  const { fsOps = null, formatError = (msg) => String(msg), singleLink = false } = options ?? {};
+  if (typeof formatError !== 'function') {
+    throw new TypeError('safeReadRegularFileNoFollowAsync formatError must be a function');
+  }
+  if (typeof singleLink !== 'boolean') {
+    throw new TypeError('safeReadRegularFileNoFollowAsync singleLink must be a boolean');
+  }
+  const { openFn, lstatFn, oNoFollow } = resolveAsyncReadFsOps(fsOps);
+
+  let preStat = null;
+  if (oNoFollow === 0) {
+    try {
+      preStat = await lstatFn(filePath, { bigint: true });
+    } catch (err) {
+      if (!isSystemErrnoError(err)) throw err;
+      if (err.code === 'ENOENT') return { exists: false };
+      return {
+        exists: true,
+        ok: false,
+        code: err.code,
+        error: String(formatError(err.message || err.code || 'lstat error')),
+      };
+    }
+    if (preStat.isSymbolicLink()) {
+      return { exists: true, ok: false, code: 'ELOOP', error: 'refusing symlink' };
+    }
+    if (!preStat.isFile()) {
+      return { exists: true, ok: false, code: 'ENOTFILE', error: 'not a regular file' };
+    }
+    if (singleLink && preStat.nlink !== undefined && !isSingleHardLink(preStat)) {
+      return makeHardLinkRefusal(preStat.nlink);
+    }
+  }
+
+  let handle;
+  try {
+    handle = await openFn(filePath, fsConstants.O_RDONLY | oNoFollow | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (!isSystemErrnoError(err)) throw err;
+    if (err.code === 'ENOENT') return { exists: false };
+    if (err.code === 'ELOOP' || err.code === 'EMLINK') {
+      return { exists: true, ok: false, code: 'ELOOP', error: 'refusing symlink' };
+    }
+    return {
+      exists: true,
+      ok: false,
+      code: err.code,
+      error: String(formatError(err.message || err.code || 'open error')),
+    };
+  }
+  try {
+    if (
+      handle == null ||
+      typeof handle !== 'object' ||
+      typeof handle.stat !== 'function' ||
+      typeof handle.read !== 'function' ||
+      typeof handle.close !== 'function'
+    ) {
+      throw new TypeError('safeReadRegularFileNoFollowAsync open must return a FileHandle with stat, read, and close');
+    }
+    const st = await handle.stat({ bigint: true });
+    if (!st.isFile()) {
+      return { exists: true, ok: false, code: 'ENOTFILE', error: 'not a regular file' };
+    }
+    if (oNoFollow === 0) {
+      const postStat = await lstatFn(filePath, { bigint: true });
+      if (!isSameRegularFileIdentity(preStat, st, postStat)) {
+        return {
+          exists: true,
+          ok: false,
+          code: 'ELOOP',
+          error: 'refusing symlink or raced path',
+        };
+      }
+      if (singleLink && postStat.nlink !== undefined && !isSingleHardLink(postStat)) {
+        return makeHardLinkRefusal(postStat.nlink);
+      }
+    }
+    if (singleLink && !isSingleHardLink(st)) {
+      return makeHardLinkRefusal(st.nlink);
+    }
+    if (exceedsMaxBytes(st.size, maxBytes)) {
+      return {
+        exists: true,
+        ok: false,
+        code: 'EFBIG',
+        error: `exceeds ${maxBytes} bytes (${st.size} bytes)`,
+      };
+    }
+    const chunks = [];
+    let total = 0;
+    const chunkCap = maxBytes >= 65536 ? 65536 : maxBytes + 1;
+    const chunkBuf = Buffer.allocUnsafe(chunkCap);
+    for (;;) {
+      const remaining = maxBytes - total;
+      const toRead = remaining >= chunkBuf.length ? chunkBuf.length : remaining + 1;
+      const readResult = await handle.read(chunkBuf, 0, toRead, null);
+      const n = readResult?.bytesRead;
+      if (!Number.isSafeInteger(n) || n < 0 || n > toRead) {
+        throw new RangeError(`safeReadRegularFileNoFollowAsync invalid read count (${String(n)})`);
+      }
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) {
+        return {
+          exists: true,
+          ok: false,
+          code: 'EFBIG',
+          error: `exceeds ${maxBytes} bytes`,
+        };
+      }
+      chunks.push(Buffer.from(chunkBuf.subarray(0, n)));
+    }
+    return {
+      exists: true,
+      ok: true,
+      buffer: Buffer.concat(chunks, total),
+      stat: normalizePublicStat(st),
+    };
+  } catch (err) {
+    if (!isSystemErrnoError(err)) throw err;
+    return {
+      exists: true,
+      ok: false,
+      code: err.code,
+      error: String(formatError(err.message || err.code || 'read error')),
+    };
+  } finally {
+    if (handle != null && typeof handle.close === 'function') {
+      try {
+        await handle.close();
+      } catch {
+        // ignore close error
+      }
+    }
+  }
+}
+
+export { safeReadRegularFileNoFollowAsync as safeReadRegularFileAsync };
 
 /**
  * Symlink-safe atomic temp-file writer using exclusive FD creation
