@@ -2328,9 +2328,10 @@ function isIgnored(relPath, ignorePaths) {
   return false;
 }
 
-// The size of a regular file, from one open descriptor: nothing is looked at by name before the
-// open. Where the open cannot refuse a link (no O_NOFOLLOW, Windows), lstat after the open must
-// see no link and the same file (64-bit dev and ino) at the name.
+// The size of a regular file, from one open descriptor. Where the system has O_NOFOLLOW, nothing
+// is looked at by name before the open. Where it has not (Windows), lstat refuses a link before
+// the open, and a second lstat after it must see no link and the same file (64-bit dev and ino)
+// at the name.
 function statRegularFileNoFollow(filePath) {
   const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
   // Without O_NOFOLLOW the open would follow a link (on Windows possibly to a \\host\share

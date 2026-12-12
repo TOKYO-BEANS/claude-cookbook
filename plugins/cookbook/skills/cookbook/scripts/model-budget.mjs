@@ -693,10 +693,10 @@ const soleGroup = (gid, uid, files) => {
 // The text of a plain file of this user's, or null: no link, and where the system can say so
 // (not on Windows), owned by the user and writable by no one else (by its group only when the
 // group is the user's alone). The file is opened once, and every check and the read are made on
-// that one descriptor, so the file checked is the file read. Where a link cannot be refused at
-// the open (Windows), lstat after the open must still see that same file (64-bit ids) at the
-// name, and no link. The open never waits on a pipe (O_NONBLOCK) and nothing is looked at by
-// name before it.
+// that one descriptor, so the file checked is the file read. Where the system has O_NOFOLLOW,
+// nothing is looked at by name before the open. Where it has not (Windows), lstat refuses a
+// link before the open, and a second lstat after it must see no link and the same file (64-bit
+// dev and ino) at the name. The open never waits on a pipe (O_NONBLOCK).
 const readOwnFile = (file, accountFiles) => {
   const noFollow = constants.O_NOFOLLOW ?? 0;
   // Without O_NOFOLLOW the open would follow a link (on Windows possibly to a \\host\share
