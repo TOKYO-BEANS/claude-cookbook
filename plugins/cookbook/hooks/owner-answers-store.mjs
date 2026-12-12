@@ -2,7 +2,7 @@
 // this PC, outside every repository and outside ~/.claude. It holds notes that a dialog was
 // shown (ids and times), never a question or an answer.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { laptopLoad } from "./laptop-load-lib.mjs";
@@ -23,10 +23,11 @@ function gitFolders(cwd) {
   for (let i = 0; i < 64; i += 1) {
     const dot = join(dir, ".git");
     // ".git" is opened once and its type and text both come from that one handle, so the
-    // entry that is read is the entry whose type was looked at.
+    // entry that is read is the entry whose type was looked at. The open never waits: a pipe
+    // named ".git" in a checkout the hook does not control must not hang it.
     let fd = null;
     try {
-      fd = openSync(dot, "r");
+      fd = openSync(dot, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
     } catch {
       fd = null;
     }
@@ -181,7 +182,7 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
             // then removed: of two chats that see it, one moves it and the other finds it gone.
             // Its age comes from the open lock itself, never from a second look by name.
             let age = 0;
-            const seen = openSync(lock, "r");
+            const seen = openSync(lock, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
             try {
               age = Date.now() - fstatSync(seen).mtimeMs;
             } finally {

@@ -365,6 +365,20 @@ test("the repository is read from git's own files, in a checkout and in a worktr
   assert.equal(originUrl(join(root, "not-there")), "");
 });
 
+test("a pipe named .git is no checkout and never makes the hook wait", { skip: process.platform === "win32" && "no mkfifo" }, () => {
+  // AI review on #372: ".git" is opened before its type is known (Atlas Guard
+  // js-file-stat-then-read), so the open must not block on a FIFO. Run in a child with a time
+  // limit, so a regression fails here instead of hanging the suite.
+  const root = mkdtempSync(join(tmpdir(), "owner-answers-fifo-"));
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  if (spawnSync("mkfifo", [join(repo, ".git")]).status !== 0) return;
+  const store = new URL("../plugins/cookbook/hooks/owner-answers-store.mjs", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `import { originUrl } from ${JSON.stringify(store)}; process.stdout.write(JSON.stringify(originUrl(${JSON.stringify(repo)})));`], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(child.signal, null, "originUrl returned without being stopped at the time limit");
+  assert.equal(child.stdout, '""');
+});
+
 test("a note leaves the file when it is past 72 hours, and one dated in the future with it", () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-answers-keep-"));
   const s = openStore({ OWNER_ANSWERS_DIR: dir });
