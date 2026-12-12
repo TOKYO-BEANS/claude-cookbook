@@ -31,6 +31,7 @@ Spine's Atlas Guard change gate (full repository, push gate on) held `claude-coo
 - Atlas Guard change gate (Spine `runAtlasGuardChangeGate`, push gate on, AI off, cache off) on a `git archive` of the branch: `passed: true`, 0 high, 0 medium, 16 low. On `main` `dd3d5ad`: 26 high, 1 medium, 16 low.
 - New regression tests: `approved-copy-check` (quote round-trips through `JSON.parse`), `stack-updates-feeds` (`--!>`, `<!-->` and `</script foo>`), `agent-log` (`__proto__` key kept and masked, `Object.prototype` untouched), `agentshield` (second look names a file over 1 MB; `treeHash` refuses a FIFO), `model-budget` (a FIFO is no reading and does not hang).
 - Depot sandbox full suite (`sandbox-run.mjs --timeout 600 --push . -- bash -c 'npm ci --ignore-scripts && npm test'`): 1058 tests, 1055 pass, 0 fail, 3 skipped. `node scripts/check.mjs --room` passed.
+- AI review of `d53486d` (advisory, 1 medium): `gitFolders` opened `.git` with a blocking `openSync`, so a FIFO named `.git` hung the hook. The fix (`22f8211`) opens `.git` and the stale lock with `O_NONBLOCK`. New test: `a pipe named .git is no checkout and never makes the hook wait`. Checked by hand: on a FIFO `.git`, the code from `d53486d` timed out (exit 124) and the fix returns `""`. Sandbox suite after the fix: 1059 tests, 1056 pass, 0 fail, 3 skipped. Gate still `passed: true` (evidence `after-review-fix.sarif`, `sandbox-suite-review-fix.txt`).
 - GitHub Actions CI (Linux and Windows), CodeQL, Semgrep, Graphify, and the head-commit AI review must pass before merge.
 
 ## Outstanding
