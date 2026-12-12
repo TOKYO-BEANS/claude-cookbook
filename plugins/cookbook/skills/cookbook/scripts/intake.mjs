@@ -256,7 +256,7 @@ export const INBOX_TEXT = [
   "",
   "- Do NOT do the job in this chat, and change no file here.",
   "- Load the `cookbook` skill and read its `recipes/intake.md` now; follow it step by step.",
-  "- In short: find the repository that owns the job, judge its fit (standard, hard, neon), run the intake script's `plan`, write the brief with the owner's own words quoted, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
+  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; standard for Claude/ops/security/untrusted; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini must not run it), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");

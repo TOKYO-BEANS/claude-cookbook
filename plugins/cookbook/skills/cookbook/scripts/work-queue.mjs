@@ -1411,29 +1411,16 @@ export function selectTeammate(item, budget, activeLanes = 0) {
     };
   }
 
-  // preferredTeammate === "auto"
-  if (claudeOk && geminiOk) {
-    const claudeOnPace = budget.claude.fableAvailable === true || budget.claude.modelKey === "fable";
-    if (claudeOnPace && activeLanes < 2) {
-      return makeChoice(
-        "claude",
-        budget.claude.target,
-        `Claude automatically rejoins on pace (${budget.claude.why}; activeLanes=${activeLanes})`,
-      );
-    }
-    if (!claudeOnPace && activeLanes === 0) {
-      return makeChoice(
-        "claude",
-        budget.claude.target,
-        `Claude automatically rejoins as lead (${budget.claude.why}; activeLanes=0)`,
-      );
-    }
+  // preferredTeammate === "auto" on TOKYO-BEANS/*: Neon-first while Gemini has capacity,
+  // with automatic failover to Claude when Gemini is drained or unavailable.
+  // Non-TOKYO-BEANS/* repos and preferredTeammate === "claude" slices already routed above.
+  if (geminiOk) {
     return makeChoice(
       "gemini",
       budget.gemini.target,
-      claudeOnPace
-        ? `parallel fan-out lane (activeLanes=${activeLanes}) on TOKYO-BEANS/* conserving Claude budget`
-        : `Claude ahead of pace (${budget.claude.why}); Gemini takes parallel fan-out lane on TOKYO-BEANS/*`,
+      claudeOk
+        ? `Neon-first on TOKYO-BEANS/* (${budget.gemini.why}; activeLanes=${activeLanes})`
+        : `Claude unavailable (${budget.claude.why}); Gemini takes TOKYO-BEANS/* slice (${budget.gemini.why})`,
     );
   }
 
@@ -1443,15 +1430,7 @@ export function selectTeammate(item, budget, activeLanes = 0) {
       budget.claude.target,
       budget.gemini.drained === true
         ? `Gemini drained (${budget.gemini.why}); failing over to Claude (${budget.claude.why})`
-        : `Claude available (${budget.claude.why})`,
-    );
-  }
-
-  if (geminiOk) {
-    return makeChoice(
-      "gemini",
-      budget.gemini.target,
-      `Claude unavailable (${budget.claude.why}); Gemini takes TOKYO-BEANS/* slice (${budget.gemini.why})`,
+        : `Gemini unavailable (${budget.gemini.why}); failing over to Claude (${budget.claude.why})`,
     );
   }
 

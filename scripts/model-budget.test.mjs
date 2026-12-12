@@ -1509,7 +1509,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   };
   setTr({ week: 70, fable: 20 }, { session: 10, week: 20 });
   const s1 = runHook(trHome, { hook_event_name: "SessionStart", session_id: "s-tr" }, { cache: null });
-  assert.match(s1.context.additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high \(switch active Fable threads to Opus\), or Gemini 4 Neon high for fit TOKYO-BEANS\/\* work\./);
+  assert.match(s1.context.additionalContext, /^Model budget: Fable guardrail active — use Gemini 4 Neon high for everyday TOKYO-BEANS\/\* work or Opus 5\.5 high for Claude work \(switch active Fable threads to Opus\)\./);
   setTr({ week: 99, fable: 100 }, { session: 10, week: 20 });
   const s2 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
   assert.match(s2.context.additionalContext, /^Model budget changed\. Model budget: Claude is spent; fail over to Gemini 4 Neon high/);
@@ -1535,8 +1535,9 @@ test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and in
   assert.equal(std.byFit.hard.model, "claude-fable-5-2");
   assert.equal(std.byFit.neon.model, "gemini-4-neon");
   assert.equal(std.byFit.neon.scope, "tokyo-beans-only");
-  assert.match(advice(std), /^Model budget: choose by job fit — Opus 5\.5 high for standard work, Fable 5\.2 high for hard jobs, or Gemini 4 Neon high for fit TOKYO-BEANS\/\* work\.$/);
+  assert.match(advice(std), /^Model budget: Neon-first — Gemini 4 Neon high for everyday TOKYO-BEANS\/\* work, Opus 5\.5 high for Claude\/ops\/untrusted work, or Fable 5\.2 high for hard jobs\.$/);
   assert.doesNotMatch(advice(std), /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
+  assert.match(line(usage({ week: 20, fable: 20 }), std, NOW, "UTC", gemOk), /Neon-first: Gemini 4 Neon high \(everyday TOKYO-BEANS\/\*\), Opus 5\.5 high \(Claude\/ops\/untrusted\), or Fable 5\.2 high \(hard: Fable is on pace\)\./);
 
   // Explicit --fit neon picks Gemini proactively while Gemini has capacity, and falls back to Opus when Gemini is spent or unknown
   const neon = decide(usage({ week: 20, fable: 20 }), NOW, { gemini: gemOk, fit: "neon" });
