@@ -4,7 +4,7 @@ Owner decision (10 December 2026; binds Claude, Gemini, Codex): owner drops a ro
 
 ## Entry points
 
-- **Inbox project** (recommended; any provider): pinned, default Gemini 4 Neon high (why: direct 1-hop `TOKYO-BEANS/*` dispatch w/ `codex-start-check.mjs` in brief, no Opus relay; Claude fallback keeps hook + relay), folder `.cookbook-intake` w/ `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` ([intake-setup](intake-setup.md)).
+- **Inbox project** (recommended; any provider): pinned, default Opus high (why: keeps Claude's `PreToolUse` brief check & `codex-start-gate` enforced; `neon` dispatches hand off via 1-turn Opus relay), folder `.cookbook-intake` w/ `CLAUDE.md`/`AGENTS.md`/`GEMINI.md` ([intake-setup](intake-setup.md)).
 - **"No project"** (T3 scratch, `~/.t3/scratch`): same on Claude (hook says so). Other providers: no hook or instruction file there -> use Inbox.
 - **Any project chat:** [fast path](intake-fast-path.md): stay unless project or model clearly misfits.
 - Plugin hook `hooks/intake.mjs` tells a chat which it is, once, at its first message. A chat in an intake folder dispatches whoever wrote to it.

@@ -6,7 +6,7 @@
 // Subcommands:
 //   validate [--file <path>] [--json]
 //   status   [--file <path>] [--json]
-//   next     [--file <path>] [--max-lanes 4] [--active-lanes N]
+//   next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini]
 //            [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]
 //   mark     <id> <status> [--file <path>] [--note "..."] [--clear-note] [--json]
 //   add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text>
@@ -52,6 +52,7 @@ export const DEFAULT_PRIORITY = 100;
 export const VALID_STATUSES = Object.freeze(["ready", "in-progress", "blocked-on-owner", "done"]);
 export const VALID_TARGET_MACHINES = Object.freeze(["spine", "laptop"]);
 export const VALID_PREFERRED_TEAMMATES = Object.freeze(["auto", "claude", "gemini"]);
+export const VALID_CALLERS = Object.freeze(["auto", "claude", "gemini"]);
 
 export const DEFAULT_MODELS = Object.freeze({
   fable: Object.freeze({
@@ -1343,7 +1344,10 @@ export function interpretBudget(raw) {
   };
 }
 
-export function selectTeammate(item, budget, activeLanes = 0) {
+export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" } = {}) {
+  if (!VALID_CALLERS.includes(caller)) {
+    throw new Error(`caller must be one of ${VALID_CALLERS.join(", ")}`);
+  }
   const ownRepo = isTokyoBeansRepo(item.repo);
   const claudeOk = budget.claude.available === true && budget.claude.target !== null;
   const geminiOk = ownRepo && budget.gemini.available === true && budget.gemini.target !== null;
@@ -1385,6 +1389,24 @@ export function selectTeammate(item, budget, activeLanes = 0) {
       waitUntil: budget.claude.waitUntil,
       waitCandidates: [budget.claude.waitUntil],
       reason: `preferredTeammate=claude waiting for Claude budget (${budget.claude.why})`,
+    };
+  }
+
+  // Claude's codex-start-gate denies launching Gemini into a fresh worktree, so a Claude caller
+  // stays on Claude when Claude has capacity instead of emitting a launch hint its own gate rejects.
+  if (caller === "claude") {
+    if (claudeOk) {
+      return makeChoice(
+        "claude",
+        budget.claude.target,
+        `caller=claude cannot launch Gemini into a fresh worktree under codex-start-gate; launching Claude (${budget.claude.why})`,
+      );
+    }
+    return {
+      runnable: false,
+      waitUntil: budget.claude.waitUntil,
+      waitCandidates: [budget.claude.waitUntil],
+      reason: `caller=claude cannot launch Gemini into a fresh worktree under codex-start-gate and Claude is unavailable (${budget.claude.why})`,
     };
   }
 
@@ -1565,7 +1587,11 @@ export function pickNextSlice({
   nowMs = Date.now(),
   queueFile,
   sharedFiles,
+  caller = "auto",
 }) {
+  if (!VALID_CALLERS.includes(caller)) {
+    throw new Error(`caller must be one of ${VALID_CALLERS.join(", ")}`);
+  }
   const overlapOptions = {
     ...(queueFile !== undefined ? { queueFile } : {}),
     ...(sharedFiles !== undefined ? { sharedFiles } : {}),
@@ -1636,7 +1662,7 @@ export function pickNextSlice({
       continue;
     }
 
-    const selection = selectTeammate(item, budget, computedActiveLanes);
+    const selection = selectTeammate(item, budget, computedActiveLanes, { caller });
     if (!selection.runnable) {
       budgetBlockedCount += 1;
       earliestBudgetWait = earliestWait(earliestBudgetWait, selection.waitUntil);
@@ -1842,7 +1868,7 @@ const USAGE = [
   "Usage:",
   "  work-queue.mjs validate [--file <path>] [--json]",
   "  work-queue.mjs status   [--file <path>] [--json]",
-  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
+  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
   "  work-queue.mjs mark     <id> <status> [--file <path>] [--note \"...\"] [--clear-note] [--json]",
   "  work-queue.mjs add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text> [--files <p,q>] [--depends-on <ids>] [--status ready] [--preferred-teammate auto] [--target-machine spine] [--priority <N>] [--note \"...\"] [--init] [--file <path>] [--json]",
 ].join("\n");
@@ -1957,7 +1983,7 @@ function formatNextText(result) {
 const SUBCOMMAND_FLAGS = Object.freeze({
   validate: new Set(["file", "queue", "json", "help"]),
   status: new Set(["file", "queue", "json", "help"]),
-  next: new Set(["file", "queue", "max-lanes", "active-lanes", "board-json", "budget-json", "now", "json", "help"]),
+  next: new Set(["file", "queue", "max-lanes", "active-lanes", "caller", "board-json", "budget-json", "now", "json", "help"]),
   mark: new Set(["file", "queue", "note", "clear-note", "json", "help"]),
   add: new Set([
     "file",
@@ -2100,6 +2126,10 @@ export function runCli(
         flags["active-lanes"] !== undefined
           ? parseIntFlag(flags["active-lanes"], "active-lanes", { min: 0, max: 64 })
           : null;
+      const caller = flags.caller ?? "auto";
+      if (!VALID_CALLERS.includes(caller)) {
+        throw new Error(`--caller must be one of ${VALID_CALLERS.join(", ")}`);
+      }
 
       let boardClaims = [];
       let staleBoardClaims = [];
@@ -2136,6 +2166,7 @@ export function runCli(
         boardWarning,
         budget,
         nowMs: now,
+        caller,
         ...(relQueueFile ? { queueFile: relQueueFile } : {}),
       });
       return emit(0, { file: filePath, ...result }, formatNextText(result));

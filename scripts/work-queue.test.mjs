@@ -558,6 +558,16 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     assert.equal(selectTeammate(makeItem({ preferredTeammate: "claude" }), fitFirstOnPace, 0).teammate, "claude");
     assert.equal(selectTeammate(makeItem({ preferredTeammate: "claude" }), fitFirstOnPace, 0).model, "claude-opus-5-5");
 
+    // Claude caller cannot launch Gemini into a fresh worktree under codex-start-gate:
+    // stays on Claude while Claude has capacity, and waits if Claude is unavailable.
+    const claudeCaller = selectTeammate(item, fitFirstOnPace, 0, { caller: "claude" });
+    assert.equal(claudeCaller.runnable, true);
+    assert.equal(claudeCaller.teammate, "claude");
+    assert.equal(claudeCaller.model, "claude-opus-5-5");
+    assert.equal(claudeCaller.codexStartCheckRequired, false);
+    assert.equal(selectTeammate(item, fitFirstOnPace, 0, { caller: "gemini" }).teammate, "gemini");
+    assert.throws(() => selectTeammate(item, fitFirstOnPace, 0, { caller: "codex" }), /caller must be one of/);
+
     // Opus (ahead of pace): auto TOKYO-BEANS/* still picks Neon-first from lane 0
     const opusBudget = interpretBudget({
       source: "live",
@@ -637,6 +647,15 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     const autoChoice = selectTeammate(makeItem({ preferredTeammate: "auto" }), claudeSpentGeminiOk, 0);
     assert.equal(autoChoice.runnable, true);
     assert.equal(autoChoice.teammate, "gemini");
+
+    // Claude caller cannot launch Gemini into a fresh worktree even when Gemini has capacity
+    const claudeCallerWait = selectTeammate(makeItem({ preferredTeammate: "auto" }), claudeSpentGeminiOk, 0, { caller: "claude" });
+    assert.equal(claudeCallerWait.runnable, false);
+    assert.equal(claudeCallerWait.waitUntil, 2000);
+    assert.throws(
+      () => pickNextSlice({ queue: makeQueue([]), maxLanes: 4, activeLanes: 4, boardClaims: [], budget: claudeSpentGeminiOk, caller: "codex" }),
+      /caller must be one of/,
+    );
 
     const claudeOnlyChoice = selectTeammate(makeItem({ preferredTeammate: "claude" }), claudeSpentGeminiOk, 0);
     assert.equal(claudeOnlyChoice.runnable, false);
@@ -905,6 +924,24 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
       assert.equal(nextJson.action, "launch");
       assert.equal(nextJson.item.id, "second-slice");
       assert.equal(nextJson.teammate.teammate, "gemini");
+
+      // Claude caller stays on Claude so codex-start-gate never rejects a fresh-worktree refill
+      const claudeNextRes = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--max-lanes", "4", "--caller", "claude", "--json"],
+        { cwd: dir },
+      );
+      assert.equal(claudeNextRes.code, 0, claudeNextRes.out);
+      const claudeNextJson = JSON.parse(claudeNextRes.out);
+      assert.equal(claudeNextJson.action, "launch");
+      assert.equal(claudeNextJson.teammate.teammate, "claude");
+      assert.equal(claudeNextJson.launchHint.codexStartCheckRequired, false);
+
+      const badCallerRes = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--caller", "other"],
+        { cwd: dir },
+      );
+      assert.equal(badCallerRes.code, 1);
+      assert.match(badCallerRes.out, /--caller must be one of/);
 
       // Reject invalid strict CSV values in `add` (never silently drop or rewrite)
       for (const badAddArgs of [
