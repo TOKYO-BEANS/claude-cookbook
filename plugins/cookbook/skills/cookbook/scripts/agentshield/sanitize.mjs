@@ -19,10 +19,10 @@
 //   plugins/<marketplace>/<plugin>/...                 (manifest, .mcp.json, hooks, agents, commands, skills)
 //   projects/<folder>/...                              (instruction files, .mcp.json, .claude settings)
 import {
-  existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync,
+  closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  readSync, realpathSync, statSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import { safeReadRegularFileNoFollow } from "../lib/atomic-io.mjs";
 
 export const REDACTED = "<redacted>";
 const MAX_FILE_BYTES = 512 * 1024;
@@ -185,6 +185,48 @@ export function sanitizeText(name, text, counts = {}) {
 }
 
 const safeName = (name) => String(name).replace(/[^A-Za-z0-9._@+-]/g, "_").replace(/^\.+$/, "_").slice(0, 80) || "_";
+// One plain file, read from one open handle: { exists: false }, { ok: false, code } or
+// { ok: true, buffer }. The open refuses a link (O_NOFOLLOW) and never waits on a pipe
+// (O_NONBLOCK); type and size come from that handle (fstat), never from a look by name. Where
+// there is no O_NOFOLLOW, a link is refused before the open and the name must still show the
+// opened file (64-bit dev and ino) after it. Kept in this folder, not in ../lib, because
+// install.sh copies only the scan's own five files (scan.mjs imports it from here).
+export function readPlainFile(file, maxBytes) {
+  const noFollow = fsConstants.O_NOFOLLOW ?? 0;
+  const failed = (e) => (e?.code === "ENOENT" ? { exists: false } : { exists: true, ok: false, code: e?.code === "EMLINK" ? "ELOOP" : (e?.code ?? "EIO") });
+  let fd;
+  try {
+    if (noFollow === 0 && lstatSync(file).isSymbolicLink()) return { exists: true, ok: false, code: "ELOOP" };
+    fd = openSync(file, fsConstants.O_RDONLY | noFollow | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    return failed(e);
+  }
+  try {
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile()) return { exists: true, ok: false, code: "ENOTFILE" };
+    if (noFollow === 0) {
+      const named = lstatSync(file, { bigint: true });
+      if (named.isSymbolicLink() || named.dev !== st.dev || named.ino !== st.ino) return { exists: true, ok: false, code: "ELOOP" };
+    }
+    if (st.size > BigInt(maxBytes)) return { exists: true, ok: false, code: "EFBIG" };
+    const chunks = [];
+    let total = 0;
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > maxBytes) return { exists: true, ok: false, code: "EFBIG" };
+      chunks.push(Buffer.from(chunk.subarray(0, n)));
+    }
+    return { exists: true, ok: true, buffer: Buffer.concat(chunks, total) };
+  } catch (e) {
+    return failed(e);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 const isFile = (p) => { try { return statSync(p).isFile(); } catch { return false; } };
 const list = (p) => { try { return readdirSync(p).sort(); } catch { return []; } };
@@ -222,7 +264,7 @@ export function buildCopy({ home, projectRoots = [], dest }) {
     if (!TEXT_EXTENSIONS.has(path.extname(file).toLowerCase())) return skip("not a text file");
     // Opened once: the size checked and the text read come from the same handle, and a link
     // put in its place after the checks above is refused, never followed.
-    const got = safeReadRegularFileNoFollow(file, maxBytes);
+    const got = readPlainFile(file, maxBytes);
     if (!got.exists) return;
     if (!got.ok && got.code === "EFBIG") return skip(maxBytes === MAX_FILE_BYTES ? "larger than 512 KB" : `larger than ${maxBytes / 1024 / 1024} MB`);
     if (!got.ok) return skip(got.code === "ELOOP" ? "a link put in its place" : "could not be read");
@@ -339,7 +381,7 @@ export function checkCopy(dest) {
       if (DENIED_NAME.test(entry.name)) { problems.push({ file: rel, problem: "a credential file name" }); continue; }
       // Size and text from one handle that refuses a link: a file swapped after the look above
       // is a problem, never read through.
-      const got = safeReadRegularFileNoFollow(full, MAX_FILE_BYTES * 2);
+      const got = readPlainFile(full, MAX_FILE_BYTES * 2);
       if (!got.ok) {
         problems.push({ file: rel, problem: got.code === "EFBIG" ? "larger than 1 MB" : got.code === "ELOOP" ? "a link" : "could not be read" });
         continue;
