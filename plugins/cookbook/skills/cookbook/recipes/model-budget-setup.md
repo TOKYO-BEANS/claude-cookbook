@@ -1,16 +1,17 @@
 # The model budget: T3 Code settings, proofs, dead ends
 
-Part of [model-budget](model-budget.md). Checked 10 Dec 2026.
+Part of [model-budget](model-budget.md). Checked 12 Dec 2026.
 
 ## T3 Code's own settings
 
-`~/.t3/userdata/settings.json` (Settings -> Threads); standing rules (owner, 5, 9 & 10 Dec 2026): ONLY newest flagship sibling in each allowed family at `high` — Claude Opus (`effort: "high"`, currently `claude-opus-5-5`), Claude Fable (`effort: "high"`, currently `claude-fable-5-2`), or Gemini Neon/flagship (`thought_level: "high"`, currently `gemini-4-neon`) across all threads, project defaults, scheduled tasks, delegations, subagents, & workflows — NEVER Sonnet, Haiku, Carbon, Hydrogen, Flash/Lite/Mini/Nano, Orchestrator, or below-high effort; route by job fit first (Opus standard, Fable hard, Neon proactive fit `TOKYO-BEANS/*`) w/ quota guardrails.
+`~/.t3/userdata/settings.json` (Settings -> Threads); standing rules (owner, 5, 9, 10 & 12 Dec 2026): ONLY newest flagship sibling in each allowed family at `high` — Gemini Neon/flagship (`thought_level: "high"`, currently `gemini-4-neon`), Claude Opus (`effort: "high"`, currently `claude-opus-5-5`), or Claude Fable (`effort: "high"`, currently `claude-fable-5-2`) across all threads, project defaults, scheduled tasks, delegations, subagents, & workflows — NEVER Sonnet, Haiku, Carbon, Hydrogen, Flash/Lite/Mini/Nano, Orchestrator, or below-high effort; Neon-first for everyday `TOKYO-BEANS/*` work w/ fit & quota guardrails (Opus for Claude/security/ops/untrusted, Fable for hard).
 - **Cross-provider `fallbackModelSelection` proved supported (9 Dec 2026):** T3 Code `resolveNewThreadModelSelection` (`packages/shared/src/usageLimits.ts`) accepts any enabled, installed, authenticated provider instance for `fallbackModelSelection` (checks `exhaustedUsageWindow` on default provider at `>=100%`, checks fallback provider is not exhausted & not disabled on that project, then seeds new threads w/ fallback selection). Acts ONLY at 100% & ONLY for new threads.
-- **Spine (`~/.t3/userdata/settings.json`, all repo projects `TOKYO-BEANS/*`):**
-  - `defaultModelSelection`: `claudeAgent`, `claude-opus-5-5`, `effort: "high"` (standard Claude default; agents pass Fable high for `--fit hard` or Neon high for `--fit neon` when fit & within guardrails).
-  - `fallbackModelSelection`: `antigravity`, `gemini-4-neon`, `thought_level: "high"` (new threads start on Gemini while Claude hits 100% & Gemini has capacity).
+- **Spine (`~/.t3/userdata/settings.json`):**
+  - Global `defaultModelSelection`: `claudeAgent`, `claude-opus-5-5`, `effort: "high"` (safe default if any outside/untrusted checkout is added later; `Stack-Atlas` & `Inbox` also stay Opus high so `PreToolUse` gates stay enforced).
+  - Per-project `defaultModelSelection`: set every verified `TOKYO-BEANS/*` repo project (excl. `Stack-Atlas`) to `antigravity`, `gemini-4-neon`, `thought_level: "high"` (Neon-first default for everyday own-repo work; agents pass Fable high for `--fit hard` or Opus high for `--fit standard` / `--claude-only`).
+  - Global `fallbackModelSelection`: `claudeAgent`, `claude-opus-5-5`, `effort: "high"` (Neon-default `TOKYO-BEANS/*` projects automatically fall back to Opus high at 100% Gemini, while Opus-default outside checkouts NEVER auto-seed Gemini).
   - `autoResumeLimitedThreads`: `true` (limit-stopped thread resumes at reset).
-- **Laptop (`mk-ThinkPad-T14-Gen-4`):** set `defaultModelSelection` to Opus 5.5 high (standard fit default) & `fallbackModelSelection` to Gemini 4 Neon high ONLY if `antigravity` is disabled per-project on any non-`TOKYO-BEANS/*` repo so untrusted checkouts NEVER auto-seed Gemini (else leave `fallbackModelSelection` unset — Opus/Fable share the same spent weekly pool).
+- **Laptop (`mk-ThinkPad-T14-Gen-4`):** same rule as Spine — global `defaultModelSelection` & `fallbackModelSelection` on Opus 5.5 high, and per-project `defaultModelSelection` on verified `TOKYO-BEANS/*` projects (excl. `Stack-Atlas`) set to Gemini 4 Neon high (`Inbox` stays Opus high). Global Gemini fallback ONLY if `antigravity` is disabled per-project on any non-`TOKYO-BEANS/*` repo (else leave on Opus/unset — Opus/Fable share the same spent weekly pool).
 
 ## Proved
 

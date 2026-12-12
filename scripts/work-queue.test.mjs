@@ -509,15 +509,16 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     },
   };
 
-  it("lets Claude rejoin automatically when on pace and uses Gemini for fan-out lanes", () => {
+  it("defaults auto TOKYO-BEANS/* slices to Neon-first while keeping Claude for preferredTeammate=claude, non-TOKYO-BEANS, and failover", () => {
     const budget = interpretBudget(claudeFableBothOk);
     const item = makeItem({ preferredTeammate: "auto" });
 
+    // Neon-first on TOKYO-BEANS/* across all lanes (lane 0 and fan-out lanes)
     const lane0 = selectTeammate(item, budget, 0);
     assert.equal(lane0.runnable, true);
-    assert.equal(lane0.teammate, "claude");
-    assert.equal(lane0.model, "claude-fable-5-2");
-    assert.equal(lane0.codexStartCheckRequired, false);
+    assert.equal(lane0.teammate, "gemini");
+    assert.equal(lane0.model, "gemini-5-neon");
+    assert.equal(lane0.codexStartCheckRequired, true);
 
     const lane2 = selectTeammate(item, budget, 2);
     assert.equal(lane2.runnable, true);
@@ -525,8 +526,20 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     assert.equal(lane2.model, "gemini-5-neon");
     assert.equal(lane2.codexStartCheckRequired, true);
 
-    // Fit-first on-pace payload (decision.claude.model="opus" + decision.fable.available=true):
-    // Claude runs standard Opus on lanes 0-1, Gemini takes fan-out at activeLanes>=2
+    // preferredTeammate=claude and non-TOKYO-BEANS/* always stay on Claude
+    const claudeOnly = selectTeammate(makeItem({ preferredTeammate: "claude" }), budget, 0);
+    assert.equal(claudeOnly.runnable, true);
+    assert.equal(claudeOnly.teammate, "claude");
+    assert.equal(claudeOnly.model, "claude-fable-5-2");
+    assert.equal(claudeOnly.codexStartCheckRequired, false);
+
+    const externalRepo = selectTeammate(makeItem({ repo: "external-org/dep", preferredTeammate: "auto" }), budget, 0);
+    assert.equal(externalRepo.runnable, true);
+    assert.equal(externalRepo.teammate, "claude");
+    assert.equal(externalRepo.codexStartCheckRequired, false);
+
+    // Fit-first on-pace payload: auto TOKYO-BEANS/* routes to Neon-first from lane 0;
+    // preferredTeammate=claude routes to Claude Opus
     const fitFirstOnPace = interpretBudget({
       source: "live",
       decision: {
@@ -539,11 +552,23 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
         gemini: { available: true, drained: false, why: "Gemini has capacity", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
       },
     });
-    assert.equal(selectTeammate(item, fitFirstOnPace, 1).teammate, "claude");
-    assert.equal(selectTeammate(item, fitFirstOnPace, 1).model, "claude-opus-5-5");
+    assert.equal(selectTeammate(item, fitFirstOnPace, 0).teammate, "gemini");
+    assert.equal(selectTeammate(item, fitFirstOnPace, 0).model, "gemini-4-neon");
     assert.equal(selectTeammate(item, fitFirstOnPace, 2).teammate, "gemini");
+    assert.equal(selectTeammate(makeItem({ preferredTeammate: "claude" }), fitFirstOnPace, 0).teammate, "claude");
+    assert.equal(selectTeammate(makeItem({ preferredTeammate: "claude" }), fitFirstOnPace, 0).model, "claude-opus-5-5");
 
-    // Opus (ahead of pace): Claude leads at activeLanes=0, Gemini fans out at activeLanes>=1
+    // Claude caller cannot launch Gemini into a fresh worktree under codex-start-gate:
+    // stays on Claude while Claude has capacity, and waits if Claude is unavailable.
+    const claudeCaller = selectTeammate(item, fitFirstOnPace, 0, { caller: "claude" });
+    assert.equal(claudeCaller.runnable, true);
+    assert.equal(claudeCaller.teammate, "claude");
+    assert.equal(claudeCaller.model, "claude-opus-5-5");
+    assert.equal(claudeCaller.codexStartCheckRequired, false);
+    assert.equal(selectTeammate(item, fitFirstOnPace, 0, { caller: "gemini" }).teammate, "gemini");
+    assert.throws(() => selectTeammate(item, fitFirstOnPace, 0, { caller: "codex" }), /caller must be one of/);
+
+    // Opus (ahead of pace): auto TOKYO-BEANS/* still picks Neon-first from lane 0
     const opusBudget = interpretBudget({
       source: "live",
       decision: {
@@ -555,7 +580,7 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
         gemini: { available: true, drained: false, why: "Gemini has capacity", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
       },
     });
-    assert.equal(selectTeammate(item, opusBudget, 0).teammate, "claude");
+    assert.equal(selectTeammate(item, opusBudget, 0).teammate, "gemini");
     assert.equal(selectTeammate(item, opusBudget, 1).teammate, "gemini");
 
     // Gemini drained -> Claude failover for both preferredTeammate="gemini" and "auto"
@@ -570,7 +595,21 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
       },
     });
     assert.equal(selectTeammate(makeItem({ preferredTeammate: "gemini" }), geminiDrainedBudget, 2).teammate, "claude");
+    assert.equal(selectTeammate(makeItem({ preferredTeammate: "auto" }), geminiDrainedBudget, 0).teammate, "claude");
     assert.equal(selectTeammate(makeItem({ preferredTeammate: "auto" }), geminiDrainedBudget, 3).teammate, "claude");
+
+    // Gemini unknown/missing cache -> falls back cleanly to Claude for auto slices
+    const geminiUnknownBudget = interpretBudget({
+      source: "live",
+      decision: {
+        model: "opus",
+        held: false,
+        why: "on pace",
+        claude: { model: "opus", available: true, why: "on pace", target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } } },
+        gemini: { available: null, drained: null, why: "Gemini usage unknown", wait: null, target: null },
+      },
+    });
+    assert.equal(selectTeammate(makeItem({ preferredTeammate: "auto" }), geminiUnknownBudget, 0).teammate, "claude");
 
     // Banked reset pending owner redeem (!held) -> routes to Opus until redeemed
     const redeemNotHeld = interpretBudget({
@@ -608,6 +647,15 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     const autoChoice = selectTeammate(makeItem({ preferredTeammate: "auto" }), claudeSpentGeminiOk, 0);
     assert.equal(autoChoice.runnable, true);
     assert.equal(autoChoice.teammate, "gemini");
+
+    // Claude caller cannot launch Gemini into a fresh worktree even when Gemini has capacity
+    const claudeCallerWait = selectTeammate(makeItem({ preferredTeammate: "auto" }), claudeSpentGeminiOk, 0, { caller: "claude" });
+    assert.equal(claudeCallerWait.runnable, false);
+    assert.equal(claudeCallerWait.waitUntil, 2000);
+    assert.throws(
+      () => pickNextSlice({ queue: makeQueue([]), maxLanes: 4, activeLanes: 4, boardClaims: [], budget: claudeSpentGeminiOk, caller: "codex" }),
+      /caller must be one of/,
+    );
 
     const claudeOnlyChoice = selectTeammate(makeItem({ preferredTeammate: "claude" }), claudeSpentGeminiOk, 0);
     assert.equal(claudeOnlyChoice.runnable, false);
@@ -875,7 +923,25 @@ describe("work-queue.mjs pickNextSlice, mark, add, and CLI", () => {
       const nextJson = JSON.parse(nextRes.out);
       assert.equal(nextJson.action, "launch");
       assert.equal(nextJson.item.id, "second-slice");
-      assert.equal(nextJson.teammate.teammate, "claude");
+      assert.equal(nextJson.teammate.teammate, "gemini");
+
+      // Claude caller stays on Claude so codex-start-gate never rejects a fresh-worktree refill
+      const claudeNextRes = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--max-lanes", "4", "--caller", "claude", "--json"],
+        { cwd: dir },
+      );
+      assert.equal(claudeNextRes.code, 0, claudeNextRes.out);
+      const claudeNextJson = JSON.parse(claudeNextRes.out);
+      assert.equal(claudeNextJson.action, "launch");
+      assert.equal(claudeNextJson.teammate.teammate, "claude");
+      assert.equal(claudeNextJson.launchHint.codexStartCheckRequired, false);
+
+      const badCallerRes = runCli(
+        ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--caller", "other"],
+        { cwd: dir },
+      );
+      assert.equal(badCallerRes.code, 1);
+      assert.match(badCallerRes.out, /--caller must be one of/);
 
       // Reject invalid strict CSV values in `add` (never silently drop or rewrite)
       for (const badAddArgs of [

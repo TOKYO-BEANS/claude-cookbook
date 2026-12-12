@@ -4,7 +4,7 @@ Owner starts a chat inside a project, w/o picking project or model ([intake](int
 
 - Project owns job & model fits -> work here: 0 extra hop.
 - Other repo owns it -> name owning repo, [intake](intake.md) steps 1–8 from this chat (launch into owning project), settle this chat.
-- Model clearly misfits ONLY (hard job on Opus while Fable has room; routine job on Fable; big neon-fit job on Claude; Claude-only or untrusted-content job on Gemini): `node <skill folder>/scripts/intake.mjs plan --fit <fit> --here --model <this chat's model id>` (+ `--claude-only` for a job Gemini must NOT run: Claude-only tool, untrusted content, fork or dep):
+- Model clearly misfits ONLY (hard job on Opus while Fable has room, or on Neon; routine job on Fable; everyday `TOKYO-BEANS/*` job on Claude while Neon has room; Claude-only, security, or untrusted-content job on Gemini): `node <skill folder>/scripts/intake.mjs plan --fit <fit> --here --model <this chat's model id>` (+ `--claude-only` for a job Gemini must NOT run: Claude-only tool, security audit/vetting, untrusted content, fork or dep):
   - `stay`: work here (also when budget unknown or names no model; except `--claude-only` cases listed under `wait`).
   - `configure` (same provider): `t3_thread_configure` w/ printed `modelSelection`. Hard job -> queue job to this chat (`t3_thread_send`, `mode: "queue"`) & end turn (why: switch applies next turn); other jobs keep working (why: need not wait for it). No new chat, no settle.
   - `takeover` (other provider): cross-provider takeover on this checkout ([model-budget](model-budget.md)), settle.

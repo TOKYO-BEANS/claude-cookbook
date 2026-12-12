@@ -307,7 +307,7 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS, fit = "
   if (fit === "neon") {
     if (gem.available === true) {
       model = "gemini";
-      why = "Gemini has capacity for fit TOKYO-BEANS/* work";
+      why = "Gemini has capacity for everyday TOKYO-BEANS/* work";
       wait = null;
       target = models.gemini;
     } else if (claude.available) {
@@ -422,13 +422,17 @@ export function line(u, d, now, timeZone, geminiUsage = null) {
   } else if (d.model === "wait") {
     act = `Nothing left: wait for ${waitLabel(d.wait)}.`;
   } else if (d.fit === "standard") {
-    const gemOpt = d.gemini?.available === true ? `, or ${labelOf(M, "gemini")} (fit TOKYO-BEANS/*)` : "";
     const extra = d.failover?.from === "antigravity" ? ` Gemini is spent: fail over to ${labelOf(M, "opus")}.` : "";
-    if (d.fable?.available) {
-      const sep = gemOpt ? ", " : " or ";
-      act = `Fit-first: ${labelOf(M, "opus")} (standard)${sep}${labelOf(M, "fable")} (hard: ${d.fable.why})${gemOpt}.${extra}`;
+    if (d.gemini?.available === true) {
+      if (d.fable?.available) {
+        act = `Neon-first: ${labelOf(M, "gemini")} (everyday TOKYO-BEANS/*), ${labelOf(M, "opus")} (Claude/ops/untrusted), or ${labelOf(M, "fable")} (hard: ${d.fable.why}).${extra}`;
+      } else {
+        act = `Neon-first (Fable guardrail active: ${d.fable?.why ?? d.why}): ${labelOf(M, "gemini")} (everyday TOKYO-BEANS/*) or ${labelOf(M, "opus")} (Claude/ops/untrusted).${extra}`;
+      }
+    } else if (d.fable?.available) {
+      act = `Fit-first: ${labelOf(M, "opus")} (standard) or ${labelOf(M, "fable")} (hard: ${d.fable.why}).${extra}`;
     } else {
-      act = `Fable guardrail active (${d.fable?.why ?? d.why}): use ${labelOf(M, "opus")}${gemOpt}.${extra}`;
+      act = `Fable guardrail active (${d.fable?.why ?? d.why}): use ${labelOf(M, "opus")}.${extra}`;
     }
   } else {
     const extra = d.fit !== "neon" && d.failover?.from === "antigravity" ? ` Gemini is spent: fail over to ${labelOf(M, d.model)}.` : "";
@@ -464,17 +468,19 @@ export function advice(d, models = null) {
   if (d.model === "wait" && d.gemini?.drained === true) return "Model budget: both Claude and Gemini are spent until the reset. Stop at a safe point.";
   if (d.model === "wait") return "Model budget: nothing left until the reset. Stop at a safe point.";
   if (d.fit === "standard") {
-    const gemNote = d.gemini?.available === true ? `, or ${labelOf(M, "gemini")} for fit TOKYO-BEANS/* work` : "";
     if (d.failover?.from === "antigravity") {
       return d.fable?.available
         ? `Model budget: Gemini is spent; keep work on Claude — ${labelOf(M, "opus")} for standard work or ${labelOf(M, "fable")} for hard jobs.`
         : `Model budget: Gemini is spent and Fable guardrail active — use ${labelOf(M, "opus")}.`;
     }
     if (d.fable?.available) {
-      const sep = gemNote ? ", " : " or ";
-      return `Model budget: choose by job fit — ${labelOf(M, "opus")} for standard work${sep}${labelOf(M, "fable")} for hard jobs${gemNote}.`;
+      return d.gemini?.available === true
+        ? `Model budget: Neon-first — ${labelOf(M, "gemini")} for everyday TOKYO-BEANS/* work, ${labelOf(M, "opus")} for Claude/ops/untrusted work, or ${labelOf(M, "fable")} for hard jobs.`
+        : `Model budget: choose by job fit — ${labelOf(M, "opus")} for standard work or ${labelOf(M, "fable")} for hard jobs.`;
     }
-    return `Model budget: Fable guardrail active — use ${labelOf(M, "opus")} (switch active Fable threads to Opus)${gemNote}.`;
+    return d.gemini?.available === true
+      ? `Model budget: Fable guardrail active — use ${labelOf(M, "gemini")} for everyday TOKYO-BEANS/* work or ${labelOf(M, "opus")} for Claude work (switch active Fable threads to Opus).`
+      : `Model budget: Fable guardrail active — use ${labelOf(M, "opus")} (switch active Fable threads to Opus).`;
   }
   if (d.failover?.from === "antigravity") return `Model budget: use ${labelOf(M, d.model)} (Gemini is spent; keep work on Claude).`;
   return `Model budget: use ${labelOf(M, d.model)}.`;
