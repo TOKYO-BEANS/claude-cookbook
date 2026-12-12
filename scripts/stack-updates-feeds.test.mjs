@@ -405,7 +405,8 @@ test("releaseNotes: a plugin installed by commit has no release text, and no com
 test("changelog: a comment ends where a browser ends it, and an end tag with attributes still ends its element", async () => {
   // Atlas Guard bad-tag-filter: "--!>" closes a comment, "<!-->" is an empty comment, and
   // "</script foo>" ends a script. The old patterns ran on past each of them.
-  const html = `<p>a</p><!-- one --!><p>b</p><!--><p>c</p><script>hidden()</script foo="bar"><p>d</p><style>.x{}</style data-x><p>e</p><!-- two --><p>f</p>`;
+  // "</script-x>" is another tag (Graphify review on #372): it must not end the script early.
+  const html = `<p>a</p><!-- one --!><p>b</p><!--><p>c</p><script>hidden() </script-x> still hidden</script foo="bar"><p>d</p><style>.x{}</style data-x><p>e</p><!-- two --><p>f</p><script>x</script/><p>g</p>`;
   const text = await releaseText({ kind: "changelog", url: PAGE }, "x", "y", { ...deps({ http: { [PAGE]: html } }), hosts: ["docs.example.org"] });
-  assert.equal(text, "a b c d e f");
+  assert.equal(text, "a b c d e f g");
 });

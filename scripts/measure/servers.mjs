@@ -285,7 +285,14 @@ export function removeTemp(paths, rm = rmSync) {
     } catch (e) {
       if (e?.code !== "ENOENT") emptied = false;
     } finally {
-      if (fd !== null) closeSync(fd);
+      // A close that fails never escapes: the line below still comes back, marked not emptied.
+      if (fd !== null) {
+        try {
+          closeSync(fd);
+        } catch {
+          emptied = false;
+        }
+      }
     }
   }
   return `the run's temporary folder ${basename(paths.temp)} (in the system's temporary folder) could not be deleted; ${emptied ? "its files were emptied" : "its files could NOT be emptied: delete it by hand, it holds the session's debug log"}`;
