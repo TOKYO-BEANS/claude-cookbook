@@ -699,6 +699,10 @@ const soleGroup = (gid, uid, files) => {
 // name before it.
 const readOwnFile = (file, accountFiles) => {
   const noFollow = constants.O_NOFOLLOW ?? 0;
+  // Without O_NOFOLLOW the open would follow a link (on Windows possibly to a \\host\share
+  // path, which starts a network logon), so a link is refused before it is ever opened; the
+  // dev/ino check after the open closes the race.
+  if (noFollow === 0 && lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
   let fd;
   try {
     fd = openSync(file, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));

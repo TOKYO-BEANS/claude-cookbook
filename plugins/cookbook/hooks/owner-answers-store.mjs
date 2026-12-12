@@ -28,7 +28,10 @@ function gitFolders(cwd) {
     let fd = null;
     try {
       fd = openSync(dot, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
-    } catch {
+    } catch (e) {
+      // Only "not here" walks on to the parent. A ".git" that is there but cannot be opened
+      // is an unreadable checkout: never fall through to an enclosing repository's ".git".
+      if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") return null;
       fd = null;
     }
     if (fd !== null) {

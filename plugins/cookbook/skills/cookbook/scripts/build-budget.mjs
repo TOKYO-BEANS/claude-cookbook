@@ -2333,6 +2333,10 @@ function isIgnored(relPath, ignorePaths) {
 // see no link and the same file (64-bit dev and ino) at the name.
 function statRegularFileNoFollow(filePath) {
   const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
+  // Without O_NOFOLLOW the open would follow a link (on Windows possibly to a \\host\share
+  // path, which starts a network logon), so a link is refused before it is ever opened. The
+  // race after this look is closed by the dev/ino check on the open descriptor below.
+  if (oNoFollow === 0 && lstatSync(filePath).isSymbolicLink()) throw new BuildBudgetError(`Refusing symbolic link: ${filePath}`);
   const fd = openSync(filePath, fsConstants.O_RDONLY | oNoFollow | (fsConstants.O_NONBLOCK ?? 0));
   try {
     const st = fstatSync(fd);
