@@ -562,7 +562,61 @@ export function cap(text, max) {
   return s.length > max ? `${s.slice(0, max - 1)}…` : s;
 }
 
-const URL_LIKE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>`]*/gi;
+// URL-like runs in model text: a scheme ("x+y.z-1://") or "www." that starts at
+// a word boundary, up to the next whitespace, "<", ">" or backtick. Until
+// standard v43 this was the regex
+//   /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)[^\s<>`]*/gi
+// whose unanchored scheme part rescans the rest of a run from every word
+// boundary: quadratic time on text the review does not control (Atlas Guard
+// `atlas-guard.polynomial-redos`, 11 December 2026). This scanner finds exactly
+// the same matches (test/ai-review-url-scan.test.mjs) and reads each character
+// a bounded number of times.
+const SCHEME_CHAR = /[a-z0-9+.-]/i;
+const ASCII_LETTER = /[a-z]/i;
+const WORD_CHAR = /\w/;
+const URL_STOP = /[\s<>`]/;
+const isW = (c) => c === "w" || c === "W";
+
+export function findUrls(text) {
+  const s = String(text);
+  const n = s.length;
+  const boundaryAt = (i) => i === 0 || !WORD_CHAR.test(s[i - 1]);
+  // Every place a match may start, ascending. A scheme run ends right before
+  // "://" (":" is not a scheme character, so each "://" closes exactly one run
+  // and runs never overlap); within it the earliest letter at a word boundary
+  // starts the match, because the run from any later start ends at the same "://".
+  const starts = [];
+  let runFloor = 0;
+  for (let i = 0; i < n; i++) {
+    if (s[i] === ":" && s[i + 1] === "/" && s[i + 2] === "/") {
+      let r = i;
+      while (r > runFloor && SCHEME_CHAR.test(s[r - 1])) r--;
+      for (let k = r; k < i; k++) {
+        if (ASCII_LETTER.test(s[k]) && boundaryAt(k)) {
+          starts.push(k);
+          break;
+        }
+      }
+      runFloor = i + 1;
+    } else if (isW(s[i]) && isW(s[i + 1]) && isW(s[i + 2]) && s[i + 3] === "." && boundaryAt(i)) {
+      starts.push(i);
+    }
+  }
+  starts.sort((a, b) => a - b);
+  // From each start the match runs to the next stop character: neither a scheme
+  // nor "www." holds one. A start inside the previous match is skipped, as the
+  // regex resumed after its last match.
+  const found = [];
+  let pos = 0;
+  for (const start of starts) {
+    if (start < pos) continue;
+    let end = start;
+    while (end < n && !URL_STOP.test(s[end])) end++;
+    found.push({ index: start, text: s.slice(start, end) });
+    pos = end;
+  }
+  return found;
+}
 
 // Inert code text for a URL: no scheme separator anywhere in it and no
 // backtick, so nothing autolinks and the code span cannot close early.
@@ -583,9 +637,9 @@ export function clean(text) {
   let out = "";
   let last = 0;
   const prose = (s) => s.replace(/[\\<[\]`@]/g, (c) => PROSE_ESCAPES[c]);
-  for (const m of flat.matchAll(URL_LIKE)) {
-    out += prose(flat.slice(last, m.index)) + inertUrl(m[0].replaceAll("@", "@​"));
-    last = m.index + m[0].length;
+  for (const m of findUrls(flat)) {
+    out += prose(flat.slice(last, m.index)) + inertUrl(m.text.replaceAll("@", "@​"));
+    last = m.index + m.text.length;
   }
   return (out + prose(flat.slice(last))).trim();
 }
