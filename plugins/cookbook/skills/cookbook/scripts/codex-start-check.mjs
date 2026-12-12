@@ -28,6 +28,7 @@ import { accessSync, closeSync, constants, lstatSync, openSync, readFileSync, re
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { safeReadRegularFileNoFollow } from "./lib/atomic-io.mjs";
 
 const OWNER = "TOKYO-BEANS";
 const COOKBOOK = "claude-cookbook";
@@ -484,19 +485,15 @@ function inner({ repo, checkout, home, gh, path, now, maxMs }) {
       }
     }
     const readReviewedIgnore = (name) => {
-      const full = join(top, name);
-      let stat;
-      try {
-        stat = lstatSync(full);
-      } catch {
-        return { present: false, ok: true, text: "" };
-      }
+      // Opened once without following a link: the type and size checked and the text compared
+      // all come from that one handle, so the file checked is the file compared.
+      const got = safeReadRegularFileNoFollow(join(top, name), MAX_BYTES);
+      if (!got.exists) return { present: false, ok: true, text: "" };
       const oid = headIgnores.get(name);
-      if (!oid || !stat.isFile() || stat.size > MAX_BYTES) return { present: true, ok: false, text: "" };
+      if (!oid || !got.ok) return { present: true, ok: false, text: "" };
       const blob = api(`${repo}/git/blobs/${oid}`, RAW);
       if (blob.status !== 0) return { present: true, ok: false, text: "" };
-      const local = readFileSync(full);
-      if (!sameText(local, blob.stdout)) return { present: true, ok: false, text: "" };
+      if (!sameText(got.buffer, blob.stdout)) return { present: true, ok: false, text: "" };
       return { present: true, ok: true, text: blob.stdout.toString("utf8") };
     };
     const gem = readReviewedIgnore(".geminiignore");

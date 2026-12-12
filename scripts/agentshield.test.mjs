@@ -229,8 +229,10 @@ test("the account file is read whatever its size, and one of the user's own file
   const file = path.join(home, ".claude.json");
   const grown = JSON.parse(readFileSync(file, "utf8"));
   grown.projects["/work/big"] = { history: Array.from({ length: 14000 }, (_, i) => `a prompt of some length, number ${i}, kept by the app`) };
-  writeFileSync(file, JSON.stringify(grown));
-  assert.ok(statSync(file).size > 512 * 1024);
+  // The size is checked on the text written, not by a second look at the file by name.
+  const grownText = JSON.stringify(grown);
+  writeFileSync(file, grownText);
+  assert.ok(Buffer.byteLength(grownText) > 512 * 1024);
   const first = buildCopy({ home, projectRoots, dest: path.join(root, "copy-1") });
   assert.deepEqual(first.required, []);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(path.join(root, "copy-1", "home", ".claude.json"), "utf8")).mcpServers), ["remote", "local"]);
@@ -615,4 +617,30 @@ test("scan.sh and install.sh: the installed copy runs, and refuses an unknown ar
   const first = run();
   assert.equal(first.status, 0, first.stdout + first.stderr);
   assert.match(first.stdout, /^NEW_FINDINGS: unknown\nRESOLVED_FINDINGS: unknown\nMODE: no-baseline\n/);
+});
+
+test("the second look reads each file once: one over 1 MB is named, never read", { skip }, (t) => {
+  // Atlas Guard js-file-stat-then-read: size and text now come from one open handle.
+  const root = tmp(t);
+  const { home, projectRoots } = machine(root);
+  const dest = path.join(root, "copy");
+  buildCopy({ home, projectRoots, dest });
+  writeFileSync(path.join(dest, "home", "big.md"), "x".repeat(1024 * 1024 + 1));
+  assert.deepEqual(checkCopy(dest).map((p) => `${p.file}: ${p.problem}`), ["home/big.md: larger than 1 MB"]);
+});
+
+test("treeHash refuses an entry that is not a plain file instead of reading through it", { skip }, (t) => {
+  // Atlas Guard js-file-stat-then-read: the hashed bytes come from one handle that refuses a
+  // link and never waits on a pipe, so a FIFO in the tree fails the hash rather than hanging it.
+  const root = tmp(t);
+  const pkg = path.join(root, "pkg");
+  mkdirSync(path.join(pkg, "node_modules", "a"), { recursive: true });
+  writeFileSync(path.join(pkg, "package.json"), "{}");
+  writeFileSync(path.join(pkg, "package-lock.json"), "{}");
+  writeFileSync(path.join(pkg, "node_modules", "a", "index.js"), "module.exports = 1;\n");
+  const first = treeHash(pkg);
+  assert.equal(first.files, 3);
+  assert.equal(treeHash(pkg).sha256, first.sha256, "the same tree hashes the same");
+  if (spawnSync("mkfifo", [path.join(pkg, "node_modules", "a", "pipe")]).status !== 0) return;
+  assert.throws(() => treeHash(pkg), /cannot be read as a plain file: node_modules\/a\/pipe \(ENOTFILE\)/);
 });

@@ -218,8 +218,10 @@ async function marketplaceLatest(feed, { gh }) {
 const ENTITIES = { "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#39;": "'" };
 function pageText(html) {
   return html
-    .replace(/<!--[\s\S]*?-->/g, " ")
-    .replace(/<(head|script|style)\b[\s\S]*?<\/\1\s*>/gi, " ")
+    // A comment ends where a browser ends it: at "-->", at "--!>", and at once for "<!-->"
+    // and "<!--->". An end tag may carry attributes ("</script foo>").
+    .replace(/<!--(?:-?>|[\s\S]*?--!?>)/g, " ")
+    .replace(/<(head|script|style)\b[\s\S]*?<\/\1\b[^>]*>/gi, " ")
     .replace(/<[^>]*>/g, " ")
     .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/g, (m) => ENTITIES[m])
     .replace(/\s+/g, " ")

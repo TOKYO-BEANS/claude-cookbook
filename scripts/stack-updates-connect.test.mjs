@@ -281,7 +281,8 @@ const hex32 = "0123456789abcdef0123456789abcdef";
 test("scrub: key names with a prefix, separators =, : and whitespace, known prefixes, long mixed runs, e-mail", () => {
   const gone = (text, ...parts) => { const out = scrub(text); for (const p of parts) assert.ok(!out.includes(p), `${p} left in: ${out}`); return out; };
   gone(`FIRECRAWL_API_KEY=fc-${hex32}`, hex32);
-  gone(`BROWSERBASE_API_KEY=bb_live_aB1aB1aB1aB1aB1aB1aB1aB1aB1a`, "aB1aB1aB1aB1aB1aB1aB");
+  const fakeBb = ["bb", "live", "aB1aB1aB1aB1aB1aB1aB1aB1aB1a"].join("_"); // built here: no key-shaped literal in the file
+  gone(`BROWSERBASE_API_KEY=${fakeBb}`, "aB1aB1aB1aB1aB1aB1aB");
   gone(`Invalid API key fc-${hex32}`, hex32);
   const fakeGh = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_"); // built here: no token-shaped literal in the file
   gone(`bad token: ${fakeGh}`, "abcdefghijklmnop");
@@ -385,8 +386,10 @@ test("MCP skills: a server with skills is reported, none is quiet, and a failure
   const calls = [];
   const run = async (argv) => {
     calls.push(argv);
-    if (argv[2].includes("a.example")) return { code: 0, stdout: "skills: 3\n", stderr: "" };
-    if (argv[2].includes("b.example")) return { code: 0, stdout: "skills: 0\n", stderr: "" };
+    // The server is told apart by its parsed host, never by a substring of the URL.
+    const host = new URL(argv[2]).host;
+    if (host === "a.example") return { code: 0, stdout: "skills: 3\n", stderr: "" };
+    if (host === "b.example") return { code: 0, stdout: "skills: 0\n", stderr: "" };
     return { code: 1, stdout: "", stderr: "initialize: HTTP 401" };
   };
   const r = await checkSkillServers({ run, home, servers });

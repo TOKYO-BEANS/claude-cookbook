@@ -694,14 +694,26 @@ const soleGroup = (gid, uid, files) => {
 // (not on Windows), owned by the user and writable by no one else (by its group only when the
 // group is the user's alone). The file is opened once, and every check and the read are made on
 // that one descriptor, so the file checked is the file read. Where a link cannot be refused at
-// the open (Windows), the opened file must be the one lstat saw.
+// the open (Windows), lstat after the open must still see that same file (64-bit ids) at the
+// name, and no link. The open never waits on a pipe (O_NONBLOCK) and nothing is looked at by
+// name before it.
 const readOwnFile = (file, accountFiles) => {
-  const seen = lstatSync(file, { throwIfNoEntry: false });
-  if (!seen || !seen.isFile()) return null;
-  const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  let fd;
+  try {
+    fd = openSync(file, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));
+  } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "ELOOP" || err?.code === "EMLINK") return null;
+    throw err;
+  }
   try {
     const s = fstatSync(fd);
-    if (!s.isFile() || s.size > T3_MAX_BYTES || s.ino !== seen.ino || s.dev !== seen.dev) return null;
+    if (!s.isFile() || s.size > T3_MAX_BYTES) return null;
+    if (noFollow === 0) {
+      const opened = fstatSync(fd, { bigint: true });
+      const named = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+      if (!named || !named.isFile() || named.ino !== opened.ino || named.dev !== opened.dev) return null;
+    }
     if (typeof process.getuid === "function") {
       const uid = process.getuid();
       if (s.uid !== uid || (s.mode & 0o002) !== 0 || ((s.mode & 0o020) !== 0 && !soleGroup(s.gid, uid, accountFiles))) return null;

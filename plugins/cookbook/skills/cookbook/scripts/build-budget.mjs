@@ -2328,17 +2328,21 @@ function isIgnored(relPath, ignorePaths) {
   return false;
 }
 
+// The size of a regular file, from one open descriptor: nothing is looked at by name before the
+// open. Where the open cannot refuse a link (no O_NOFOLLOW, Windows), lstat after the open must
+// see no link and the same file (64-bit dev and ino) at the name.
 function statRegularFileNoFollow(filePath) {
   const oNoFollow = fsConstants.O_NOFOLLOW ?? 0;
-  if (oNoFollow === 0) {
-    const pre = lstatSync(filePath);
-    if (pre.isSymbolicLink()) throw new BuildBudgetError(`Refusing symbolic link: ${filePath}`);
-    if (!pre.isFile()) throw new BuildBudgetError(`Not a regular file: ${filePath}`);
-  }
   const fd = openSync(filePath, fsConstants.O_RDONLY | oNoFollow | (fsConstants.O_NONBLOCK ?? 0));
   try {
     const st = fstatSync(fd);
     if (!st.isFile()) throw new BuildBudgetError(`Not a regular file: ${filePath}`);
+    if (oNoFollow === 0) {
+      const opened = fstatSync(fd, { bigint: true });
+      const named = lstatSync(filePath, { bigint: true });
+      if (named.isSymbolicLink()) throw new BuildBudgetError(`Refusing symbolic link: ${filePath}`);
+      if (named.dev !== opened.dev || named.ino !== opened.ino) throw new BuildBudgetError(`File changed while opened: ${filePath}`);
+    }
     return st.size;
   } finally {
     closeSync(fd);

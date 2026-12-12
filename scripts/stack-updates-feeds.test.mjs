@@ -401,3 +401,11 @@ test("releaseNotes: a plugin installed by commit has no release text, and no com
   const odd = versionless({ source: "./plugins/p" }, { "api repos/o/m/contents/plugins/p/.claude-plugin/plugin.json": JSON.stringify({ name: "p", version: "nightly" }), ...lists });
   assert.deepEqual(await releaseNotes(feed, SHA, HEAD, { fetcher: fakeFetcher(), gh: odd.gh }), { text: "", error: "No stable plugin version was found" });
 });
+
+test("changelog: a comment ends where a browser ends it, and an end tag with attributes still ends its element", async () => {
+  // Atlas Guard bad-tag-filter: "--!>" closes a comment, "<!-->" is an empty comment, and
+  // "</script foo>" ends a script. The old patterns ran on past each of them.
+  const html = `<p>a</p><!-- one --!><p>b</p><!--><p>c</p><script>hidden()</script foo="bar"><p>d</p><style>.x{}</style data-x><p>e</p><!-- two --><p>f</p>`;
+  const text = await releaseText({ kind: "changelog", url: PAGE }, "x", "y", { ...deps({ http: { [PAGE]: html } }), hosts: ["docs.example.org"] });
+  assert.equal(text, "a b c d e f");
+});

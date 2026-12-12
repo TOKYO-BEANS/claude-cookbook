@@ -6,7 +6,7 @@
 // No model takes part and nothing leaves this machine.
 // Usage: node archive.mjs [--dest <folder>] [--antigravity-root <folder>]
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,9 +153,10 @@ function cleanValue(value, counts, key = "") {
   }
   if (Array.isArray(value)) return value.map((v) => cleanValue(v, counts, key));
   if (value && typeof value === "object") {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = cleanValue(v, counts, k);
-    return out;
+    // Object.fromEntries defines each key as a plain own key, in order: a "__proto__" key in
+    // the transcript stays a key of the copy (masked like any other) and never becomes its
+    // prototype, as out[k] = v would make it.
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, cleanValue(v, counts, k)]));
   }
   return value;
 }
@@ -203,9 +204,20 @@ export function archiveAll({ sources = defaultSources(), dest = defaultDest() } 
   const result = { copied: 0, skipped: 0, bytesIn: 0, bytesOut: 0, counts: {} };
   for (const source of sources) {
     for (const { key, file } of sourceFiles(source)) {
-      const { size, mtimeMs } = statSync(file);
-      if (index[key]?.size === size && index[key]?.mtimeMs === mtimeMs) { result.skipped += 1; continue; }
-      const packed = zstdCompressSync(Buffer.from(cleanTranscript(readFileSync(file, "utf8"), result.counts)));
+      // Size, time and text all come from one open handle: the file that is compared with the
+      // index is the file that is read.
+      const fd = openSync(file, "r");
+      let size;
+      let mtimeMs;
+      let text;
+      try {
+        ({ size, mtimeMs } = fstatSync(fd));
+        if (index[key]?.size === size && index[key]?.mtimeMs === mtimeMs) { result.skipped += 1; continue; }
+        text = readFileSync(fd, "utf8");
+      } finally {
+        closeSync(fd);
+      }
+      const packed = zstdCompressSync(Buffer.from(cleanTranscript(text, result.counts)));
       const out = join(dest, `${key}.zst`);
       ensurePrivateDir(dirname(out), dest);
       writeFileSync(`${out}.tmp`, packed, { mode: 0o600 });

@@ -24,7 +24,7 @@
 // recipes/scripted-runs.md and scripted-runs-rules.md.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -275,8 +275,18 @@ const writePrivate = (file, text) => writeFileSync(file, text, { mode: 0o600 });
 export function removeTemp(paths, rm = rmSync) {
   try { rm(paths.temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); return null; } catch { /* emptied below */ }
   let emptied = true;
+  // Each file is emptied through one handle: opened without creating it or following a link,
+  // then cut to nothing. A file that is not there needs no emptying.
   for (const file of [paths.debug, paths.settings, paths.mcp]) {
-    try { if (existsSync(file)) writeFileSync(file, ""); } catch { emptied = false; }
+    let fd = null;
+    try {
+      fd = openSync(file, fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      ftruncateSync(fd, 0);
+    } catch (e) {
+      if (e?.code !== "ENOENT") emptied = false;
+    } finally {
+      if (fd !== null) closeSync(fd);
+    }
   }
   return `the run's temporary folder ${basename(paths.temp)} (in the system's temporary folder) could not be deleted; ${emptied ? "its files were emptied" : "its files could NOT be emptied: delete it by hand, it holds the session's debug log"}`;
 }

@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   MAX_NUMBERED_ITEMS,
   buildPageTexts,
+  buildReport,
   createMatcher,
   decodeEntities,
   evaluatePage,
@@ -702,4 +703,24 @@ test("findUnexpected and findMissing edge cases", () => {
 
   const missing = findMissing(["Present", "Absent", "Present"], { everything: "Present here" });
   assert.deepEqual(missing, ["Absent"]);
+});
+
+test("renderMarkdown escapes a backslash and a quote in one pass, so a backslash cannot cancel a quote's escape", () => {
+  // Atlas Guard js-escape-without-backslash: the quote was escaped but a backslash was not, so
+  // `\"` in the text came out as `\\"`, a closed string followed by a stray quote.
+  const value = String.raw`a\"b\c"`;
+  const report = buildReport({
+    target: "https://example.test",
+    routes: ["/"],
+    startedAt: "2026-12-12T00:00:00.000Z",
+    finishedAt: "2026-12-12T00:00:01.000Z",
+    pages: [{ route: "/", status: "fail", unexpected: [{ kind: "text", where: "p", count: 1, value }], missing: ["end\\"] }],
+  });
+  const md = renderMarkdown(report);
+  const line = md.split("\n").find((l) => l.startsWith("- not approved"));
+  const quoted = line.slice(line.indexOf(": ") + 2);
+  assert.equal(quoted, String.raw`"a\\\"b\\c\""`);
+  assert.equal(JSON.parse(quoted), value, "the quoted text reads back as the original");
+  const missing = md.split("\n").find((l) => l.startsWith("- missing required copy"));
+  assert.equal(JSON.parse(missing.slice(missing.indexOf(": ") + 2)), "end\\");
 });

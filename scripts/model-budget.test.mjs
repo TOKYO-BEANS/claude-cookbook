@@ -1128,6 +1128,12 @@ test("readUsage: T3 Code's file is read only as a plain file of the user's own, 
     linked = false; // Windows without the right to make links
   }
   if (linked) assert.equal((await read(link)).usage, undefined, "a link is not followed");
+  // The file is opened before anything is looked at by name (Atlas Guard js-file-check-then-write),
+  // so the open must never wait on a pipe: a FIFO is opened non-blocking and refused.
+  const fifo = join(home, "fifo.json");
+  if (process.platform !== "win32" && spawnSync("mkfifo", [fifo]).status === 0) {
+    assert.equal((await read(fifo)).usage, undefined, "a pipe is no reading, and the read does not hang");
+  }
   if (typeof process.getuid === "function") {
     chmodSync(real, 0o666);
     assert.equal((await read(real)).usage, undefined, "a file others can write is not read");

@@ -1,7 +1,7 @@
 // Run by `npm test` (node --test).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdtempSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { zstdDecompressSync } from "node:zlib";
@@ -9,6 +9,17 @@ import { archiveAll, cleanTranscript, defaultSources, discoverAntigravitySources
 import { resolveArchive, run } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/agent-log-nightly.mjs";
 import { LONG_REPLY_CHARS, STANDING_DIRECTIVE_PATTERNS, archivedSessions, buildDigest, digestParts, matchStandingDirectives, replyLengthStats, sessionSignals, signature, standingDirectives } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { shapesIn } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
+
+// The mode and the bytes of one stored file, both from one open handle: the file whose mode is
+// checked is the file that is read.
+function readStored(file) {
+  const fd = openSync(file, "r");
+  try {
+    return { mode: fstatSync(fd).mode & 0o777, bytes: readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Built at run time so no credential shape sits in this file.
 const fakeToken = "ghp_" + "a1B2".repeat(9);
@@ -53,8 +64,9 @@ test("archiveAll copies new and grown sessions only, private and compressed", ()
     assert.equal(archiveAll({ sources, dest }).copied, 1);
     assert.equal(statSync(dest).mode & 0o777, 0o700);
     const stored = join(dest, "claude", "proj-a", "s1.jsonl.zst");
-    assert.equal(statSync(stored).mode & 0o777, 0o600);
-    assert.ok(!zstdDecompressSync(readFileSync(stored)).toString().includes(fakeToken));
+    const kept = readStored(stored);
+    assert.equal(kept.mode, 0o600);
+    assert.ok(!zstdDecompressSync(kept.bytes).toString().includes(fakeToken));
     assert.deepEqual([archiveAll({ sources, dest }).copied, archiveAll({ sources, dest }).skipped], [0, 1]);
     writeFileSync(file, `${user("one")}\n${user("two")}`);
     utimesSync(file, new Date(), new Date(Date.now() + 5000));
@@ -265,9 +277,10 @@ test("discoverAntigravitySources and archiveAll archive only transcript.jsonl, n
 
     const stored = join(dest, "antigravity", profile, `${convId}.jsonl.zst`);
     assert.equal(statSync(join(dest, "antigravity", profile)).mode & 0o777, 0o700);
-    assert.equal(statSync(stored).mode & 0o777, 0o600);
+    const kept = readStored(stored);
+    assert.equal(kept.mode, 0o600);
 
-    const unpacked = zstdDecompressSync(readFileSync(stored)).toString("utf8");
+    const unpacked = zstdDecompressSync(kept.bytes).toString("utf8");
     assert.ok(!unpacked.includes(fakeToken));
     assert.ok(!unpacked.includes("A".repeat(1000)));
     assert.ok(unpacked.includes("<dropped>"));
@@ -721,4 +734,17 @@ test("Proof Gate 1 redaction check: decompressed .jsonl.zst archives have zero s
     assert.ok(canaryHits.length > 0, "seeded canary secret must be caught by the same scanner");
     assert.ok(canaryHits.some((h) => h.shapes.includes("github-token")));
   } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test("cleanTranscript keeps a __proto__ key as a key of the copy, masked, and never as its prototype", () => {
+  // Atlas Guard js-prototype-pollution-utility: out[k] = v with k "__proto__" set the copy's
+  // prototype, so JSON.stringify dropped the key and its value. Object.fromEntries keeps it.
+  const token = ["ghp", "abcdefghijklmnopqrstuvwxyz0123456789"].join("_");
+  const line = `{"type":"user","__proto__":{"note":"key ${token}"},"constructor":{"prototype":"kept"}}`;
+  const out = JSON.parse(cleanTranscript(line));
+  assert.ok(Object.hasOwn(out, "__proto__"), "the __proto__ key is still there");
+  assert.equal(Object.getPrototypeOf(out), Object.prototype);
+  assert.ok(!JSON.stringify(out).includes(token), "its value is masked like any other");
+  assert.deepEqual(out.constructor, { prototype: "kept" });
+  assert.equal({}.note, undefined, "Object.prototype is untouched");
 });
