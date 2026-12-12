@@ -434,16 +434,16 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/gemini-teaming.md": {
-      "compressed_sha": "8c622ad3c0270ea6",
-      "bytes": 8112,
-      "est_tokens": 2028,
+      "compressed_sha": "59493744a19803cd",
+      "bytes": 8131,
+      "est_tokens": 2033,
       "audited": true,
       "updated_at": "2026-12-12"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "ea31ebb51c22734b",
-      "bytes": 8149,
-      "est_tokens": 2038,
+      "compressed_sha": "c6b51af6e9a180c9",
+      "bytes": 8101,
+      "est_tokens": 2026,
       "audited": true,
       "updated_at": "2026-12-12"
     },
@@ -532,16 +532,16 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/model-budget-setup.md": {
-      "compressed_sha": "6e5f47298ec766bb",
-      "bytes": 6075,
-      "est_tokens": 1519,
+      "compressed_sha": "bd2cd6e20a7d5972",
+      "bytes": 6356,
+      "est_tokens": 1589,
       "audited": true,
       "updated_at": "2026-12-12"
     },
     "skills/cookbook/recipes/model-budget.md": {
-      "compressed_sha": "a168960af22ab356",
-      "bytes": 8160,
-      "est_tokens": 2040,
+      "compressed_sha": "e88f194b87646fd1",
+      "bytes": 8161,
+      "est_tokens": 2041,
       "audited": true,
       "updated_at": "2026-12-12"
     },
