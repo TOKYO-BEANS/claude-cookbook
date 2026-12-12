@@ -33,6 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compare, renderFindings, slim, totals } from "./compare.mjs";
+import { safeReadRegularFileNoFollow } from "../lib/atomic-io.mjs";
 import { buildCopy, checkCopy, maskOutput, maskText } from "./sanitize.mjs";
 
 // The version the scan runs. An update is a change to this line through a pull request,
@@ -55,6 +56,7 @@ export function folders(env = process.env) {
 
 // One hash over the installed copy: the two package files and everything in node_modules,
 // by path. A link counts by its target text, never by what it points at.
+const TREE_FILE_MAX_BYTES = 512 * 1024 * 1024;
 export function treeHash(pkg) {
   const hash = createHash("sha256");
   let files = 0;
@@ -62,7 +64,13 @@ export function treeHash(pkg) {
     const st = lstatSync(full);
     if (st.isSymbolicLink()) hash.update(`${rel}\0link:${readlinkSync(full)}\n`);
     else if (st.isDirectory()) { for (const name of readdirSync(full).sort()) add(path.join(full, name), `${rel}/${name}`); return; }
-    else hash.update(`${rel}\0${sha256(readFileSync(full))}\n`);
+    else {
+      // The bytes hashed are read from one handle that refuses a link, so an entry swapped for
+      // a link after the lstat above fails the hash instead of hashing what the link points at.
+      const got = safeReadRegularFileNoFollow(full, TREE_FILE_MAX_BYTES);
+      if (!got.ok) throw new Error(`the pinned copy has a file that cannot be read as a plain file: ${rel} (${got.code ?? "gone"})`);
+      hash.update(`${rel}\0${sha256(got.buffer)}\n`);
+    }
     files += 1;
   };
   for (const name of ["package.json", "package-lock.json", "node_modules"]) {

@@ -5,7 +5,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -363,6 +363,36 @@ test("the repository is read from git's own files, in a checkout and in a worktr
   writeFileSync(join(bare, ".git", "config"), "[core]\n\tbare = false\n");
   assert.equal(originUrl(bare), "");
   assert.equal(originUrl(join(root, "not-there")), "");
+});
+
+test("a .git that is there but cannot be opened is no reason to read an enclosing repository's", { skip: (process.platform === "win32" || process.getuid?.() === 0) && "needs a non-root POSIX user" }, () => {
+  // AI review on #372: an open that failed for any reason walked on to the parent folder.
+  const root = mkdtempSync(join(tmpdir(), "owner-answers-locked-"));
+  mkdirSync(join(root, ".git"));
+  writeFileSync(join(root, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/Outer/Dotfiles.git\n');
+  const inner = join(root, "inner");
+  mkdirSync(join(inner, ".git"), { recursive: true });
+  assert.equal(originUrl(inner), "", "a readable .git with no origin");
+  chmodSync(join(inner, ".git"), 0o000);
+  try {
+    assert.equal(originUrl(inner), "", "an unreadable .git is not the outer repository's");
+  } finally {
+    chmodSync(join(inner, ".git"), 0o700);
+  }
+});
+
+test("a pipe named .git is no checkout and never makes the hook wait", { skip: process.platform === "win32" && "no mkfifo" }, () => {
+  // AI review on #372: ".git" is opened before its type is known (Atlas Guard
+  // js-file-stat-then-read), so the open must not block on a FIFO. Run in a child with a time
+  // limit, so a regression fails here instead of hanging the suite.
+  const root = mkdtempSync(join(tmpdir(), "owner-answers-fifo-"));
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  if (spawnSync("mkfifo", [join(repo, ".git")]).status !== 0) return;
+  const store = new URL("../plugins/cookbook/hooks/owner-answers-store.mjs", import.meta.url).href;
+  const child = spawnSync(process.execPath, ["--input-type=module", "-e", `import { originUrl } from ${JSON.stringify(store)}; process.stdout.write(JSON.stringify(originUrl(${JSON.stringify(repo)})));`], { encoding: "utf8", timeout: 10_000 });
+  assert.equal(child.signal, null, "originUrl returned without being stopped at the time limit");
+  assert.equal(child.stdout, '""');
 });
 
 test("a note leaves the file when it is past 72 hours, and one dated in the future with it", () => {

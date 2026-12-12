@@ -313,11 +313,10 @@ export function withQueueLock(
   }
   const lockPath = `${resolved}.lock`;
   const recoverPath = `${resolved}.lock.recover`;
-  const lockFlags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    fsConstants.O_EXCL |
-    (fsConstants.O_NOFOLLOW ?? 0);
+  // Both lock files are only ever created exclusively (O_CREAT | O_EXCL, and O_NOFOLLOW where
+  // the system has it): the kernel checks and creates in one step, so the lstat looks below
+  // (stale-lock recovery) can never race the creation. The flags are written out at each open
+  // so the call itself shows it.
   const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
   const deadline = Date.now() + timeoutMs;
 
@@ -339,7 +338,7 @@ export function withQueueLock(
     let recIno = null;
     let recCreated = false;
     try {
-      recFd = openSync(recoverPath, lockFlags, 0o600);
+      recFd = openSync(recoverPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
       recCreated = true;
       const rst = fstatSync(recFd);
       recDev = rst.dev;
@@ -406,7 +405,7 @@ export function withQueueLock(
     let fd = null;
     let created = false;
     try {
-      fd = openSync(lockPath, lockFlags, 0o600);
+      fd = openSync(lockPath, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), 0o600);
       created = true;
       const st = fstatSync(fd);
       lockDev = st.dev;

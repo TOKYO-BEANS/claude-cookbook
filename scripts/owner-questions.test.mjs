@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -326,25 +326,34 @@ test("a socket file left by a killed broker is taken over; a live broker and oth
   } finally {
     server.close();
   }
-  const plain = join(tmpdir(), `oqf-${process.pid}.sock`);
+  // The plain file lives in a private folder of this test's own (mkdtemp), never under a
+  // guessable name in the shared temporary folder.
+  const own = mkdtempSync(join(tmpdir(), "oqf-"));
+  const plain = join(own, "plain.sock");
   writeFileSync(plain, "not a socket");
   try {
     await assert.rejects(startBroker({ pipe: plain, ask, idleMs: 60_000 }), { code: "EADDRINUSE" });
     assert.equal(readFileSync(plain, "utf8"), "not a socket", "a file that is not a socket is left alone");
   } finally {
-    unlinkSync(plain);
+    rmSync(own, { recursive: true, force: true });
   }
 });
 
 test("the pipe name is random, kept in the profile, and the same on the next read", async () => {
   const { pipeName } = await import("../plugins/cookbook/hooks/owner-questions-broker.mjs");
-  const dir = join(tmpdir(), `oq-state-${process.pid}-${Date.now()}`);
-  const a = pipeName(dir);
-  assert.match(a, /cookbook-owner-questions-[0-9a-f]{32}-[0-9a-f]{8}/);
-  assert.equal(pipeName(dir), a);
-  assert.notEqual(pipeName(`${dir}-2`), a);
-  assert.notEqual(pipeName(dir, "jev-x/q9"), a, "each question version has its own pipe: old and new sessions never stop each other's broker");
-  assert.equal(pipeName(dir, "jev-x/q9"), pipeName(dir, "jev-x/q9"));
+  // The state folders are made inside a private folder (mkdtemp), as the real profile folder is.
+  const own = mkdtempSync(join(tmpdir(), "oq-state-"));
+  try {
+    const dir = join(own, "a");
+    const a = pipeName(dir);
+    assert.match(a, /cookbook-owner-questions-[0-9a-f]{32}-[0-9a-f]{8}/);
+    assert.equal(pipeName(dir), a);
+    assert.notEqual(pipeName(join(own, "b")), a);
+    assert.notEqual(pipeName(dir, "jev-x/q9"), a, "each question version has its own pipe: old and new sessions never stop each other's broker");
+    assert.equal(pipeName(dir, "jev-x/q9"), pipeName(dir, "jev-x/q9"));
+  } finally {
+    rmSync(own, { recursive: true, force: true });
+  }
 });
 
 test("hooks.json runs the Stop hook with absolute paths and a time limit", () => {

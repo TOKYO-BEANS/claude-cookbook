@@ -259,7 +259,9 @@ test("launcher: a run stopped at the time limit is a failure, and its own lock i
   assert.ok(!existsSync(lock), "the stopped run's lock is gone");
   assert.match(readFileSync(join(state, "daily.log"), "utf8"), /updates\.mjs was stopped after 90 minutes/);
   assert.equal(JSON.parse(readFileSync(join(state, "daily.json"), "utf8")).exit, 1);
-  writeFileSync(lock, JSON.stringify({ pid: 7, started: new Date().toISOString() }));
+  // Created exclusively ("wx"): the lock must be gone, and the write never follows anything
+  // put at the name after the look above.
+  writeFileSync(lock, JSON.stringify({ pid: 7, started: new Date().toISOString() }), { flag: "wx" });
   assert.equal(await daily({ home, run: async () => ({ status: null, stderr: "", pid: 4242, timedOut: true }) }), 1);
   assert.ok(existsSync(lock), "another run's lock is left alone");
 });

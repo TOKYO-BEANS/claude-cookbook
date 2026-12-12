@@ -280,9 +280,11 @@ test("cleanupAfterStop: deletes the config a stopped launcher left, but not one 
   assert.equal(existsSync(paths.config), false);
   assert.equal(existsSync(paths.lock), true);
   // No lock, or one that holds no pid: the config goes.
+  // Each file is created exclusively ("wx"): the step before must have removed it, and the
+  // write cannot follow anything put at the name since the last look.
   for (const lock of [null, "not a pid"]) {
-    writeFileSync(paths.config, "x");
-    if (lock === null) rmSync(paths.lock, { force: true }); else writeFileSync(paths.lock, lock);
+    writeFileSync(paths.config, "x", { flag: "wx" });
+    if (lock === null) rmSync(paths.lock, { force: true }); else writeFileSync(paths.lock, lock, { flag: "wx" });
     assert.equal(cleanupAfterStop(paths, () => true), true);
     assert.equal(existsSync(paths.config), false);
   }

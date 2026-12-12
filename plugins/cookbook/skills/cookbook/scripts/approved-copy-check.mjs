@@ -1334,7 +1334,9 @@ export function buildReport({ target, routes, pages, startedAt, finishedAt, erro
   };
 }
 
-const quote = (text) => `"${text.replaceAll('"', '\\"')}"`;
+// Backslash and quote are escaped in one pass, so a backslash in the text cannot cancel the
+// escape of the quote after it.
+const quote = (text) => `"${text.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
 
 function problemLines(page) {
   if (page.status === "error") return [`- not read: ${page.error}`];

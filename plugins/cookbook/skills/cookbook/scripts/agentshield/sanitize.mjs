@@ -22,6 +22,7 @@ import {
   existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { safeReadRegularFileNoFollow } from "../lib/atomic-io.mjs";
 
 export const REDACTED = "<redacted>";
 const MAX_FILE_BYTES = 512 * 1024;
@@ -219,9 +220,14 @@ export function buildCopy({ home, projectRoots = [], dest }) {
     if (path.basename(file) !== path.basename(source)) return skip("a link to a file of another name");
     if (base && !within(real(base) ?? base, file)) return skip("a link out of its folder");
     if (!TEXT_EXTENSIONS.has(path.extname(file).toLowerCase())) return skip("not a text file");
-    if (statSync(file).size > maxBytes) return skip(maxBytes === MAX_FILE_BYTES ? "larger than 512 KB" : `larger than ${maxBytes / 1024 / 1024} MB`);
+    // Opened once: the size checked and the text read come from the same handle, and a link
+    // put in its place after the checks above is refused, never followed.
+    const got = safeReadRegularFileNoFollow(file, maxBytes);
+    if (!got.exists) return;
+    if (!got.ok && got.code === "EFBIG") return skip(maxBytes === MAX_FILE_BYTES ? "larger than 512 KB" : `larger than ${maxBytes / 1024 / 1024} MB`);
+    if (!got.ok) return skip(got.code === "ELOOP" ? "a link put in its place" : "could not be read");
     const counts = {};
-    const raw = readFileSync(file, "utf8");
+    const raw = got.buffer.toString("utf8");
     if (raw.includes("\0")) return skip("not a text file");
     const text = transform ? transform(raw, counts) : sanitizeText(path.basename(target), raw, counts);
     if (text === null) return skip("not valid JSON");
@@ -331,8 +337,14 @@ export function checkCopy(dest) {
       if (lstatSync(full).isSymbolicLink()) { problems.push({ file: rel, problem: "a link" }); continue; }
       if (entry.isDirectory()) { walk(full); continue; }
       if (DENIED_NAME.test(entry.name)) { problems.push({ file: rel, problem: "a credential file name" }); continue; }
-      if (statSync(full).size > MAX_FILE_BYTES * 2) { problems.push({ file: rel, problem: "larger than 1 MB" }); continue; }
-      const text = readFileSync(full, "utf8");
+      // Size and text from one handle that refuses a link: a file swapped after the look above
+      // is a problem, never read through.
+      const got = safeReadRegularFileNoFollow(full, MAX_FILE_BYTES * 2);
+      if (!got.ok) {
+        problems.push({ file: rel, problem: got.code === "EFBIG" ? "larger than 1 MB" : got.code === "ELOOP" ? "a link" : "could not be read" });
+        continue;
+      }
+      const text = got.buffer.toString("utf8");
       const counts = {};
       const again = sanitizeText(entry.name, text, counts);
       if (again === null) problems.push({ file: rel, problem: "not valid JSON" });

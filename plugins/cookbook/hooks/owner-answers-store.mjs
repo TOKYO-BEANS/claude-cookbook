@@ -2,7 +2,7 @@
 // this PC, outside every repository and outside ~/.claude. It holds notes that a dialog was
 // shown (ids and times), never a question or an answer.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { laptopLoad } from "./laptop-load-lib.mjs";
@@ -22,16 +22,30 @@ function gitFolders(cwd) {
   let dir = resolve(cwd);
   for (let i = 0; i < 64; i += 1) {
     const dot = join(dir, ".git");
-    let kind = null;
+    // ".git" is opened once and its type and text both come from that one handle, so the
+    // entry that is read is the entry whose type was looked at. The open never waits: a pipe
+    // named ".git" in a checkout the hook does not control must not hang it.
+    let fd = null;
     try {
-      kind = statSync(dot);
-    } catch {
-      kind = null;
+      fd = openSync(dot, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    } catch (e) {
+      // Only "not here" walks on to the parent. A ".git" that is there but cannot be opened
+      // is an unreadable checkout: never fall through to an enclosing repository's ".git".
+      if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") return null;
+      fd = null;
     }
-    if (kind) {
-      if (!kind.isFile()) return { own: dot, shared: dot };
+    if (fd !== null) {
+      let text = "";
+      try {
+        if (!fstatSync(fd).isFile()) return { own: dot, shared: dot };
+        text = readFileSync(fd, "utf8").slice(0, 4000);
+      } catch {
+        return null;
+      } finally {
+        closeSync(fd);
+      }
       // A worktree: ".git" is a file that names its folder, which names the shared one.
-      const named = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8").slice(0, 4000));
+      const named = /^gitdir:\s*(.+)$/m.exec(text);
       if (!named) return null;
       const own = resolve(dir, named[1].trim());
       try {
@@ -169,7 +183,15 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
           try {
             // A lock left by a hook that died is moved aside under a name of this chat's own,
             // then removed: of two chats that see it, one moves it and the other finds it gone.
-            if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
+            // Its age comes from the open lock itself, never from a second look by name.
+            let age = 0;
+            const seen = openSync(lock, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+            try {
+              age = Date.now() - fstatSync(seen).mtimeMs;
+            } finally {
+              closeSync(seen);
+            }
+            if (age > LOCK_STALE_MS) {
               const aside = `${lock}.${mark}.stale`;
               renameSync(lock, aside);
               unlinkSync(aside);
