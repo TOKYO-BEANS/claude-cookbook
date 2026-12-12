@@ -602,6 +602,25 @@ test("scan.sh on a Node below 25 ends as failed: the refusal is in the command i
   assert.match(r.stdout, /^NEW_FINDINGS: unknown\nRESOLVED_FINDINGS: unknown\nMODE: failed\n[\s\S]*has no network permission/);
 });
 
+test("install.sh copies every file the installed scan imports: no import leaves the five files", () => {
+  // Spine's container run (Node 26) of #372's merge found the installed copy failing: sanitize.mjs
+  // and scan.mjs imported ../lib/atomic-io.mjs, which install.sh never copies. The test below
+  // needs Node 25+, so on CI's Node 24 this static check is what holds the line.
+  const installed = /for file in ([^;]+); do/.exec(readFileSync(path.join(FOLDER, "install.sh"), "utf8"))[1].trim().split(/\s+/);
+  assert.deepEqual(installed.sort(), ["compare.mjs", "net-guard.mjs", "sanitize.mjs", "scan.mjs", "scan.sh"]);
+  for (const file of installed.filter((f) => f.endsWith(".mjs"))) {
+    const text = readFileSync(path.join(FOLDER, file), "utf8");
+    for (const [, spec] of text.matchAll(/(?:^|\n)\s*(?:import|export)\b(?:[^"';]*?from)?\s*["']([^"']+)["']/g)) {
+      if (spec.startsWith("node:")) continue;
+      assert.ok(spec.startsWith("./") && installed.includes(spec.slice(2)), `${file} imports ${spec}, which install.sh does not copy beside it`);
+    }
+    for (const [, spec] of text.matchAll(/import\(\s*["']([^"']+)["']\s*\)/g)) {
+      if (spec.startsWith("node:")) continue;
+      assert.ok(spec.startsWith("./") && installed.includes(spec.slice(2)), `${file} imports ${spec} at run time, which install.sh does not copy beside it`);
+    }
+  }
+});
+
 test("scan.sh and install.sh: the installed copy runs, and refuses an unknown argument", { skip: newNode }, (t) => {
   const s = setup(t);
   const target = path.join(s.root, "installed");

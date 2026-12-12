@@ -33,8 +33,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { compare, renderFindings, slim, totals } from "./compare.mjs";
-import { safeReadRegularFileNoFollow } from "../lib/atomic-io.mjs";
-import { buildCopy, checkCopy, maskOutput, maskText } from "./sanitize.mjs";
+import { buildCopy, checkCopy, maskOutput, maskText, readPlainFile } from "./sanitize.mjs";
 
 // The version the scan runs. An update is a change to this line through a pull request,
 // after the vetting; `--pin` then records the new copy.
@@ -67,7 +66,7 @@ export function treeHash(pkg) {
     else {
       // The bytes hashed are read from one handle that refuses a link, so an entry swapped for
       // a link after the lstat above fails the hash instead of hashing what the link points at.
-      const got = safeReadRegularFileNoFollow(full, TREE_FILE_MAX_BYTES);
+      const got = readPlainFile(full, TREE_FILE_MAX_BYTES);
       if (!got.ok) throw new Error(`the pinned copy has a file that cannot be read as a plain file: ${rel} (${got.code ?? "gone"})`);
       hash.update(`${rel}\0${sha256(got.buffer)}\n`);
     }
