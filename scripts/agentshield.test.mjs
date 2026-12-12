@@ -610,7 +610,7 @@ test("install.sh copies every file the installed scan imports: no import leaves 
   assert.deepEqual(installed.sort(), ["compare.mjs", "net-guard.mjs", "sanitize.mjs", "scan.mjs", "scan.sh"]);
   for (const file of installed.filter((f) => f.endsWith(".mjs"))) {
     const text = readFileSync(path.join(FOLDER, file), "utf8");
-    for (const [, spec] of text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^"';]*?from\s+["']([^"']+)["']/g)) {
+    for (const [, spec] of text.matchAll(/(?:^|\n)\s*(?:import|export)\b(?:[^"';]*?from)?\s*["']([^"']+)["']/g)) {
       if (spec.startsWith("node:")) continue;
       assert.ok(spec.startsWith("./") && installed.includes(spec.slice(2)), `${file} imports ${spec}, which install.sh does not copy beside it`);
     }
