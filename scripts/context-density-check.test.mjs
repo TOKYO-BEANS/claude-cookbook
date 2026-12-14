@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   checkFrontmatter,
@@ -10,6 +12,7 @@ import {
   parseManifest,
   sha16,
   walkMd,
+  writeManifestIfUnchanged,
 } from "./context-density-check.mjs";
 
 test("sha16 normalizes CRLF and LF identically for cross-platform CI", () => {
@@ -128,6 +131,132 @@ test("evaluateFiles --init-manifest preserves exempt map and prunes deleted file
   assert.equal(updatedManifest.entries["recipes/a.md"].updated_at, "2026-12-03");
 });
 
+test("evaluateFiles updateEntries refreshes only the named entries and leaves the rest byte-identical", () => {
+  const kept = { compressed_sha: "0000000000000000", bytes: 4, est_tokens: 1, audited: true, updated_at: "2026-11-01" };
+  const manifest = {
+    version: 1,
+    spec: "lossless-pareto-v2",
+    exempt: { "skills/pr-text/SKILL.md": "kept plain" },
+    entries: {
+      "recipes/a.md": { compressed_sha: "aaaaaaaaaaaaaaaa", bytes: 4, est_tokens: 1, audited: true, updated_at: "2026-11-01" },
+      "recipes/b.md": kept,
+      "recipes/gone.md": { ...kept },
+    },
+  };
+  const input = structuredClone(manifest);
+  const { report, updatedManifest } = evaluateFiles({
+    manifest,
+    updateEntries: ["recipes/a.md", "recipes/new.md"],
+    dropEntries: ["recipes/gone.md"],
+    today: "2026-12-14",
+    files: [
+      { rel: "recipes/a.md", text: "# A edited\n" },
+      { rel: "recipes/b.md", text: "# B drifted\n" },
+      { rel: "recipes/new.md", text: "# New\n" },
+      { rel: "skills/pr-text/SKILL.md", text: "# PR\n" },
+    ],
+  });
+  assert.deepEqual(Object.keys(updatedManifest.entries), ["recipes/a.md", "recipes/b.md", "recipes/new.md"]);
+  assert.deepEqual(updatedManifest.entries["recipes/b.md"], input.entries["recipes/b.md"], "an entry not named stays as it was");
+  assert.deepEqual(manifest, input, "the caller's manifest is not changed in place");
+  assert.equal(updatedManifest.entries["recipes/a.md"].compressed_sha, sha16("# A edited\n"));
+  assert.equal(updatedManifest.entries["recipes/a.md"].updated_at, "2026-12-14");
+  assert.equal(updatedManifest.entries["recipes/new.md"].audited, true);
+  assert.deepEqual(updatedManifest.exempt, { "skills/pr-text/SKILL.md": "kept plain" });
+  // Drift on a file not named is still reported, so a partial refresh never hides it.
+  assert.equal(report.modified_drift, 1);
+  assert.deepEqual(
+    report.findings.map((f) => [f.rel, f.status]),
+    [["recipes/a.md", "INITIALIZED"], ["recipes/b.md", "MODIFIED_OR_UPSTREAM_DRIFT"], ["recipes/new.md", "INITIALIZED"]]
+  );
+});
+
+test("evaluateFiles updateEntries refuses an unscanned or exempt name; dropEntries refuses a file that still exists", () => {
+  const manifest = { version: 1, spec: "lossless-pareto-v2", exempt: { "x.md": "plain" }, entries: {} };
+  const files = [{ rel: "x.md", text: "# X\n" }];
+  assert.throws(() => evaluateFiles({ manifest, files, updateEntries: ["recipes/typo.md"] }), /recipes\/typo\.md/);
+  assert.throws(() => evaluateFiles({ manifest, files, updateEntries: ["x.md"] }), /exempt/);
+  // A manifest entry whose file still exists outside the scan is refused, never silently dropped.
+  const here = { compressed_sha: sha16("# H\n"), audited: true };
+  const withEntry = { ...manifest, entries: { "recipes/elsewhere.md": { compressed_sha: "x", audited: true }, "recipes/here.md": here } };
+  const scan = [...files, { rel: "recipes/here.md", text: "# H\n" }];
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: scan, updateEntries: ["recipes/elsewhere.md"] }), /not a scanned file/);
+  assert.throws(
+    () => evaluateFiles({ manifest: withEntry, files: scan, dropEntries: ["recipes/elsewhere.md"], existsOnDisk: () => true }),
+    /still exists/
+  );
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: scan, dropEntries: ["recipes/none.md"] }), /no such manifest entry/);
+  // The same drop goes through when the file is really gone.
+  const dropped = evaluateFiles({ manifest: withEntry, files: scan, dropEntries: ["recipes/elsewhere.md"] }).updatedManifest;
+  assert.deepEqual(Object.keys(dropped.entries), ["recipes/here.md"]);
+  // A wrong base makes every scanned file look new: a partial write stops instead of dropping entries.
+  const wrongBase = [{ rel: "building.md", text: "# B\n" }];
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: wrongBase, dropEntries: ["recipes/elsewhere.md"] }), /building\.md has no manifest entry/);
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: [], dropEntries: ["recipes/elsewhere.md"] }), /no file to check/);
+});
+
+test("the CLI --update-entry writes only the named entry and both flags refuse a file outside the scan", () => {
+  const dir = mkdtempSync(join(tmpdir(), "density-"));
+  try {
+    mkdirSync(join(dir, "root", "recipes"), { recursive: true });
+    writeFileSync(join(dir, "root", "recipes", "a.md"), "# A edited\n");
+    writeFileSync(join(dir, "root", "recipes", "b.md"), "# B\n");
+    const b = { compressed_sha: sha16("# B\n"), bytes: 4, est_tokens: 1, audited: true, updated_at: "2026-11-01" };
+    const manifestPath = join(dir, "manifest.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ version: 1, spec: "lossless-pareto-v2", exempt: {}, entries: { "recipes/a.md": { ...b, compressed_sha: "x" }, "recipes/b.md": b } })
+    );
+    const script = fileURLToPath(new URL("./context-density-check.mjs", import.meta.url));
+    const out = execFileSync(process.execPath, [script, "--root", join(dir, "root"), "--manifest", manifestPath, "--update-entry", "recipes/a.md", "--strict"], { encoding: "utf8" });
+    assert.match(out, /drift_or_new=0/);
+    const written = JSON.parse(readFileSync(manifestPath, "utf8"));
+    assert.deepEqual(written.entries["recipes/b.md"], b);
+    assert.equal(written.entries["recipes/a.md"].compressed_sha, sha16("# A edited\n"));
+    // Scanning only recipes/ under the same base: other/c.md is on disk but outside the scan, so both flags refuse it.
+    mkdirSync(join(dir, "root", "other"));
+    writeFileSync(join(dir, "root", "other", "c.md"), "# C\n");
+    const withC = JSON.parse(readFileSync(manifestPath, "utf8"));
+    withC.entries["other/c.md"] = { ...b, compressed_sha: sha16("# C\n") };
+    writeFileSync(manifestPath, JSON.stringify(withC));
+    const before = readFileSync(manifestPath, "utf8");
+    const narrow = ["--root", join(dir, "root", "recipes"), "--base", join(dir, "root"), "--manifest", manifestPath];
+    assert.throws(
+      () => execFileSync(process.execPath, [script, ...narrow, "--update-entry", "other/c.md"], { encoding: "utf8", stdio: "pipe" }),
+      (err) => /not a scanned file/.test(String(err.stderr))
+    );
+    assert.throws(
+      () => execFileSync(process.execPath, [script, ...narrow, "--drop-entry", "other/c.md"], { encoding: "utf8", stdio: "pipe" }),
+      (err) => /still exists/.test(String(err.stderr))
+    );
+    assert.equal(readFileSync(manifestPath, "utf8"), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("writeManifestIfUnchanged refuses to overwrite a manifest another run changed meanwhile", () => {
+  const dir = mkdtempSync(join(tmpdir(), "density-"));
+  try {
+    const path = join(dir, "manifest.json");
+    writeFileSync(path, "first\n");
+    writeManifestIfUnchanged(path, "first\n", "mine\n");
+    assert.equal(readFileSync(path, "utf8"), "mine\n");
+    writeFileSync(path, "other run\n");
+    assert.throws(() => writeManifestIfUnchanged(path, "mine\n", "stale\n"), /changed during this run/);
+    assert.equal(readFileSync(path, "utf8"), "other run\n");
+    // A failed rename leaves no temp file behind and the manifest as it was.
+    assert.throws(
+      () => writeManifestIfUnchanged(path, "other run\n", "new\n", () => { throw new Error("rename failed"); }),
+      /rename failed/
+    );
+    assert.deepEqual(readdirSync(dir), ["manifest.json"]);
+    assert.equal(readFileSync(path, "utf8"), "other run\n");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the real plugins/cookbook manifest and files pass with zero hard errors and no untracked new files", () => {
   const root = fileURLToPath(new URL("../plugins/cookbook/", import.meta.url));
   const manifestText = readFileSync(new URL("../plugins/cookbook/compression-manifest.json", import.meta.url), "utf8");
@@ -142,7 +271,7 @@ test("the real plugins/cookbook manifest and files pass with zero hard errors an
   assert.equal(
     report.untracked_new,
     0,
-    "New Markdown files in plugins/cookbook must be compressed, semantically audited per recipes/context-compression.md, and recorded via --init-manifest (or added to exempt)."
+    "New Markdown files in plugins/cookbook must be compressed, semantically audited per recipes/context-compression.md, and recorded via --update-entry <path> (or added to exempt)."
   );
   assert.equal(report.needs_audit, 0);
 });
