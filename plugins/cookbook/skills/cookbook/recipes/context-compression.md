@@ -27,7 +27,7 @@ Bare one-shot compression without an independent audit introduced subtle drift i
    node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json
    ```
    Catches unquoted YAML `: ` / ` #`, forbidden `disable-model-invocation: true`, prose-bloat warnings, untracked new files, and upstream hash drift.
-3. **Independent semantic audit + repair (mandatory):** an agent that did NOT author the compressed file compares original vs compressed side-by-side for dropped commands, thresholds, exceptions, edge cases, stop rules, or rationales, and fixes every HIGH/MEDIUM drift before updating the manifest (recording `audited: true`). Refresh only audited files: add `--update-entry <path>` per file (path relative to `plugins/cookbook`, e.g. `skills/cookbook/recipes/building.md`; naming a deleted file drops its entry) to step 2's command; every other entry stays byte-identical. `--init-manifest` restamps all entries: use only to rebuild whole manifest.
+3. **Independent semantic audit + repair (mandatory):** an agent that did NOT author the compressed file compares original vs compressed side-by-side for dropped commands, thresholds, exceptions, edge cases, stop rules, or rationales, and fixes every HIGH/MEDIUM drift before updating the manifest (recording `audited: true`). Refresh only audited files: add `--update-entry <path>` per file (path relative to `plugins/cookbook`, e.g. `skills/cookbook/recipes/building.md`) to step 2's command, `--drop-entry <path>` per deleted file; every other entry stays byte-identical. `--init-manifest` restamps all entries: use only to rebuild whole manifest.
 
 ## Exemptions (keep plain English)
 

@@ -371,8 +371,8 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/context-compression.md": {
-      "compressed_sha": "7d221a59e9d6f882",
-      "bytes": 4627,
+      "compressed_sha": "acb750fb97f34d36",
+      "bytes": 4628,
       "est_tokens": 1157,
       "audited": true,
       "updated_at": "2026-12-14"

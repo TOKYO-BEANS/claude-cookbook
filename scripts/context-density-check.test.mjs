@@ -12,6 +12,7 @@ import {
   parseManifest,
   sha16,
   walkMd,
+  writeManifestIfUnchanged,
 } from "./context-density-check.mjs";
 
 test("sha16 normalizes CRLF and LF identically for cross-platform CI", () => {
@@ -142,9 +143,11 @@ test("evaluateFiles updateEntries refreshes only the named entries and leaves th
       "recipes/gone.md": { ...kept },
     },
   };
+  const input = structuredClone(manifest);
   const { report, updatedManifest } = evaluateFiles({
     manifest,
-    updateEntries: ["recipes/a.md", "recipes/new.md", "recipes/gone.md"],
+    updateEntries: ["recipes/a.md", "recipes/new.md"],
+    dropEntries: ["recipes/gone.md"],
     today: "2026-12-14",
     files: [
       { rel: "recipes/a.md", text: "# A edited\n" },
@@ -154,7 +157,8 @@ test("evaluateFiles updateEntries refreshes only the named entries and leaves th
     ],
   });
   assert.deepEqual(Object.keys(updatedManifest.entries), ["recipes/a.md", "recipes/b.md", "recipes/new.md"]);
-  assert.deepEqual(updatedManifest.entries["recipes/b.md"], kept, "an entry not named stays as it was");
+  assert.deepEqual(updatedManifest.entries["recipes/b.md"], input.entries["recipes/b.md"], "an entry not named stays as it was");
+  assert.deepEqual(manifest, input, "the caller's manifest is not changed in place");
   assert.equal(updatedManifest.entries["recipes/a.md"].compressed_sha, sha16("# A edited\n"));
   assert.equal(updatedManifest.entries["recipes/a.md"].updated_at, "2026-12-14");
   assert.equal(updatedManifest.entries["recipes/new.md"].audited, true);
@@ -167,14 +171,31 @@ test("evaluateFiles updateEntries refreshes only the named entries and leaves th
   );
 });
 
-test("evaluateFiles updateEntries refuses a name that is neither scanned nor in the manifest, or is exempt", () => {
+test("evaluateFiles updateEntries refuses an unscanned or exempt name; dropEntries refuses a file that still exists", () => {
   const manifest = { version: 1, spec: "lossless-pareto-v2", exempt: { "x.md": "plain" }, entries: {} };
   const files = [{ rel: "x.md", text: "# X\n" }];
   assert.throws(() => evaluateFiles({ manifest, files, updateEntries: ["recipes/typo.md"] }), /recipes\/typo\.md/);
   assert.throws(() => evaluateFiles({ manifest, files, updateEntries: ["x.md"] }), /exempt/);
+  // A manifest entry whose file still exists outside the scan is refused, never silently dropped.
+  const here = { compressed_sha: sha16("# H\n"), audited: true };
+  const withEntry = { ...manifest, entries: { "recipes/elsewhere.md": { compressed_sha: "x", audited: true }, "recipes/here.md": here } };
+  const scan = [...files, { rel: "recipes/here.md", text: "# H\n" }];
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: scan, updateEntries: ["recipes/elsewhere.md"] }), /not a scanned file/);
+  assert.throws(
+    () => evaluateFiles({ manifest: withEntry, files: scan, dropEntries: ["recipes/elsewhere.md"], existsOnDisk: () => true }),
+    /still exists/
+  );
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: scan, dropEntries: ["recipes/none.md"] }), /no such manifest entry/);
+  // The same drop goes through when the file is really gone.
+  const dropped = evaluateFiles({ manifest: withEntry, files: scan, dropEntries: ["recipes/elsewhere.md"] }).updatedManifest;
+  assert.deepEqual(Object.keys(dropped.entries), ["recipes/here.md"]);
+  // A wrong base makes every scanned file look new: a partial write stops instead of dropping entries.
+  const wrongBase = [{ rel: "building.md", text: "# B\n" }];
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: wrongBase, dropEntries: ["recipes/elsewhere.md"] }), /building\.md has no manifest entry/);
+  assert.throws(() => evaluateFiles({ manifest: withEntry, files: [], dropEntries: ["recipes/elsewhere.md"] }), /no file to check/);
 });
 
-test("the CLI --update-entry writes only the named entry into the manifest file", () => {
+test("the CLI --update-entry writes only the named entry and both flags refuse a file outside the scan", () => {
   const dir = mkdtempSync(join(tmpdir(), "density-"));
   try {
     mkdirSync(join(dir, "root", "recipes"), { recursive: true });
@@ -192,6 +213,38 @@ test("the CLI --update-entry writes only the named entry into the manifest file"
     const written = JSON.parse(readFileSync(manifestPath, "utf8"));
     assert.deepEqual(written.entries["recipes/b.md"], b);
     assert.equal(written.entries["recipes/a.md"].compressed_sha, sha16("# A edited\n"));
+    // Scanning only recipes/ under the same base: other/c.md is on disk but outside the scan, so both flags refuse it.
+    mkdirSync(join(dir, "root", "other"));
+    writeFileSync(join(dir, "root", "other", "c.md"), "# C\n");
+    const withC = JSON.parse(readFileSync(manifestPath, "utf8"));
+    withC.entries["other/c.md"] = { ...b, compressed_sha: sha16("# C\n") };
+    writeFileSync(manifestPath, JSON.stringify(withC));
+    const before = readFileSync(manifestPath, "utf8");
+    const narrow = ["--root", join(dir, "root", "recipes"), "--base", join(dir, "root"), "--manifest", manifestPath];
+    assert.throws(
+      () => execFileSync(process.execPath, [script, ...narrow, "--update-entry", "other/c.md"], { encoding: "utf8", stdio: "pipe" }),
+      (err) => /not a scanned file/.test(String(err.stderr))
+    );
+    assert.throws(
+      () => execFileSync(process.execPath, [script, ...narrow, "--drop-entry", "other/c.md"], { encoding: "utf8", stdio: "pipe" }),
+      (err) => /still exists/.test(String(err.stderr))
+    );
+    assert.equal(readFileSync(manifestPath, "utf8"), before);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("writeManifestIfUnchanged refuses to overwrite a manifest another run changed meanwhile", () => {
+  const dir = mkdtempSync(join(tmpdir(), "density-"));
+  try {
+    const path = join(dir, "manifest.json");
+    writeFileSync(path, "first\n");
+    writeManifestIfUnchanged(path, "first\n", "mine\n");
+    assert.equal(readFileSync(path, "utf8"), "mine\n");
+    writeFileSync(path, "other run\n");
+    assert.throws(() => writeManifestIfUnchanged(path, "mine\n", "stale\n"), /changed during this run/);
+    assert.equal(readFileSync(path, "utf8"), "other run\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

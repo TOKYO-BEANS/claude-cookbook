@@ -3,7 +3,7 @@
 // Verifies YAML frontmatter safety, typed-only skill flags, prose-bloat warnings,
 // and manifest hash tracking for owned instruction/recipe/skill Markdown files.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -105,23 +105,35 @@ export function parseManifest(manifestText) {
   };
 }
 
-// updateEntries: refresh only these manifest entries (rel paths) and keep every other entry
-// byte-identical; a named path no longer scanned loses its entry. initManifest restamps all.
-export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = false, updateEntries = [], today = new Date().toISOString().slice(0, 10) }) {
+// updateEntries: refresh only these scanned files' entries; dropEntries: remove these entries of
+// files gone from disk. Every other entry stays byte-identical. initManifest restamps all.
+export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = false, updateEntries = [], dropEntries = [], existsOnDisk = () => false, today = new Date().toISOString().slice(0, 10) }) {
   const exemptSet = new Set([...Object.keys(manifest.exempt ?? {}), ...cliExempt]);
   const updateSet = new Set(updateEntries);
-  const partial = updateSet.size > 0;
-  if (partial && initManifest) throw new Error("use --init-manifest or --update-entry, not both");
+  const dropSet = new Set(dropEntries);
+  const partial = updateSet.size > 0 || dropSet.size > 0;
+  if (partial && initManifest) throw new Error("use --init-manifest or --update-entry/--drop-entry, not both");
   const scanned = new Set(files.map((f) => f.rel));
   for (const rel of updateSet) {
     if (exemptSet.has(rel)) throw new Error(`--update-entry ${rel}: the file is exempt and has no entry`);
-    if (!scanned.has(rel) && !Object.hasOwn(manifest.entries, rel)) {
-      throw new Error(`--update-entry ${rel}: neither a scanned file nor a manifest entry (paths are relative to the base)`);
+    if (!scanned.has(rel)) {
+      throw new Error(`--update-entry ${rel}: not a scanned file (paths are relative to the base; check --root and --base)`);
     }
+  }
+  // A scanned file with no entry that is not named means a new file left out or a wrong --root/--base:
+  // writing the manifest then could drop or skip the wrong entries, so stop.
+  if (partial) {
+    if (!files.some(({ rel }) => !exemptSet.has(rel))) throw new Error("the scan found no file to check: check --root and --base");
+    const stray = files.find(({ rel }) => !exemptSet.has(rel) && !Object.hasOwn(manifest.entries, rel) && !updateSet.has(rel));
+    if (stray) throw new Error(`${stray.rel} has no manifest entry: name it with --update-entry, or check --root and --base`);
+  }
+  for (const rel of dropSet) {
+    if (!Object.hasOwn(manifest.entries, rel)) throw new Error(`--drop-entry ${rel}: no such manifest entry`);
+    if (scanned.has(rel) || existsOnDisk(rel)) throw new Error(`--drop-entry ${rel}: the file still exists`);
   }
   const findings = [];
   const nextEntries = partial ? { ...manifest.entries } : {};
-  for (const rel of updateSet) if (!scanned.has(rel)) delete nextEntries[rel];
+  for (const rel of dropSet) delete nextEntries[rel];
   let totalBytes = 0;
 
   for (const { rel, text } of files) {
@@ -195,6 +207,20 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
   return { report, updatedManifest };
 }
 
+// Writes the manifest only if the file still holds the text this run read (null: it did not exist),
+// so a second run that wrote meanwhile is never overwritten; the write goes through a rename.
+export function writeManifestIfUnchanged(path, readText, nextText) {
+  const now = existsSync(path) ? readFileSync(path, "utf8") : null;
+  if (now !== readText) throw new Error(`${path} changed during this run: run the command again`);
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, nextText, { encoding: "utf8", flag: "wx" });
+  renameSync(tmp, path);
+}
+
+function resolveBase({ roots, extraFiles, baseDir }) {
+  return resolve(baseDir ?? (roots.length === 1 && extraFiles.length === 0 ? roots[0] : "."));
+}
+
 function collectInputFiles({ roots, extraFiles, baseDir }) {
   const seen = new Set();
   const absFiles = [];
@@ -216,7 +242,7 @@ function collectInputFiles({ roots, extraFiles, baseDir }) {
       absFiles.push(absFile);
     }
   }
-  const resolvedBase = resolve(baseDir ?? (roots.length === 1 && extraFiles.length === 0 ? roots[0] : "."));
+  const resolvedBase = resolveBase({ roots, extraFiles, baseDir });
   return absFiles
     .map((abs) => ({
       rel: relative(resolvedBase, abs).replace(/\\/g, "/"),
@@ -226,7 +252,7 @@ function collectInputFiles({ roots, extraFiles, baseDir }) {
 }
 
 function parseArgs(argv) {
-  const opts = { roots: [], files: [], baseDir: null, manifestPath: null, cliExempt: [], initManifest: false, updateEntries: [], strict: false, asJson: false };
+  const opts = { roots: [], files: [], baseDir: null, manifestPath: null, cliExempt: [], initManifest: false, updateEntries: [], dropEntries: [], strict: false, asJson: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--root") opts.roots.push(argv[++i]);
@@ -235,17 +261,17 @@ function parseArgs(argv) {
     else if (arg === "--manifest") opts.manifestPath = argv[++i];
     else if (arg === "--exempt") opts.cliExempt.push(argv[++i]);
     else if (arg === "--init-manifest") opts.initManifest = true;
-    else if (arg === "--update-entry") {
+    else if (arg === "--update-entry" || arg === "--drop-entry") {
       const rel = argv[++i];
-      if (!rel || rel.startsWith("--")) throw new Error("--update-entry needs a path");
-      opts.updateEntries.push(rel);
+      if (!rel || rel.startsWith("--")) throw new Error(`${arg} needs a path`);
+      (arg === "--update-entry" ? opts.updateEntries : opts.dropEntries).push(rel);
     }
     else if (arg === "--strict") opts.strict = true;
     else if (arg === "--json") opts.asJson = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (!opts.roots.length && !opts.files.length) opts.roots.push(".");
-  if (opts.updateEntries.length && !opts.manifestPath) throw new Error("--update-entry needs --manifest");
+  if ((opts.updateEntries.length || opts.dropEntries.length) && !opts.manifestPath) throw new Error("--update-entry and --drop-entry need --manifest");
   return opts;
 }
 
@@ -260,8 +286,10 @@ function main() {
   }
 
   let manifest = { version: 1, spec: SPEC_VERSION, exempt: {}, entries: {} };
+  let manifestText = null;
   if (opts.manifestPath && existsSync(opts.manifestPath)) {
-    const parsed = parseManifest(readFileSync(opts.manifestPath, "utf8"));
+    manifestText = readFileSync(opts.manifestPath, "utf8");
+    const parsed = parseManifest(manifestText);
     if (parsed.errors.length) {
       for (const e of parsed.errors) console.error(e);
       process.exitCode = 1;
@@ -287,6 +315,8 @@ function main() {
       cliExempt: opts.cliExempt,
       initManifest: opts.initManifest,
       updateEntries: opts.updateEntries,
+      dropEntries: opts.dropEntries,
+      existsOnDisk: (rel) => existsSync(resolve(resolveBase({ roots: opts.roots, extraFiles: opts.files, baseDir: opts.baseDir }), rel)),
     });
   } catch (err) {
     console.error(`Context-density check error: ${err.message}`);
@@ -296,7 +326,13 @@ function main() {
   const { report, updatedManifest } = evaluated;
 
   if (opts.manifestPath && updatedManifest) {
-    writeFileSync(opts.manifestPath, JSON.stringify(updatedManifest, null, 2) + "\n", "utf8");
+    try {
+      writeManifestIfUnchanged(opts.manifestPath, manifestText, JSON.stringify(updatedManifest, null, 2) + "\n");
+    } catch (err) {
+      console.error(`Context-density check error: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
   }
 
   const outputReport = { ...report, findings: report.findings.slice(0, 50) };
