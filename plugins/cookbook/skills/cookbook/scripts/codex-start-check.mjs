@@ -545,7 +545,7 @@ function inner({ repo: given, checkout, home, gh, path, now, maxMs }) {
     const oids = [...new Set(disk.found.map((p) => atHead.get(p)).filter((oid) => oid && HEX.test(oid)))];
     for (let start = 0; start < oids.length; start += 30) {
       const batch = oids.slice(start, start + 30);
-      const fields = batch.map((oid, idx) => `b${idx}: object(oid: "${oid}") { ... on Blob { byteSize isBinary text } }`).join(" ");
+      const fields = batch.map((oid, idx) => `b${idx}: object(oid: "${oid}") { ... on Blob { byteSize isBinary isTruncated text } }`).join(" ");
       const query = `query { repository(owner: "${OWNER}", name: "${repo}") { ${fields} } }`;
       const res = ask(["api", "graphql", "-f", `query=${query}`, "--hostname", "github.com"], Math.min(20_000, inTime()));
       if (res.status !== 0) break;
@@ -555,7 +555,15 @@ function inner({ repo: given, checkout, home, gh, path, now, maxMs }) {
         if (!repoObj || typeof repoObj !== "object") break;
         for (let idx = 0; idx < batch.length; idx += 1) {
           const b = repoObj[`b${idx}`];
-          if (b && b.isBinary === false && typeof b.text === "string" && typeof b.byteSize === "number" && b.byteSize <= MAX_BYTES) {
+          if (
+            b &&
+            b.isBinary === false &&
+            b.isTruncated === false &&
+            typeof b.text === "string" &&
+            typeof b.byteSize === "number" &&
+            b.byteSize <= MAX_BYTES &&
+            Buffer.byteLength(b.text, "utf8") === b.byteSize
+          ) {
             graphqlBlobs.set(batch[idx], Buffer.from(b.text, "utf8"));
           }
         }

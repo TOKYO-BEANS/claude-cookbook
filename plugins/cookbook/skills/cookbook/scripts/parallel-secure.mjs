@@ -11,6 +11,17 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { isMain, main } from "./with-key.mjs";
 
+const AUTH_SUBCOMMANDS = new Set(["search", "extract", "research", "enrich", "find", "task", "monitor"]);
+const NON_AUTH_FLAGS = new Set(["-h", "--help", "-V", "--version", "help"]);
+
+// Only real authenticated Parallel API subcommands prove account connectivity; --help/--version do not.
+export function isAuthenticatedCall(argv = []) {
+  const args = Array.isArray(argv) ? argv.map(String) : [];
+  if (args.some((a) => NON_AUTH_FLAGS.has(a))) return false;
+  const sub = args.find((a) => !a.startsWith("-"));
+  return sub !== undefined && AUTH_SUBCOMMANDS.has(sub);
+}
+
 // Record a non-sensitive proof-of-life stamp on exit 0 so stack-updates skips paid health probes.
 function recordParallelOk(home) {
   try {
@@ -30,7 +41,7 @@ export async function run(argv = process.argv.slice(2), deps = {}) {
   // The package's install script unpacks parallel-cli.exe on Windows and parallel-cli elsewhere.
   const exe = join(home, ".local", "share", "parallel-cli", "node_modules", "parallel-web-cli", "vendor", "parallel-cli", platform === "win32" ? "parallel-cli.exe" : "parallel-cli");
   const code = await main(["parallel", "PARALLEL_API_KEY", exe, ...argv], { ...deps, home, platform });
-  if (code === 0) recordParallelOk(home);
+  if (code === 0 && isAuthenticatedCall(argv)) recordParallelOk(home);
   return code;
 }
 

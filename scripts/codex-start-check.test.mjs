@@ -1268,7 +1268,7 @@ test("GraphQL batch blob fetch cuts multi-file checks to 1 call, and parent syml
         const r = restHub(["api", `repos/TOKYO-BEANS/claude-cookbook/git/blobs/${oid}`, "-H", "Accept: application/vnd.github.raw"]);
         if (r.status === 0) {
           const text = r.stdout.toString("utf8");
-          repoObj[`b${idx}`] = { byteSize: Buffer.byteLength(text, "utf8"), isBinary: false, text };
+          repoObj[`b${idx}`] = { byteSize: Buffer.byteLength(text, "utf8"), isBinary: false, isTruncated: false, text };
         }
       }
       return { status: 0, stdout: Buffer.from(JSON.stringify({ data: { repository: repoObj } })) };
@@ -1279,6 +1279,24 @@ test("GraphQL batch blob fetch cuts multi-file checks to 1 call, and parent syml
   assert.equal(out.start, true);
   assert.equal(calls.filter((c) => c[1] === "graphql").length, 1, "all 6 blobs fetched in one GraphQL batch");
   assert.equal(calls.filter((c) => String(c[1]).includes("/git/blobs/")).length, 0, "zero per-file REST blob calls");
+
+  // Truncated GraphQL blob replies MUST NOT be accepted; they fall back to REST and catch a truncated disk file.
+  const truncCalls = [];
+  const truncGh = (args) => {
+    truncCalls.push(args);
+    if (args[0] === "api" && args[1] === "graphql") {
+      const q = args.find((a) => a.startsWith("query=")) ?? "";
+      const repoObj = {};
+      for (const m of q.matchAll(/b(\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
+        repoObj[`b${m[1]}`] = { byteSize: 100, isBinary: false, isTruncated: true, text: "g\n" };
+      }
+      return { status: 0, stdout: Buffer.from(JSON.stringify({ data: { repository: repoObj } })) };
+    }
+    return restHub(args);
+  };
+  const truncOut = checkStart({ repo: "claude-cookbook", checkout: s.checkout, home: s.home, gh: truncGh });
+  assert.equal(truncOut.start, true);
+  assert.ok(truncCalls.filter((c) => String(c[1]).includes("/git/blobs/")).length >= 4, "truncated GraphQL blobs fell back to REST");
 
   // A directory symlink pointing to `.claude` (or checkout root) when NO linked worktrees exist still passes.
   if (process.platform !== "win32") {

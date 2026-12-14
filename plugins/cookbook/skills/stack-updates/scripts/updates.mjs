@@ -57,7 +57,7 @@ import { READ_LIMIT, compare, compareVersions, isQuiet, isRisky, loadState, save
 import { checkSkillServers, dueDates, parallelAnswered, runChecks } from "./lib/connect.mjs";
 import { RESPONSE_LIMIT, readLatest, releaseNotes } from "./lib/feeds.mjs";
 import { defaultRun, findUnlisted, projectRepository, readInstalled } from "./lib/inventory.mjs";
-import { readChange } from "./lib/read.mjs";
+import { ANSWER_KEYS, READ_CACHE_VERSION, readChange } from "./lib/read.mjs";
 import { quietLine, renderReport } from "./lib/report.mjs";
 import { markSeen, readSeen } from "./lib/notice.mjs";
 import { CONNECTION_CHECKS, DEFAULT_MACHINE, MACHINES, SELF_UPDATING_TOOLS } from "./lib/tables.mjs";
@@ -694,9 +694,17 @@ async function stageRead(ctx) {
     const tool = ctx.toolById.get(c.tool) ?? { id: c.tool };
     const recipe = typeof tool.recipe === "string" ? recipeText(recipePages(ctx), tool.recipe) : "";
     const noteText = texts.get(c);
-    const cacheKey = sha(JSON.stringify({ key: c.key, from: c.from ?? null, to: c.to ?? null, recipe: sha(recipe), notes: sha(noteText) })).slice(0, 32);
+    const cacheKey = sha(JSON.stringify({
+      v: READ_CACHE_VERSION,
+      key: c.key,
+      from: c.from ?? null,
+      to: c.to ?? null,
+      recipe: sha(recipe),
+      notes: sha(noteText),
+    })).slice(0, 32);
     const hit = own(readCache, cacheKey);
-    if (isObject(hit) && isObject(hit.answers)) {
+    const validCached = isObject(hit) && hit.v === READ_CACHE_VERSION && isObject(hit.answers) && ANSWER_KEYS.every((k) => typeof hit.answers[k] === "string");
+    if (validCached) {
       changes[i] = { ...c, answers: hit.answers, readCached: true };
       continue;
     }
@@ -712,7 +720,7 @@ async function stageRead(ctx) {
         reads.input += n(done.readUsage.input);
         reads.output += n(done.readUsage.output);
       } else reads.missingUsage += 1;
-      readCache[cacheKey] = { at: Date.now(), answers: done.answers };
+      readCache[cacheKey] = { v: READ_CACHE_VERSION, at: Date.now(), answers: done.answers };
       cacheDirty = true;
     } else reads.failed += 1;
     changes[i] = done;
@@ -720,7 +728,7 @@ async function stageRead(ctx) {
   if (cacheDirty) {
     try {
       const entries = Object.entries(readCache)
-        .filter(([, v]) => isObject(v) && isObject(v.answers))
+        .filter(([, v]) => isObject(v) && v.v === READ_CACHE_VERSION && isObject(v.answers))
         .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))
         .slice(0, 200);
       mkdirSync(ctx.stateDir, { recursive: true });
