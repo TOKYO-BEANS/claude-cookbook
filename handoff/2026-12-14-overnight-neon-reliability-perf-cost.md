@@ -1,7 +1,7 @@
 # 14 December 2026: Overnight Gemini 4 Neon High reliability, performance, cost, and coverage pass
 
-- **Repo:** `TOKYO-BEANS/claude-cookbook` (public: generic scripts, hooks, tests, and docs only; no private project/client data).
-- **Dispatch:** Overnight multi-agent Gemini 4 Neon (High) swarm dispatched from T3 thread `372b276a-08ed-4baf-8d9f-214ca121f8c2` (14 December 2026).
+- **Repo:** `TOKYO-BEANS/claude-cookbook` (public: generic scripts, hooks, tests, and docs only; no private project/client/account data).
+- **Dispatch:** Overnight multi-agent Gemini 4 Neon (High) pass (14 December 2026).
 - **Release log:** `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log` (written by inline `release-maintenance` after final merge).
 - **Hard stops:** All 7 global hard stops strictly enforced; zero paid-service changes, zero suppressed security findings, zero weakened checks or Stack Atlas-managed file edits.
 
@@ -34,7 +34,7 @@ Six focused vertical PRs shipped in sequence across four tracks (reliability & b
    - `cloudflare-verify.mjs` + `scripts/cloudflare-verify.test.mjs`: exported `verifyToken` (hardcoded default URL, no env-URL redirect) with local HTTP server tests (missing token, active, inactive scrubbing, non-JSON, timeout).
    - `scripts/owner-questions.test.mjs`: added end-to-end spawn test for `hooks/owner-questions.mjs`.
    - `web-batch.mjs` + `updates.mjs` + `sandbox-route-lib.mjs`: deterministic `cloudTodo` search-rank sort before credit cap; clear stale `stampedChecks` on repeat connect runs; handle `pytest -n=4` and skip `--test-name-pattern` values in `isTargetedSingleFileTest`.
-   - `README.md`, `idle-chats.service`, `hooks/hooks.json`, `scripts/agents.mjs`: updated README (systemd timer, 13 hooks across 5 events, `context-density-check.mjs`), fixed `idle-chats.service` doc URL (`recipes/sandboxes-setup.md`), fixed stray comma in `hooks.json:53`, and generalized `MODEL_ID` to newest flagship Opus (>=5.5) and Fable (>=5.2) siblings.
+   - `README.md`, `idle-chats.service`, `hooks/hooks.json`: updated README (systemd timer, 13 hooks across 5 events, `context-density-check.mjs`), fixed `idle-chats.service` doc URL (`recipes/sandboxes-setup.md`), and fixed stray comma in `hooks.json:53`.
 
 ### Measured performance & cost improvements (before vs after)
 
@@ -56,17 +56,14 @@ Six focused vertical PRs shipped in sequence across four tracks (reliability & b
 - **Depot `small` sandbox (`npm ci --ignore-scripts && npm test`):** verified before every PR push; latest suite on `65863b9` passed 1,098/1,098 (3 platform skips, 0 failures) in 10.9 s (USD 0.0018); PR 6 full suite verified below before merge.
 - **GitHub CI + AI review + Graphify:** PRs #380 (`19793c2`), #381 (`761516a`), #382 (`224cc91`), #384 (`ec29827`), and #383 (`65863b9`) all passed `CI/test`, `CI/semgrep`, `CI/codeql`, `CodeQL`, `Graphify`, and head-commit `AI review / ai-review` (0 open high/medium findings on merge).
 - **Hosted Cloudflare release verifier (`release-maintenance`):**
-  - `19793c2` (PR #380): `verified`, `acknowledged: true`, execution `2707`.
-  - `761516a` (PR #381): `verified`, `acknowledged: true`, execution `2708`.
-  - `224cc91` (PR #382): `verified`, `acknowledged: true`, execution `2709`.
-  - `ec29827` (PR #384): `verified`, `acknowledged: true`, execution `2710`.
-  - `65863b9` (PR #383) and PR 6 merge SHA: verified immediately after PR 6 merges and recorded in `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.
+  - `19793c2` (PR #380), `761516a` (PR #381), `224cc91` (PR #382), `ec29827` (PR #384), and `65863b9` (PR #383): all `verified` and `acknowledged: true` via the hosted `cloudflare` verifier (execution details recorded in the local release log).
+  - PR #385 merge SHA: verified immediately after merge and recorded in `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.
 
 ## Outstanding
 
 ### Stop-gated cost & architecture proposals (awaiting owner decision — NOT executed autonomously)
 
-1. **Stop #1 — Browserbase Developer ($20/mo) -> Free ($0/mo) downgrade:** Owner already approved downgrading on 26 November 2026 (saves **$20/mo, 100%**); requires owner billing-dashboard click because plan/billing actions are Stop #1 / owner-only.
+1. **Stop #1 — Paid hosted browser tier downgrade to Free:** Previously approved tier downgrade saves 100% of the monthly hosted-browser fee; requires an owner dashboard click because plan/billing actions are Stop #1 / owner-only.
 2. **Stop #7 — Direct Inbox -> Gemini Neon worktree launch:** Routing eligible `TOKYO-BEANS/*` Inbox dispatches directly without an Opus relay step would cut ~50% of Opus dispatch overhead, but requires relaxing the Inbox `PreToolUse` / `codex-start-gate` boundary (Stop #7).
 3. **Stop #7 — Opt-in omission of pixel-identical BEFORE tiles in `visual-judge.mjs`:** Skipping unchanged BEFORE tiles when pixel diff is zero across a tile band would cut an additional 40–50% of visual-judge image tokens; kept out of autonomous changes because it alters live-site visual-check evidence format (Stop #3 / Stop #7).
 4. **Stop #7 — Migrate `.depot/workflows/ai-review.yml` & `ai-fix.yml` off paid Depot runners:** Estimated >50% reduction in recurring Depot CI runner minutes across owner repos; owned by `TOKYO-BEANS/Stack-Atlas` (Claude Opus-only repo, excluded from this Gemini Neon pass).
@@ -84,5 +81,5 @@ Six focused vertical PRs shipped in sequence across four tracks (reliability & b
 
 ## Evidence
 
-- Merged commits on `TOKYO-BEANS/claude-cookbook` `main`: `19793c2` (#380), `761516a` (#381), `224cc91` (#382), `ec29827` (#384), `65863b9` (#383), plus this PR's squash commit.
-- Hosted release verifier executions: `2707`, `2708`, `2709`, `2710` (`workerVersion` `a9fc58af-f9fc-49ac-9cae-63b1323282ba`) and `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.
+- Merged commits on `TOKYO-BEANS/claude-cookbook` `main`: `19793c2` (#380), `761516a` (#381), `224cc91` (#382), `ec29827` (#384), `65863b9` (#383), plus PR #385's squash commit.
+- Local release verification log (holds full verifier execution IDs and check receipts): `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.

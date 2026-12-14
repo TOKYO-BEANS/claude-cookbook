@@ -25,8 +25,7 @@ const PROMISES = [
 ];
 const BUILT_IN = /^[A-Z][A-Za-z]+$/;
 const MCP = /^mcp__([A-Za-z0-9_-]+?)__(\*|[A-Za-z0-9_-]+)$/;
-// Matches newest flagship Claude Opus (>= 5.5) and Fable (>= 5.2) siblings, rejecting older generations and Sonnet/Haiku.
-const MODEL_ID = /^claude-(?:opus-(?:5-[5-9]|5-\d{2,}|[6-9]-\d+|\d{2,}-\d+)|fable-(?:5-[2-9]|5-\d{2,}|[6-9]-\d+|\d{2,}-\d+))$/;
+const MODEL_ID = /^claude-(opus-5-5|fable-5-2)$/;
 
 // Flat `key: value` frontmatter, which is all an agent file here uses.
 function frontmatter(text) {
