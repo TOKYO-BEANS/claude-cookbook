@@ -83,29 +83,119 @@ const secretName = (key) => (SECRET_KEY.test(key) || CAMEL_KEY.test(key)) && !CO
 const secretFlag = (v) => v.length <= 64 && /^--?[A-Za-z0-9-]+$/.test(v) && /(key|token|secret|passw(or)?d|auth|credential)/i.test(v);
 const plainUrl = (v) => /^https?:\/\/[^\s]{1,400}$/i.test(v);
 
+// Sound pre-filters split by pattern family so ordinary prose mentioning words like "secret"
+// never runs the 17 token/header/URL patterns, and clean strings exit in a single fast check.
+const TOKEN_PATTERNS = SECRET_PATTERNS.slice(0, 13);
+const HEADER_URL_PATTERNS = SECRET_PATTERNS.slice(13, 17);
+const FLAG_VALUE_PATTERN = SECRET_PATTERNS[17];
+const TOKEN_TEST = TOKEN_PATTERNS.map(([n, p]) => [n, new RegExp(p.source, p.flags.replace("g", ""))]);
+const HEADER_URL_TEST = HEADER_URL_PATTERNS.map(([n, p]) => [n, new RegExp(p.source, p.flags.replace("g", ""))]);
+const FLAG_VALUE_TEST = [FLAG_VALUE_PATTERN[0], new RegExp(FLAG_VALUE_PATTERN[1].source, FLAG_VALUE_PATTERN[1].flags.replace("g", ""))];
+const TOKEN_HINT = /-----BEGIN |sk-|gh[pousr]_|github_pat_|glpat-|hf_|AKIA|ASIA|xox[baprs]-|AIza|[sr]k_(?:live|test)_|SG\.|npm_|eyJ/;
+const HEADER_URL_HINT = /authorization|bearer|:\/\/|\s(?:-u|--user)[ \t]/i;
+const KEYWORD_HINT = /key|token|secret|passw|auth|credential/i;
+const LONG_TEST = /[A-Za-z0-9_+-]{20}/;
+
+// True only when a named credential shape (SECRET_PATTERNS or ASSIGNED, excluding generic LONG) is present.
+export function hasNamedSecretShape(text) {
+  if (TOKEN_HINT.test(text)) {
+    for (const [, re] of TOKEN_TEST) if (re.test(text)) return true;
+  }
+  if (HEADER_URL_HINT.test(text)) {
+    for (const [, re] of HEADER_URL_TEST) if (re.test(text)) return true;
+  }
+  if (KEYWORD_HINT.test(text)) {
+    if (FLAG_VALUE_TEST[1].test(text)) return true;
+    ASSIGNED.lastIndex = 0;
+    let m;
+    while ((m = ASSIGNED.exec(text)) !== null) {
+      if (mixed(m[3])) {
+        ASSIGNED.lastIndex = 0;
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // Text with every credential shape replaced. `counts` gets one entry per shape found.
 export function maskText(text, counts = {}) {
+  const hasToken = TOKEN_HINT.test(text);
+  const hasHeader = HEADER_URL_HINT.test(text);
+  const hasKeyword = KEYWORD_HINT.test(text);
+  const hasLong = text.length >= 20 && LONG_TEST.test(text);
+  if (!hasToken && !hasHeader && !hasKeyword && !hasLong) return text;
   const count = (name) => { counts[name] = (counts[name] ?? 0) + 1; return `<masked:${name}>`; };
-  const once = (input) => {
+  const once = (input, chkTok, chkHdr, chkKw, chkLong) => {
     let out = input;
-    for (const [name, pattern] of SECRET_PATTERNS) {
-      out = out.replace(new RegExp(pattern.source, pattern.flags), (all, kept) => (typeof kept === "string" ? kept : "") + count(name));
+    if (chkTok) {
+      for (const [name, pattern] of TOKEN_PATTERNS) {
+        pattern.lastIndex = 0;
+        out = out.replace(pattern, (all, kept) => (typeof kept === "string" ? kept : "") + count(name));
+      }
     }
-    out = out.replace(ASSIGNED, (all, key, sep, value) => (mixed(value) ? `${key}${sep}${count("assigned-secret")}` : all));
-    return out.replace(LONG, (value) => (random(value) ? count("long-random") : value));
+    if (chkHdr) {
+      for (const [name, pattern] of HEADER_URL_PATTERNS) {
+        pattern.lastIndex = 0;
+        out = out.replace(pattern, (all, kept) => (typeof kept === "string" ? kept : "") + count(name));
+      }
+    }
+    if (chkKw) {
+      const [name, pattern] = FLAG_VALUE_PATTERN;
+      pattern.lastIndex = 0;
+      out = out.replace(pattern, (all, kept) => (typeof kept === "string" ? kept : "") + count(name));
+      ASSIGNED.lastIndex = 0;
+      out = out.replace(ASSIGNED, (all, key, sep, value) => (mixed(value) ? `${key}${sep}${count("assigned-secret")}` : all));
+    }
+    if (chkLong || out !== input) {
+      LONG.lastIndex = 0;
+      out = out.replace(LONG, (value) => (random(value) ? count("long-random") : value));
+    }
+    return out;
   };
-  // A second pass only when a replacement left a new shape behind (what is left of a value).
-  let out = once(text);
-  for (let pass = 0; pass < 3 && shapesIn(out).length; pass += 1) out = once(out);
+  // A second pass only when a replacement changed the text and left a new shape behind.
+  let out = once(text, hasToken, hasHeader, hasKeyword, hasLong);
+  if (out === text) return out;
+  for (let pass = 0; pass < 3 && shapesIn(out).length; pass += 1) {
+    const next = once(out, TOKEN_HINT.test(out), HEADER_URL_HINT.test(out), KEYWORD_HINT.test(out), out.length >= 20 && LONG_TEST.test(out));
+    if (next === out) break;
+    out = next;
+  }
   return out;
 }
 
 // The credential shapes still present in a text: the names, empty when it is clean.
 export function shapesIn(text) {
   const found = [];
-  for (const [name, pattern] of SECRET_PATTERNS) if (new RegExp(pattern.source, pattern.flags).test(text)) found.push(name);
-  for (const m of text.matchAll(ASSIGNED)) if (mixed(m[3])) { found.push("assigned-secret"); break; }
-  for (const m of text.matchAll(LONG)) if (random(m[0])) { found.push("long-random"); break; }
+  if (TOKEN_HINT.test(text)) {
+    for (const [name, re] of TOKEN_TEST) if (re.test(text)) found.push(name);
+  }
+  if (HEADER_URL_HINT.test(text)) {
+    for (const [name, re] of HEADER_URL_TEST) if (re.test(text)) found.push(name);
+  }
+  if (KEYWORD_HINT.test(text)) {
+    if (FLAG_VALUE_TEST[1].test(text)) found.push(FLAG_VALUE_TEST[0]);
+    ASSIGNED.lastIndex = 0;
+    let m;
+    while ((m = ASSIGNED.exec(text)) !== null) {
+      if (mixed(m[3])) {
+        found.push("assigned-secret");
+        break;
+      }
+    }
+    ASSIGNED.lastIndex = 0;
+  }
+  if (text.length >= 20 && LONG_TEST.test(text)) {
+    LONG.lastIndex = 0;
+    let m;
+    while ((m = LONG.exec(text)) !== null) {
+      if (random(m[0])) {
+        found.push("long-random");
+        break;
+      }
+    }
+    LONG.lastIndex = 0;
+  }
   return found;
 }
 

@@ -273,4 +273,16 @@ test("wrapper edge cases: time -p, nice -n5, env -S, and env -C effective direct
     },
   });
   assert.ok(decision?.hookSpecificOutput?.permissionDecision === "deny", "env -C into listed repo must be routed");
+
+  // Targeted single-file node --test and pytest runs route to 2-vCPU `small` (--timeout 600) for 50% cost cut;
+  // multi-file/dir/xdist runs stay on `default` (--timeout 1200).
+  const asCmd = (cmd) => {
+    const [r] = find(cmd, { cwd: "/listed", windows: false }).runs;
+    return instead(r, listedRepo, { script: "s" });
+  };
+  assert.match(asCmd("node --test scripts/foo.test.mjs"), /--type small --timeout 600/);
+  assert.match(asCmd("pytest -q tests/test_foo.py"), /--type small --timeout 600/);
+  assert.match(asCmd("pytest tests/test_foo.py::test_bar"), /--type small --timeout 600/);
+  assert.match(asCmd("pytest -n auto tests/test_foo.py"), /--type default --timeout 1200/);
+  assert.match(asCmd("node --test"), /--type default --timeout 1200/);
 });

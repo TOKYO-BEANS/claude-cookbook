@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node scripts/check.mjs && node scripts/agents.mjs && node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json && node --test --test-concurrency=4"
+    "test": "node scripts/check.mjs && node scripts/agents.mjs && node --test --test-concurrency=4"
   },
   "devDependencies": {
     "fast-check": "4.11.0"

@@ -28,20 +28,29 @@ try {
   const input = JSON.parse(readFileSync(0, "utf8"));
   const { guard, GUARD_HINT } = await import("./shell-guard-lib.mjs");
   out = typeof input?.tool_input?.command === "string" && GUARD_HINT.test(input.tool_input.command) ? guard(input) : null;
-  const { decide, HINT } = await import("./sandbox-route-lib.mjs");
-  // Most commands name no test runner: they leave before git or the upload list is read.
+  const { decide, find, HINT } = await import("./sandbox-route-lib.mjs");
+  // Most commands name no test runner (or only mention one in echo/commit text): skip loading
+  // sandbox-run.mjs and /proc unless find() actually locates a heavy test/scan run.
   const command = input?.tool_input?.command;
-  out ??= typeof command !== "string" || !HINT.test(command) ? null : decide({
-    input,
-    deps: {
-      cwd: (i) => (typeof i?.cwd === "string" && i.cwd ? i.cwd : process.cwd()),
-      home: homedir().replace(/\\/g, "/"),
-      windows,
-      script: resolve(here, "../skills/cookbook/scripts/sandbox-run.mjs").replace(/\\/g, "/"),
-      repo: await repoReader(),
-      load: await loadReader(),
-    },
-  });
+  const tool = input?.tool_name;
+  if (!out && (tool === "Bash" || tool === "PowerShell") && typeof command === "string" && HINT.test(command)) {
+    const cwd = typeof input?.cwd === "string" && input.cwd ? input.cwd : process.cwd();
+    const home = homedir().replace(/\\/g, "/");
+    const shell = tool === "PowerShell" ? "powershell" : "bash";
+    if (find(command, { shell, cwd, home, windows }).runs.length > 0) {
+      out = decide({
+        input,
+        deps: {
+          cwd: () => cwd,
+          home,
+          windows,
+          script: resolve(here, "../skills/cookbook/scripts/sandbox-run.mjs").replace(/\\/g, "/"),
+          repo: await repoReader(),
+          load: await loadReader(),
+        },
+      });
+    }
+  }
 } catch {
   out = null;
 }

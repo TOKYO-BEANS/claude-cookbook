@@ -103,9 +103,13 @@ export function pipeName(stateDir, version = VERSION) {
   return join(privateSocketDir(stateDir, id, sockFile), sockFile);
 }
 
+const MAX_CACHE_ENTRIES = 256;
+
 export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_MS, version = VERSION }) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
+    const cache = new Map();
+    const inFlight = new Map();
     let idle;
     let life;
     const stop = () => {
@@ -140,11 +144,36 @@ export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_
           socket.end(`${JSON.stringify({ ok: false, error: "version" })}\n`);
           return;
         }
-        try {
-          answer = await ask(String(req.text ?? ""));
-        } catch {
-          answer = { ok: false, error: "broker error" };
+        const rawText = String(req.text ?? "");
+        const trimmed = rawText.length > MAX_CHARS ? rawText.slice(-MAX_CHARS) : rawText;
+        const cacheKey = createHash("sha256").update(trimmed).digest("hex");
+        const cached = cache.get(cacheKey);
+        if (cached) {
+          // LRU refresh: move hit to the end.
+          cache.delete(cacheKey);
+          cache.set(cacheKey, cached);
+          socket.end(`${JSON.stringify(cached)}\n`);
+          return;
         }
+        let pending = inFlight.get(cacheKey);
+        if (!pending) {
+          pending = Promise.resolve()
+            .then(() => ask(trimmed))
+            .then((res) => {
+              if (res?.ok) {
+                if (cache.size >= MAX_CACHE_ENTRIES) {
+                  const oldest = cache.keys().next().value;
+                  if (oldest !== undefined) cache.delete(oldest);
+                }
+                cache.set(cacheKey, res);
+              }
+              return res;
+            })
+            .catch(() => ({ ok: false, error: "broker error" }))
+            .finally(() => inFlight.delete(cacheKey));
+          inFlight.set(cacheKey, pending);
+        }
+        answer = await pending;
         socket.end(`${JSON.stringify(answer)}\n`);
       });
     });
