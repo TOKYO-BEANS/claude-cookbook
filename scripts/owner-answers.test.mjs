@@ -4,7 +4,7 @@
 // looks at the chats that exist.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -414,7 +414,7 @@ test("a note leaves the file when it is past 72 hours, and one dated in the futu
 
 test("one chat at a time has the list; a lock left behind or held too long never stops a chat", () => {
   const dir = mkdtempSync(join(tmpdir(), "owner-answers-lock-"));
-  const s = openStore({ OWNER_ANSWERS_DIR: dir }, { lockWaitMs: 200 });
+  const s = openStore({ OWNER_ANSWERS_DIR: dir }, { lockWaitMs: 40 });
   const lock = join(dir, "ledger.lock");
   assert.match(s.locked(() => readFileSync(lock, "utf8")), /^\d+\.[0-9a-f]{16}$/, "the lock file is there during the turn, with the holder's mark");
   assert.throws(() => readFileSync(lock, "utf8"), /ENOENT/, "and gone after it");
@@ -480,7 +480,22 @@ test("the folder and its files are the owner's alone, whatever the system's defa
   }
 });
 
-test("the hook file, end to end on a folder of its own", () => {
+function spawnNodeAsync(args, { input, env } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+    if (input !== undefined) child.stdin.end(input);
+    else child.stdin.end();
+  });
+}
+
+test("the hook file, end to end on a folder of its own", async () => {
   const home = mkdtempSync(join(tmpdir(), "owner-answers-"));
   const env = { ...process.env, COOKBOOK_HOME: home, OWNER_ANSWERS_DIR: join(home, "store") };
   const hook = fileURLToPath(new URL("../plugins/cookbook/hooks/owner-answers.mjs", import.meta.url));
@@ -492,30 +507,40 @@ test("the hook file, end to end on a folder of its own", () => {
   };
   const cwd = checkout("one"), other = checkout("two"), outside = join(home, "plain");
   mkdirSync(outside);
-  const fire = (input, thread) => spawnSync(process.execPath, [hook], { input: JSON.stringify(input), env: { ...env, T3CODE_THREAD_ID: thread }, encoding: "utf8" });
+  const fire = (input, thread) => spawnNodeAsync([hook], { input: JSON.stringify(input), env: { ...env, T3CODE_THREAD_ID: thread } });
   // A chat's first question is stopped for the board look; the second call is the real test.
-  const looked = (input, thread) => {
-    assert.match(reason(JSON.parse(fire(input, thread).stdout)), /Board check/);
+  const looked = async (input, thread) => {
+    assert.match(reason(JSON.parse((await fire(input, thread)).stdout)), /Board check/);
     return fire(input, thread);
   };
-  assert.equal(looked({ ...ask("a"), cwd }, CHAT.a).stdout, "");
-  assert.equal(fire({ ...answered("a", { [Q]: `Merge once ${SECRET_WORDS}` }), cwd }, CHAT.a).stdout, "");
-  assert.equal(looked({ ...ask("c"), cwd: other }, CHAT.other).stdout, "", "a chat in another repository is told nothing");
-  assert.equal(looked({ ...ask("d"), cwd: outside }, CHAT.me).stdout, "", "a chat outside a repository is told nothing");
-  const denied = JSON.parse(fire({ ...ask("b"), cwd }, CHAT.b).stdout);
+  assert.equal((await looked({ ...ask("a"), cwd }, CHAT.a)).stdout, "");
+  assert.equal((await fire({ ...answered("a", { [Q]: `Merge once ${SECRET_WORDS}` }), cwd }, CHAT.a)).stdout, "");
+  const prompt = { hook_event_name: "UserPromptSubmit", session_id: "p", cwd, prompt: SECRET_WORDS };
+  const [otherRes, outsideRes, deniedRes, noteRes, broken] = await Promise.all([
+    looked({ ...ask("c"), cwd: other }, CHAT.other),
+    looked({ ...ask("d"), cwd: outside }, CHAT.me),
+    fire({ ...ask("b"), cwd }, CHAT.b),
+    fire(prompt, CHAT.me),
+    spawnNodeAsync([hook], { input: "not json", env }),
+  ]);
+  assert.equal(otherRes.stdout, "", "a chat in another repository is told nothing");
+  assert.equal(outsideRes.stdout, "", "a chat outside a repository is told nothing");
+  const denied = JSON.parse(deniedRes.stdout);
   assert.match(reason(denied), /Board check/, "the other chats and the board look come in one stop");
   const rows = reason(denied).split("\n").filter((l) => l.startsWith("- "));
   assert.equal(rows.length, 1);
   assert.match(rows[0], ROW);
   assert.ok(rows[0].startsWith(`- chat ${CHAT.a}: 1 answered; last `));
-  assert.equal(fire({ ...ask("b"), cwd }, CHAT.b).stdout, "");
-  const prompt = { hook_event_name: "UserPromptSubmit", session_id: "p", cwd, prompt: SECRET_WORDS };
-  const note = JSON.parse(fire(prompt, CHAT.me).stdout);
+  const note = JSON.parse(noteRes.stdout);
   assert.match(note.hookSpecificOutput.additionalContext, /before investigating/);
-  assert.equal(fire(prompt, CHAT.me).stdout, "", "the start note comes once per chat");
-  const broken = spawnSync(process.execPath, [hook], { input: "not json", env, encoding: "utf8" });
   assert.equal(broken.status, 0);
   assert.equal(broken.stdout, "");
+  const [secondB, secondNote] = await Promise.all([
+    fire({ ...ask("b"), cwd }, CHAT.b),
+    fire(prompt, CHAT.me),
+  ]);
+  assert.equal(secondB.stdout, "");
+  assert.equal(secondNote.stdout, "", "the start note comes once per chat");
   assert.deepEqual(readdirSync(join(home, "store")).sort(), ["ledger.jsonl", "sessions"]);
   const text = readFileSync(join(home, "store", "ledger.jsonl"), "utf8");
   const notes = text.trim().split("\n").map((l) => JSON.parse(l));
@@ -700,7 +725,7 @@ test("the default branch is read from git's own files: HEAD against origin's, or
   assert.deepEqual(io.checkout("", ""), { repo: "", onDefault: false });
 });
 
-test("the hook file stops a chat's first change in a checkout, end to end", () => {
+test("the hook file stops a chat's first change in a checkout, end to end", async () => {
   const home = mkdtempSync(join(tmpdir(), "owner-answers-edit-"));
   const env = { ...process.env, OWNER_ANSWERS_DIR: join(home, "store") };
   const hook = fileURLToPath(new URL("../plugins/cookbook/hooks/owner-answers.mjs", import.meta.url));
@@ -708,24 +733,34 @@ test("the hook file stops a chat's first change in a checkout, end to end", () =
   mkdirSync(join(dir, ".git"), { recursive: true });
   writeFileSync(join(dir, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/owner/one.git\n');
   writeFileSync(join(dir, ".git", "HEAD"), "ref: refs/heads/main\n");
-  const fire = (input) => spawnSync(process.execPath, [hook], { input: JSON.stringify(input), env: { ...env, T3CODE_THREAD_ID: CHAT.a }, encoding: "utf8" });
+  const fire = (input) => spawnNodeAsync([hook], { input: JSON.stringify(input), env: { ...env, T3CODE_THREAD_ID: CHAT.a } });
   const inRepo = (session, over = {}) => edit(session, { cwd: home, tool_input: { file_path: join(dir, "a.md"), old_string: "a", new_string: "b" }, ...over });
-  const first = JSON.parse(fire(inRepo("a")).stdout);
-  assert.ok(denied(first));
-  assert.match(reason(first), /default branch/);
-  assert.equal(fire(inRepo("a")).stdout, "");
-  assert.equal(fire(inRepo("sub", { agent_id: "a1" })).stdout, "");
-  assert.equal(fire(edit("out", { cwd: dir, tool_input: { file_path: join(home, "plain", "a.md") } })).stdout, "", "a file outside a repository");
-  // A branch's name is text anyone can choose: it never reaches the denial, on the default
-  // branch or off it.
   const named = join(home, "two");
   mkdirSync(join(named, ".git", "refs", "remotes", "origin"), { recursive: true });
   writeFileSync(join(named, ".git", "config"), '[remote "origin"]\n\turl = https://github.com/owner/two.git\n');
   writeFileSync(join(named, ".git", "HEAD"), `ref: refs/heads/${SECRET_WORDS}\n`);
   const inNamed = (session) => edit(session, { cwd: named, tool_input: { file_path: join(named, "a.md"), old_string: "a", new_string: "b" } });
-  const off = reason(JSON.parse(fire(inNamed("b")).stdout));
+  const [firstRaw, subRes, outRes, offRaw] = await Promise.all([
+    fire(inRepo("a")),
+    fire(inRepo("sub", { agent_id: "a1" })),
+    fire(edit("out", { cwd: dir, tool_input: { file_path: join(home, "plain", "a.md") } })),
+    fire(inNamed("b")),
+  ]);
+  const first = JSON.parse(firstRaw.stdout);
+  assert.ok(denied(first));
+  assert.match(reason(first), /default branch/);
+  assert.equal(subRes.stdout, "");
+  assert.equal(outRes.stdout, "", "a file outside a repository");
+  // A branch's name is text anyone can choose: it never reaches the denial, on the default
+  // branch or off it.
+  const off = reason(JSON.parse(offRaw.stdout));
   writeFileSync(join(named, ".git", "refs", "remotes", "origin", "HEAD"), `ref: refs/remotes/origin/${SECRET_WORDS}\n`);
-  const on = reason(JSON.parse(fire(inNamed("c")).stdout));
+  const [secondA, onRaw] = await Promise.all([
+    fire(inRepo("a")),
+    fire(inNamed("c")),
+  ]);
+  assert.equal(secondA.stdout, "");
+  const on = reason(JSON.parse(onRaw.stdout));
   assert.doesNotMatch(off, /default branch/);
   assert.equal(on, reason(first));
   for (const text of [off, on]) assert.ok(!text.includes(SECRET_WORDS));

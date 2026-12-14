@@ -866,10 +866,14 @@ test("nine sandboxes from elsewhere and two runs that arrive together: never bot
   }
 });
 
-test("a timeout stops the command and the sandbox: exit 124", async () => {
+test("a timeout stops the command and the sandbox: exit 124", async (t) => {
   assert.equal(TIMED_OUT, 124);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const w = world({}, {
-    run: (id, cmd, a, o = {}) => (cmd === "/bin/true" ? Promise.resolve({ started: true, code: 0 }) : new Promise((_, failed) => o.signal.addEventListener("abort", () => failed(new Error("This operation was aborted"))))),
+    run: (id, cmd, a, o = {}) => (cmd === "/bin/true" ? Promise.resolve({ started: true, code: 0 }) : new Promise((_, failed) => {
+      o.signal.addEventListener("abort", () => failed(new Error("This operation was aborted")));
+      setImmediate(() => t.mock.timers.tick(1000));
+    })),
   });
   assert.equal(await main(["--timeout", "1", "--", "sleep", "100"], w.deps), TIMED_OUT);
   assert.match(w.out.join("\n"), /ran past its timeout of 1 seconds and was stopped/);

@@ -16,7 +16,7 @@ const QUESTION = "Why did the unit test job fail?";
 const NO_PRIVACY = { roots: [], ignored: 0, markerNames: [], error: null };
 const SEND = { PRE_READ_SEND: "1" }; // what a run with --send gives its worker
 const tmp = () => mkdtempSync(join(tmpdir(), "pre-read-"));
-const line = (word, n) => `${word} line ${n} `.padEnd(93, "x").slice(0, 93); // 100 characters with its id and line end
+const line = (word, n) => `${word} line ${n} `.padEnd(92, "x ").slice(0, 92) + "x"; // 100 characters with its id and line end
 const PER_PART = PART.chars / 100;
 // A file of one part per word: every line of part k carries `words[k]`, and a part is exactly full.
 function bulk(words) {
@@ -499,12 +499,14 @@ test("cache by part, question and model: a rerun asks nothing; changed text and 
     assert.equal(m.calls.jobs.length, 3, "nothing asked again");
     assert.equal(again.jev.usage.cached, 3);
     assert.deepEqual([part(again, "1.2").verdict, part(again, "1.2").open], ["answers", [[PER_PART + 8 - PICK.before, PER_PART + 8 + PICK.after]]]);
+    const beforeChanged = new Set(readdirSync(join(dir, "cache")));
     writeFileSync(file, bulk(["one", "two", "changed"]));
     await runAll(dir, [file], m);
     assert.equal(m.calls.jobs.length, 4, "only the changed part");
     assert.equal(m.calls.jobs.at(-1).k, 3);
     // An entry that does not hold a probability per line id is asked again.
-    const entry = join(dir, "cache", readdirSync(join(dir, "cache"))[0]);
+    const changedCache = readdirSync(join(dir, "cache")).find((f) => !beforeChanged.has(f));
+    const entry = join(dir, "cache", changedCache);
     writeFileSync(entry, JSON.stringify({ model: "jev-1.14.0", answers: { exists: 0.9, aimed: 0.1, where: [1] } }));
     await runAll(dir, [file], m);
     assert.equal(m.calls.jobs.length, 5);
@@ -641,7 +643,7 @@ test("main: stages on one run folder, score from a labels file, guarded argument
   try {
     const file = join(dir, "0a1b.jsonl");
     // Forty one-line messages: message n is line 2n + 1 of the rendered text, so the decision is line 43.
-    writeFileSync(file, Array.from({ length: 40 }, (_, n) => msg(n % 2 ? "assistant" : "user", [{ type: "text", text: `${n === 21 ? "DECISION made here" : "chatter"} ${"z".repeat(900)}` }])).join("\n"));
+    writeFileSync(file, Array.from({ length: 40 }, (_, n) => msg(n % 2 ? "assistant" : "user", [{ type: "text", text: `${n === 21 ? "DECISION made here" : "chatter"} ${"z ".repeat(449)}zz` }])).join("\n"));
     const m = mocks({
       jev: (text) => {
         const at = text.split("\n").findIndex((l) => l.includes("DECISION"));

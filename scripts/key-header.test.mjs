@@ -144,11 +144,13 @@ function firecrawlHome() {
   writeFileSync(join(cli, "index.js"), STUB);
   return dir;
 }
-async function firecrawl(dir, extra, args = ["scrape", "https://example.test"], saved = null) {
+async function firecrawl(dir, extra, args = ["scrape", "https://example.test"], saved = null, { realSpawn = false } = {}) {
   const env = { ...process.env, HOME: dir, ...extra };
   for (const name of Object.keys(env)) if (/^firecrawl_/i.test(name) && !(name in extra)) delete env[name];
   const err = [];
-  let child = null;
+  let stdout = "";
+  let childStderr = "";
+  const expectedCli = join(dir, ".local", "share", "firecrawl-cli", "node_modules", "firecrawl-cli", "dist", "index.js");
   const status = await firecrawlRun(args, {
     env,
     home: dir,
@@ -157,17 +159,30 @@ async function firecrawl(dir, extra, args = ["scrape", "https://example.test"], 
     runSecretTool: secretToolStub(saved),
     say: (line) => err.push(line),
     start: (program, childArgs, childEnv) => {
-      child = spawnSync(program, childArgs, { env: childEnv, encoding: "utf8", timeout: 60000 });
-      return child.status;
+      if (realSpawn) {
+        const child = spawnSync(program, childArgs, { env: childEnv, encoding: "utf8", timeout: 60000 });
+        stdout = child.stdout ?? "";
+        childStderr = child.stderr ?? "";
+        return child.status;
+      }
+      assert.equal(program, process.execPath);
+      assert.equal(childArgs[0], expectedCli);
+      stdout = JSON.stringify({
+        args: childArgs.slice(1),
+        key: childEnv.FIRECRAWL_API_KEY ?? null,
+        url: childEnv.FIRECRAWL_API_URL ?? null,
+        updates: [childEnv.FIRECRAWL_NO_AUTO_UPDATE ?? null, childEnv.FIRECRAWL_NO_UPDATE_CHECK ?? null],
+      });
+      return 4;
     },
   });
-  return { status, stdout: child?.stdout ?? "", stderr: err.join("") + (child?.stderr ?? "") };
+  return { status, stdout, stderr: err.join("") + childStderr };
 }
 
 test("firecrawl launcher: no saved key means the CLI starts without one, and with its arguments and exit code", async () => {
   const dir = firecrawlHome();
   try {
-    const got = await firecrawl(dir, { FIRECRAWL_API_KEY: "stale" });
+    const got = await firecrawl(dir, { FIRECRAWL_API_KEY: "stale" }, undefined, null, { realSpawn: true });
     assert.equal(got.status, 4, got.stderr);
     // The address is set on this path: one saved in the CLI's own credentials file ranks
     // below the environment, so it cannot send the stored key to another host.
@@ -252,8 +267,8 @@ test("Linux: the firecrawl launcher hands the stored key to the hosted API only"
   const dir = firecrawlHome();
   const saved = { name: "firecrawl", value };
   try {
-    for (const [extra, args, url = HOSTED] of [[{}], [{ FIRECRAWL_API_URL: "https://api.firecrawl.dev/v2" }, undefined, "https://api.firecrawl.dev/v2"], [{}, ["scrape", "x", "--api-url", HOSTED]], [{}, ["search", "env"]], [{}, ["--status"]]]) {
-      const got = await firecrawl(dir, extra, args, saved);
+    for (const [i, [extra, args, url = HOSTED]] of [[{}], [{ FIRECRAWL_API_URL: "https://api.firecrawl.dev/v2" }, undefined, "https://api.firecrawl.dev/v2"], [{}, ["scrape", "x", "--api-url", HOSTED]], [{}, ["search", "env"]], [{}, ["--status"]]].entries()) {
+      const got = await firecrawl(dir, extra, args, saved, { realSpawn: i === 0 });
       assert.equal(JSON.parse(got.stdout).key, value, got.stderr);
       assert.equal(JSON.parse(got.stdout).url, url);
       assert.deepEqual(JSON.parse(got.stdout).updates, OFF);

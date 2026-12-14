@@ -2,12 +2,25 @@
 // the real shell scripts: the probe's report on captured files, and the sandbox step
 // against a stand-in for the sandbox runner (sandbox-run.mjs). No sandbox is started and nothing is installed.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+
+function spawnAsync(cmd, args, { cwd, env } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+  });
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const vetting = path
@@ -25,10 +38,8 @@ function capture(files) {
   return dir.replaceAll("\\", "/");
 }
 
-function report(files) {
-  const r = spawnSync(bash, [`${vetting}/sandbox-probe.sh`, "--report", capture(files)], {
-    encoding: "utf8",
-  });
+async function report(files) {
+  const r = await spawnAsync(bash, [`${vetting}/sandbox-probe.sh`, "--report", capture(files)]);
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 }
@@ -68,8 +79,9 @@ const quiet = {
   "tcpdump.err": "tcpdump: listening on any\n",
 };
 
-test("a quiet run reports the registry only and nothing left behind", { skip }, () => {
-  const out = report(quiet);
+describe("vetting scripts", { concurrency: 4 }, () => {
+test("a quiet run reports the registry only and nothing left behind", { skip }, async () => {
+  const out = await report(quiet);
   assert.match(
     out,
     /^SANDBOX some-cli \| Ubuntu 24\.04\.4 LTS \| node v24\.22\.1 \| install exit 0 \| start exit 0 \(some-cli --version\)$/m,
@@ -86,8 +98,8 @@ test("a quiet run reports the registry only and nothing left behind", { skip }, 
   assert.match(out.trimEnd().split("\n").at(-1), /^SANDBOX start output: some-cli 1\.2\.3/);
 });
 
-test("a surprise shows: another host, a port, a program, a file, a process", { skip }, () => {
-  const out = report({
+test("a surprise shows: another host, a port, a program, a file, a process", { skip }, async () => {
+  const out = await report({
     ...quiet,
     // 192.0.2.1 is the system's own resolver here, so its port 53 is not remote traffic.
     meta: `${meta({ dns_install: 2 })}resolvers=192.0.2.1\n`,
@@ -122,8 +134,8 @@ test("a surprise shows: another host, a port, a program, a file, a process", { s
   assert.match(out, /^ {2}node \/tmp\/daemon\.js$/m);
 });
 
-test("a failed install shows its last log lines and its exit code", { skip }, () => {
-  const out = report({
+test("a failed install shows its last log lines and its exit code", { skip }, async () => {
+  const out = await report({
     ...quiet,
     meta: meta({ ci: 1, start: "none", label: "no command" }),
     "install.log": "npm error code E404\nnpm error 404 Not Found\n",
@@ -133,11 +145,11 @@ test("a failed install shows its last log lines and its exit code", { skip }, ()
   assert.ok(!out.includes("did not end in time"));
   // 124 and 137 are the time limit: the install started something that kept running.
   for (const ci of [124, 137])
-    assert.match(report({ ...quiet, meta: meta({ ci }) }), /^SANDBOX the install did not end in time: /m);
+    assert.match(await report({ ...quiet, meta: meta({ ci }) }), /^SANDBOX the install did not end in time: /m);
 });
 
-test("what the package prints is cut and stripped of control characters", { skip }, () => {
-  const out = report({
+test("what the package prints is cut and stripped of control characters", { skip }, async () => {
+  const out = await report({
     ...quiet,
     "start.log": `\u001b[31mred\u001b[0m ${"x".repeat(400)}\n`,
     "tcpdump.err": "tcpdump: any: You don't have permission to capture on that device\n",
@@ -149,7 +161,7 @@ test("what the package prints is cut and stripped of control characters", { skip
 });
 
 // The sandbox step, against a stand-in for the runner that prints a prepared log.
-function step({ log, exit = 0, lockfile = true, runner = true }) {
+async function step({ log, exit = 0, lockfile = true, runner = true }) {
   const root = mkdtempSync(path.join(tmpdir(), "step-"));
   const v = path.join(root, "share", "vetting", "tool-1.0.0");
   mkdirSync(path.join(v, "lock"), { recursive: true });
@@ -173,7 +185,7 @@ function step({ log, exit = 0, lockfile = true, runner = true }) {
     );
   }
   // PATH and the share folder are set inside the shell, so they are POSIX paths on Windows too.
-  const r = spawnSync(
+  const r = await spawnAsync(
     bash,
     [
       "-c",
@@ -184,7 +196,7 @@ function step({ log, exit = 0, lockfile = true, runner = true }) {
       "some-cli",
       "1.0.0",
     ],
-    { cwd: root, encoding: "utf8" },
+    { cwd: root },
   );
   const read = (name) => (existsSync(path.join(root, name)) ? readFileSync(path.join(root, name), "utf8") : null);
   return { status: r.status, out: r.stdout + r.stderr, pushed: read("pushed.txt"), args: read("args.txt"), v };
@@ -199,8 +211,8 @@ const finished = [
   "",
 ].join("\n");
 
-test("the step sends three files with --vet, and passes a finished run", { skip }, () => {
-  const r = step({ log: finished });
+test("the step sends three files with --vet, and passes a finished run", { skip }, async () => {
+  const r = await step({ log: finished });
   assert.equal(r.status, 0, r.out);
   // Sorted here: the stub lists the folder in the machine's own sort order, which differs by locale.
   assert.deepEqual(r.pushed.trim().split(/\s+/).sort(), ["package-lock.json", "package.json", "sandbox-probe.sh"]);
@@ -211,31 +223,35 @@ test("the step sends three files with --vet, and passes a finished run", { skip 
   assert.equal(readFileSync(path.join(r.v, "out", "sandbox.log"), "utf8"), finished);
 });
 
-test("a run that never starts is no result", { skip }, () => {
-  const noRunner = step({ runner: false });
+test("a run that never starts is no result", { skip }, async () => {
+  const [noRunner, noLock, refused] = await Promise.all([
+    step({ runner: false }),
+    step({ log: finished, lockfile: false }),
+    step({ log: "SANDBOX-RUN: not started: no result (ListSandboxes: HTTP 401)\n", exit: 75 }),
+  ]);
   assert.equal(noRunner.status, 2);
   assert.match(noRunner.out, /SANDBOX: no result \(no sandbox runner at /);
-  const noLock = step({ log: finished, lockfile: false });
   assert.equal(noLock.status, 2);
   assert.match(noLock.out, /SANDBOX: no result \(no lockfile in /);
   assert.equal(noLock.pushed, null, "the runner was called without a lockfile");
   // The runner itself refuses: no key, the month's allowance used.
-  const refused = step({ log: "SANDBOX-RUN: not started: no result (ListSandboxes: HTTP 401)\n", exit: 75 });
   assert.equal(refused.status, 1);
   assert.match(refused.out, /SANDBOX: no result \(exit 75\)/);
 });
 
-test("a run that stops early is no result, even with exit code 0", { skip }, () => {
-  const timedOut = step({ log: "SANDBOX some-cli | Ubuntu\n", exit: 124 });
+test("a run that stops early is no result, even with exit code 0", { skip }, async () => {
+  const [timedOut, cut] = await Promise.all([
+    step({ log: "SANDBOX some-cli | Ubuntu\n", exit: 124 }),
+    step({ log: "SANDBOX some-cli | Ubuntu\nSANDBOX-RUN: xg463gql23vmc5g stopped; 2.0 s at 2 vCPU, USD 0.0002 by Depot's record\n", exit: 0 }),
+  ]);
   assert.equal(timedOut.status, 1);
   assert.match(timedOut.out, /SANDBOX: no result \(exit 124\)/);
   assert.match(timedOut.out, /the sandbox may still be running/);
-  const cut = step({ log: "SANDBOX some-cli | Ubuntu\nSANDBOX-RUN: xg463gql23vmc5g stopped; 2.0 s at 2 vCPU, USD 0.0002 by Depot's record\n", exit: 0 });
   assert.equal(cut.status, 1);
   assert.match(cut.out, /SANDBOX: no result \(exit 0\)/);
 });
 
-test("a left-over process is found by its parents, not by its name", { skip }, () => {
+test("a left-over process is found by its parents, not by its name", { skip }, async () => {
   const dir = capture({
     // pid, parent, command line. 100 is the probe; 1 and 2 were there before it started.
     "ps.after": [
@@ -252,20 +268,14 @@ test("a left-over process is found by its parents, not by its name", { skip }, (
     ].join("\n"),
     "ps.before": "1\n2\n90\n100\n",
   });
-  const r = spawnSync(
-    bash,
-    [`${vetting}/sandbox-probe.sh`, "--left", `${dir}/ps.after`, `${dir}/ps.before`, "100"],
-    { encoding: "utf8" },
-  );
+  const [r, none] = await Promise.all([
+    spawnAsync(bash, [`${vetting}/sandbox-probe.sh`, "--left", `${dir}/ps.after`, `${dir}/ps.before`, "100"]),
+    spawnAsync(bash, [`${vetting}/sandbox-probe.sh`, "--left", `${dir}/ps.after`, `${dir}/ps.after.pids`, "100"]),
+  ]);
   assert.equal(r.status, 0, r.stderr);
   // A process that only looks like a kernel thread, or is named like one of the probe's own
   // tools, is reported. A real kernel thread (parent 2) and the probe's own children are not.
   assert.deepEqual(r.stdout.trimEnd().split("\n"), ["[kworker/0:1]", "sed x", "node /tmp/child.js"]);
-  const none = spawnSync(
-    bash,
-    [`${vetting}/sandbox-probe.sh`, "--left", `${dir}/ps.after`, `${dir}/ps.after.pids`, "100"],
-    { encoding: "utf8" },
-  );
   assert.notEqual(none.status, 0, "a missing list of earlier processes must not read as nothing left");
 });
 
@@ -293,9 +303,9 @@ const STUB_ENV =
   'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="$N:/usr/bin:/bin"; ' +
   'for s in "$PWD"/stub/*.sh; do [ -f "$s" ] || continue; n=$(basename "$s" .sh); [ "$n" = sandbox-run ] && continue; eval "$n() { bash \\"$STUB_ROOT/stub/$n.sh\\" \\"\\$@\\"; }; export -f $n"; done';
 
-function runIn(root, script, args, env = {}) {
+async function runIn(root, script, args, env = {}) {
   // node stays on the path (the scripts use it); the stand-ins override commands via bash functions.
-  const r = spawnSync(
+  const r = await spawnAsync(
     bash,
     [
       "-c",
@@ -304,14 +314,14 @@ function runIn(root, script, args, env = {}) {
       `${vetting}/${script}`,
       ...args,
     ],
-    { cwd: root, encoding: "utf8", env: { ...process.env, ...env } },
+    { cwd: root, env: { ...process.env, ...env } },
   );
   return { status: r.status, out: r.stdout + r.stderr };
 }
 
 const lock = (version) => `${JSON.stringify({ version })}\n`;
 
-test("a first install: no earlier version to keep, the vetted lockfile is installed, and --back has nothing to put back", { skip }, () => {
+test("a first install: no earlier version to keep, the vetted lockfile is installed, and --back has nothing to put back", { skip }, async () => {
   const root = shareWith({
     "share/vetting/tool-1.0.0/lock/package.json": lock("1.0.0"),
     "share/vetting/tool-1.0.0/lock/package-lock.json": lock("1.0.0"),
@@ -323,25 +333,25 @@ test("a first install: no earlier version to keep, the vetted lockfile is instal
   const has = (file) => existsSync(path.join(root, "share", "tool", file));
 
   // The folder does not exist yet. A failed npm leaves the run pending and no backup.
-  const failed = runIn(root, "pinned-install.sh", ["tool", "1.0.0"], { STUB_NPM_EXIT: "1" });
+  const failed = await runIn(root, "pinned-install.sh", ["tool", "1.0.0"], { STUB_NPM_EXIT: "1" });
   assert.equal(failed.status, 1, failed.out);
   assert.match(failed.out, /a first install: there is no earlier version to keep/);
   assert.ok(has(".previous/pending"));
   assert.ok(!has(".previous/package-lock.json"), "a first install made a backup of nothing");
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "--back"]).status, 2, "nothing to put back");
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "--back"])).status, 2, "nothing to put back");
 
-  const first = runIn(root, "pinned-install.sh", ["tool", "1.0.0"]);
+  const first = await runIn(root, "pinned-install.sh", ["tool", "1.0.0"]);
   assert.equal(first.status, 0, first.out);
   assert.equal(at("package-lock.json"), lock("1.0.0"));
   assert.ok(!has(".previous/pending"));
 
   // The next install is an ordinary one: 1.0.0 becomes the backup.
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "2.0.0"]).status, 0);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "2.0.0"])).status, 0);
   assert.equal(at("package-lock.json"), lock("2.0.0"));
   assert.equal(at(".previous/package-lock.json"), lock("1.0.0"));
 });
 
-test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the install fails when the read-back is not off", { skip }, () => {
+test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the install fails when the read-back is not off", { skip }, async () => {
   // A stand-in for the CLI's program: `off` writes a flag only when SHOPIFY_STUB_BROKEN is unset;
   // `status` reports what the flag says, then a notice, and exits non-zero. Every call is logged
   // with whether npm_config_prefix points at a throwaway folder in .previous.
@@ -365,62 +375,66 @@ test("a copy that holds Shopify CLI gets its auto-upgrade turned off, and the in
 
   const good = shareWith(files);
   stub(good, "npm", ["exit 0"]);
-  const r = runIn(good, "pinned-install.sh", ["tool", "2.0.0"]);
+  const broken = shareWith(files);
+  stub(broken, "npm", ["exit 0"]);
+  const noTmp = shareWith(files);
+  stub(noTmp, "npm", ["exit 0"]);
+  stub(noTmp, "mktemp", ["exit 1"]);
+  const moved = shareWith({ ...files, "share/tool/node_modules/@shopify/cli/package.json": lock("2.0.0") });
+  rmSync(cli(moved, "bin/run.js"));
+  stub(moved, "npm", ["exit 0"]);
+  const failed = shareWith(files);
+  stub(failed, "npm", ["exit 1"]);
+
+  const [r, b, t, m, f] = await Promise.all([
+    runIn(good, "pinned-install.sh", ["tool", "2.0.0"]),
+    runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" }),
+    runIn(noTmp, "pinned-install.sh", ["tool", "2.0.0"]),
+    runIn(moved, "pinned-install.sh", ["tool", "2.0.0"]),
+    runIn(failed, "pinned-install.sh", ["tool", "2.0.0"]),
+  ]);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /Shopify CLI auto-upgrade: off/);
   // The throwaway prefix is gone afterwards: only the usual files stay in .previous.
-  assert.deepEqual(readdirSync(path.join(good, "share", "tool", ".previous")).filter((f) => f.startsWith("tmp.")), []);
+  assert.deepEqual(readdirSync(path.join(good, "share", "tool", ".previous")).filter((x) => x.startsWith("tmp.")), []);
   assert.equal(readFileSync(cli(good, "calls.log"), "utf8"), "config autoupgrade off|1|true\nconfig autoupgrade status|1|true\n");
 
-  const broken = shareWith(files);
-  stub(broken, "npm", ["exit 0"]);
-  const b = runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" });
   assert.equal(b.status, 4, b.out);
   assert.match(b.out, /Shopify CLI auto-upgrade could not be turned off/);
   // The run stays pending, so a second try keeps the backup of the last good version.
   const tool = (root, file) => path.join(root, "share", "tool", file);
   assert.ok(existsSync(tool(broken, ".previous/pending")), "a failed Shopify step left the run finished");
-  assert.equal(runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" }).status, 4);
+  assert.equal((await runIn(broken, "pinned-install.sh", ["tool", "2.0.0"], { SHOPIFY_STUB_BROKEN: "1" })).status, 4);
   assert.equal(readFileSync(tool(broken, ".previous/package-lock.json"), "utf8"), lock("1.0.0"), "the backup was replaced");
   assert.ok(!existsSync(tool(good, ".previous/pending")), "a good run stayed pending");
 
   // No throwaway folder: the CLI is not started, and the run ends with exit 4 and the message.
-  const noTmp = shareWith(files);
-  stub(noTmp, "npm", ["exit 0"]);
-  stub(noTmp, "mktemp", ["exit 1"]);
-  const t = runIn(noTmp, "pinned-install.sh", ["tool", "2.0.0"]);
   assert.equal(t.status, 4, t.out);
   assert.match(t.out, /Shopify CLI auto-upgrade could not be turned off/);
   assert.ok(!existsSync(cli(noTmp, "calls.log")), "the CLI ran without the throwaway prefix");
 
   // The package without its program: nothing to start, and the run says so.
-  const moved = shareWith({ ...files, "share/tool/node_modules/@shopify/cli/package.json": lock("2.0.0") });
-  rmSync(cli(moved, "bin/run.js"));
-  stub(moved, "npm", ["exit 0"]);
-  const m = runIn(moved, "pinned-install.sh", ["tool", "2.0.0"]);
   assert.equal(m.status, 4, m.out);
   assert.match(m.out, /bin\/run\.js is missing/);
 
   // A failed npm ci never starts the CLI.
-  const failed = shareWith(files);
-  stub(failed, "npm", ["exit 1"]);
-  assert.equal(runIn(failed, "pinned-install.sh", ["tool", "2.0.0"]).status, 1);
+  assert.equal(f.status, 1);
   assert.ok(!existsSync(cli(failed, "calls.log")), "the CLI ran after a failed install");
 });
 
-test("a first install that failed, then a retry whose copy fails: cleaned up, and nobody is sent to --back", { skip }, () => {
+test("a first install that failed, then a retry whose copy fails: cleaned up, and nobody is sent to --back", { skip }, async () => {
   const root = shareWith({
     "share/vetting/tool-1.0.0/lock/package.json": lock("1.0.0"),
     "share/vetting/tool-1.0.0/lock/package-lock.json": lock("1.0.0"),
   });
   stub(root, "npm", ['exit "${STUB_NPM_EXIT:-0}"']);
   const tool = path.join(root, "share", "tool");
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "1.0.0"], { STUB_NPM_EXIT: "1" }).status, 1);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "1.0.0"], { STUB_NPM_EXIT: "1" })).status, 1);
   assert.ok(existsSync(path.join(tool, ".previous", "pending")));
   // The retry cannot copy the lockfile in: a folder sits where the file belongs.
   rmSync(path.join(tool, "package-lock.json"));
   mkdirSync(path.join(tool, "package-lock.json"));
-  const retry = runIn(root, "pinned-install.sh", ["tool", "1.0.0"]);
+  const retry = await runIn(root, "pinned-install.sh", ["tool", "1.0.0"]);
   assert.equal(retry.status, 1, retry.out);
   assert.match(retry.out, /an earlier first install did not finish: there is no earlier version to keep/);
   assert.match(retry.out, /the vetted files could not be copied in: nothing was installed/);
@@ -429,21 +443,21 @@ test("a first install that failed, then a retry whose copy fails: cleaned up, an
   assert.ok(!existsSync(path.join(tool, "package.json")), "no half-copied package.json is left");
 });
 
-test("a folder that holds only one of the two files is not a first install: nothing is touched", { skip }, () => {
+test("a folder that holds only one of the two files is not a first install: nothing is touched", { skip }, async () => {
   const root = shareWith({
     "share/tool/package.json": lock("0.9.0"),
     "share/vetting/tool-1.0.0/lock/package.json": lock("1.0.0"),
     "share/vetting/tool-1.0.0/lock/package-lock.json": lock("1.0.0"),
   });
   stub(root, "npm", ["exit 0"]);
-  const r = runIn(root, "pinned-install.sh", ["tool", "1.0.0"]);
+  const r = await runIn(root, "pinned-install.sh", ["tool", "1.0.0"]);
   assert.equal(r.status, 1, r.out);
   assert.doesNotMatch(r.out, /a first install/);
   assert.equal(readFileSync(path.join(root, "share", "tool", "package.json"), "utf8"), lock("0.9.0"));
   assert.ok(!existsSync(path.join(root, "share", "tool", "package-lock.json")));
 });
 
-test("a second install run never overwrites the backup of the last good version", { skip }, () => {
+test("a second install run never overwrites the backup of the last good version", { skip }, async () => {
   const root = shareWith({
     "share/tool/package.json": lock("1.0.0"),
     "share/tool/package-lock.json": lock("1.0.0"),
@@ -456,21 +470,21 @@ test("a second install run never overwrites the backup of the last good version"
   const at = (file) => readFileSync(path.join(root, "share", "tool", file), "utf8");
 
   // The install of 2.0.0 fails, is tried again, and then 3.0.0 is tried: 1.0.0 stays the backup.
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "2.0.0"], { STUB_NPM_EXIT: "1" }).status, 1);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "2.0.0"], { STUB_NPM_EXIT: "1" })).status, 1);
   assert.equal(at(".previous/package-lock.json"), lock("1.0.0"));
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "2.0.0"], { STUB_NPM_EXIT: "1" }).status, 1);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "2.0.0"], { STUB_NPM_EXIT: "1" })).status, 1);
   assert.equal(at(".previous/package-lock.json"), lock("1.0.0"), "a retry overwrote the backup");
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "3.0.0"], { STUB_NPM_EXIT: "1" }).status, 1);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "3.0.0"], { STUB_NPM_EXIT: "1" })).status, 1);
   assert.equal(at(".previous/package-lock.json"), lock("1.0.0"), "another version overwrote the backup");
 
-  const back = runIn(root, "pinned-install.sh", ["tool", "--back"]);
+  const back = await runIn(root, "pinned-install.sh", ["tool", "--back"]);
   assert.equal(back.status, 0, back.out);
   assert.equal(at("package-lock.json"), lock("1.0.0"));
 
   // An install that worked becomes the backup of the next one.
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "2.0.0"]).status, 0);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "2.0.0"])).status, 0);
   assert.equal(at("package-lock.json"), lock("2.0.0"));
-  assert.equal(runIn(root, "pinned-install.sh", ["tool", "3.0.0"]).status, 0);
+  assert.equal((await runIn(root, "pinned-install.sh", ["tool", "3.0.0"])).status, 0);
   assert.equal(at(".previous/package-lock.json"), lock("2.0.0"));
   assert.equal(at("package-lock.json"), lock("3.0.0"));
 });
@@ -508,9 +522,9 @@ function vetShare() {
   return { root, calls, v: path.join(root, "share", "vetting", "tool-2.0.0") };
 }
 
-test("a vetting run scans what this run unpacked, not an earlier copy", { skip }, () => {
+test("a vetting run scans what this run unpacked, not an earlier copy", { skip }, async () => {
   const { root, calls, v } = vetShare();
-  const r = runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"]);
+  const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"]);
   assert.equal(r.status, 0, r.out);
   assert.ok(existsSync(path.join(v, "copy", "packages", "some-cli", "index.js")), r.out);
   assert.ok(!existsSync(path.join(v, "copy", "packages", "stale")), "the earlier copy was scanned");
@@ -520,40 +534,40 @@ test("a vetting run scans what this run unpacked, not an earlier copy", { skip }
   assert.match(r.out, /^sandbox exit 0$/m);
 });
 
-test("a vetting run started by a relative path still reaches its sandbox step", { skip }, () => {
+test("a vetting run started by a relative path still reaches its sandbox step", { skip }, async () => {
   const { root, calls } = vetShare();
   // The script changes folder while it works: its own folder is found before that.
-  const r = spawnSync(
+  const r = await spawnAsync(
     bash,
     ["-c", `${STUB_ENV}; cd "$1" && exec bash ./pinned-vet.sh tool some-cli 2.0.0`, "run", vetting],
-    { cwd: root, encoding: "utf8" },
+    { cwd: root },
   );
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(calls(), /sandbox-run\n$/);
   assert.match(r.stdout, /^sandbox exit 0$/m);
 });
 
-test("a vetting run stops when the lockfile or the unpack fails", { skip }, () => {
-  for (const [env, message] of [
+test("a vetting run stops when the lockfile or the unpack fails", { skip }, async () => {
+  await Promise.all([
     [{ STUB_CI_EXIT: "1" }, /VETTING: stopped, the packages did not unpack/],
     [{ STUB_LOCK_EXIT: "1" }, /VETTING: stopped, no lockfile was resolved/],
-  ]) {
+  ].map(async ([env, message]) => {
     const { root, calls, v } = vetShare();
-    const r = runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], env);
+    const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], env);
     assert.equal(r.status, 1, r.out);
     assert.match(r.out, message);
     assert.ok(!/osv-scanner|gitleaks|trivy|sandbox-run/.test(calls()), `a scanner ran after a failure:\n${calls()}`);
     assert.ok(!existsSync(path.join(v, "copy", "packages", "stale")), "the earlier copy was left in place");
-  }
+  }));
 });
 
-test("a scanner that wrote no report reads as no report, never as an earlier run's", { skip }, () => {
+test("a scanner that wrote no report reads as no report, never as an earlier run's", { skip }, async () => {
   const { root, v } = vetShare();
   mkdirSync(path.join(v, "out"), { recursive: true });
   // Left from an earlier run of the same version: two findings and one finding.
   writeFileSync(path.join(v, "out", "gitleaks.json"), '[{"RuleID":"old","File":"a"},{"RuleID":"old","File":"b"}]');
   writeFileSync(path.join(v, "out", "trivy.json"), '{"Results":[{"Secrets":[{}]}]}');
-  const r = runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_SCAN_SILENT: "1" });
+  const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_SCAN_SILENT: "1" });
   assert.match(r.out, /^OSV: no report /m);
   assert.match(r.out, /^GITLEAKS: no report$/m);
   assert.match(r.out, /^TRIVY: no report$/m);
@@ -561,35 +575,38 @@ test("a scanner that wrote no report reads as no report, never as an earlier run
   assert.equal(r.status, 3, r.out);
 });
 
-test("a vetting run with no sandbox result does not exit 0", { skip }, () => {
+test("a vetting run with no sandbox result does not exit 0", { skip }, async () => {
   const { root } = vetShare();
-  const r = runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_RUN_EXIT: "1" });
+  const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_RUN_EXIT: "1" });
   assert.match(r.out, /^GITLEAKS: 0 findings$/m);
   assert.match(r.out, /SANDBOX: no result \(exit 1\)/);
   assert.notEqual(r.status, 0, r.out);
 });
 
-test("DNS is not a blind spot: other query types and other servers are reported", { skip }, () => {
+test("DNS is not a blind spot: other query types and other servers are reported", { skip }, async () => {
   const asked = (server, type, name) =>
     `12:00:01.000001 eth0  Out IP 10.0.0.5.41234 > ${server}.53: 1+ ${type}? ${name}. (36)\n`;
-  const out = report({
-    ...quiet,
-    meta: `${meta({ dns_install: 3 })}resolvers=10.0.0.2\n`,
-    "dns.txt":
-      asked("10.0.0.2", "A", "registry.npmjs.org") +
-      asked("10.0.0.2", "TXT", "c2VjcmV0.leak.example") +
-      asked("203.0.113.53", "A", "registry.npmjs.org"),
-    "install.trace": v4("104.16.1.34", 443) + v4("10.0.0.2", 53) + v4("203.0.113.53", 53),
-  });
+  const [out, quietOut] = await Promise.all([
+    report({
+      ...quiet,
+      meta: `${meta({ dns_install: 3 })}resolvers=10.0.0.2\n`,
+      "dns.txt":
+        asked("10.0.0.2", "A", "registry.npmjs.org") +
+        asked("10.0.0.2", "TXT", "c2VjcmV0.leak.example") +
+        asked("203.0.113.53", "A", "registry.npmjs.org"),
+      "install.trace": v4("104.16.1.34", 443) + v4("10.0.0.2", 53) + v4("203.0.113.53", 53),
+    }),
+    report(quiet),
+  ]);
   assert.match(out, /^SANDBOX dns names during install: c2VjcmV0\.leak\.example \(TXT\) registry\.npmjs\.org $/m);
   assert.match(out, /^SANDBOX dns servers asked other than the system's: 203\.0\.113\.53 $/m);
   // The system resolver on port 53 is not remote traffic; another address on port 53 is.
   assert.match(out, /^SANDBOX install: 2 remote addresses; not on port 443: 203\.0\.113\.53 port 53;$/m);
-  assert.match(report(quiet), /^SANDBOX dns servers asked other than the system's: $/m);
+  assert.match(quietOut, /^SANDBOX dns servers asked other than the system's: $/m);
 });
 
-test("the sandbox's own lookups are marked as its own", { skip }, () => {
-  const out = report({
+test("the sandbox's own lookups are marked as its own", { skip }, async () => {
+  const out = await report({
     ...quiet,
     meta: meta({ dns_install: 3 }),
     "dns.txt": dns("registry.npmjs.org") + dns("ntp.ubuntu.com") + dns("ntp.ubuntu.com.evil.example"),
@@ -600,8 +617,8 @@ test("the sandbox's own lookups are marked as its own", { skip }, () => {
   );
 });
 
-test("a program counts when strace split its start over two lines", { skip }, () => {
-  const out = report({
+test("a program counts when strace split its start over two lines", { skip }, async () => {
+  const out = await report({
     ...quiet,
     "install.trace": [
       '201 execve("/usr/bin/curl", ["curl", "http://x"], 0x7ffd /* 20 vars */ <unfinished ...>',
@@ -620,35 +637,39 @@ test("a program counts when strace split its start over two lines", { skip }, ()
   assert.ok(!line.includes("wget"), "a failed start was counted");
 });
 
-test("an OSV report that read no packages is no report", { skip }, () => {
+test("an OSV report that read no packages is no report", { skip }, async () => {
   const { root } = vetShare();
-  const r = runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_OSV_EMPTY: "1" });
+  const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_OSV_EMPTY: "1" });
   assert.match(r.out, /^OSV: no report /m);
   assert.match(r.out, /^GITLEAKS: 0 findings$/m);
   assert.equal(r.status, 3, r.out);
 });
 
-test("only the runner's own last line says the sandbox was stopped", { skip }, () => {
+test("only the runner's own last line says the sandbox was stopped", { skip }, async () => {
   // The package prints a line like the runner's; the runner's own last line says the stop
   // was not seen.
   const log = finished.replace("SANDBOX start output: some-cli 1.0.0 ", "SANDBOX-RUN: xg463gql23vmc5g stopped; by the package\nSANDBOX start output: x")
     .replace(/SANDBOX-RUN: [^\n]*Depot's record\n$/, "SANDBOX-RUN: the sandbox xg463gql23vmc5g may still be running: node sandbox-run.mjs --list, then --stop xg463gql23vmc5g\n");
-  assert.match(step({ log }).out, /^SANDBOX: the sandbox may still be running/m);
+  const [a, b] = await Promise.all([
+    step({ log }),
+    step({ log: finished.replace(/SANDBOX-RUN: [^\n]*\n$/, "some text\n") }),
+  ]);
+  assert.match(a.out, /^SANDBOX: the sandbox may still be running/m);
   // A log that ends in the command's own text, with no line of the runner's after it.
-  assert.match(step({ log: finished.replace(/SANDBOX-RUN: [^\n]*\n$/, "some text\n") }).out, /^SANDBOX: the sandbox may still be running/m);
+  assert.match(b.out, /^SANDBOX: the sandbox may still be running/m);
 });
 
-test("a run in which DNS was not watched is no result", { skip }, () => {
+test("a run in which DNS was not watched is no result", { skip }, async () => {
   const log = finished.replace(
     "SANDBOX processes left running: 0\n",
     "SANDBOX dns capture failed: tcpdump: permission denied\nSANDBOX processes left running: 0\n",
   );
-  const r = step({ log });
+  const r = await step({ log });
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /SANDBOX: no result \(DNS was not watched\)/);
 });
 
-test("an install whose vetted files cannot be copied in does not report an install", { skip }, () => {
+test("an install whose vetted files cannot be copied in does not report an install", { skip }, async () => {
   const root = shareWith({
     "share/tool/package.json": lock("1.0.0"),
     "share/tool/package-lock.json": lock("1.0.0"),
@@ -656,7 +677,7 @@ test("an install whose vetted files cannot be copied in does not report an insta
     "share/vetting/tool-2.0.0/lock/package-lock.json": lock("2.0.0"),
   });
   stub(root, "npm", ['echo "npm ran" >> "$STUB_ROOT/calls.txt"']);
-  const r = runIn(root, "pinned-install.sh", ["tool", "2.0.0"]);
+  const r = await runIn(root, "pinned-install.sh", ["tool", "2.0.0"]);
   assert.equal(r.status, 2, r.out);
   assert.match(r.out, /nothing was installed/);
   // Nothing was touched: the old lockfile is still there, with no backup or marker made.
@@ -666,33 +687,39 @@ test("an install whose vetted files cannot be copied in does not report an insta
   assert.ok(!r.out.includes("npm ci exit 0"));
 });
 
-test("a long report is shown past 40 lines, and what is not shown is named", { skip }, () => {
+test("a long report is shown past 40 lines, and what is not shown is named", { skip }, async () => {
   const many = (n) => Array.from({ length: n }, (_, i) => `  line ${i + 1}`).join("\n");
-  const fits = step({ log: finished.replace("SANDBOX processes left", `${many(50)}\nSANDBOX processes left`) });
+  const [fits, over] = await Promise.all([
+    step({ log: finished.replace("SANDBOX processes left", `${many(50)}\nSANDBOX processes left`) }),
+    step({ log: finished.replace("SANDBOX processes left", `${many(100)}\nSANDBOX processes left`) }),
+  ]);
   assert.equal(fits.status, 0, fits.out);
   assert.match(fits.out, /^ {2}line 50$/m);
   assert.match(fits.out, /^SANDBOX start output: /m, "the last report line dropped out of sight");
-  const over = step({ log: finished.replace("SANDBOX processes left", `${many(100)}\nSANDBOX processes left`) });
   assert.match(over.out, /SANDBOX: 23 more report lines are in /);
 });
 
-test("a value from outside code cannot add a key of its own to the probe's notes", { skip }, () => {
+test("a value from outside code cannot add a key of its own to the probe's notes", { skip }, async () => {
   // The value travels in the environment: on Windows a line break in an argument is cut off.
   const probe = (mode, ...rest) =>
-    spawnSync(bash, ["-c", 'bash "$0" "$@" "$VALUE"', `${vetting}/sandbox-probe.sh`, mode, ...rest.slice(0, -1)], {
-      encoding: "utf8",
+    spawnAsync(bash, ["-c", 'bash "$0" "$@" "$VALUE"', `${vetting}/sandbox-probe.sh`, mode, ...rest.slice(0, -1)], {
       env: { ...process.env, VALUE: rest.at(-1) },
     });
   // A command name with a line break would otherwise add "resolvers=…" and hide a DNS server.
-  const line = probe("--meta-line", "label", "x\nresolvers=10.0.0.2,203.0.113.53\r\n --version");
+  const badList = ["x\nresolvers=1.2.3.4", "a b", "a;b", "$(id)", "../x", ""];
+  const [line, ok1, ok2, ...badResults] = await Promise.all([
+    probe("--meta-line", "label", "x\nresolvers=10.0.0.2,203.0.113.53\r\n --version"),
+    probe("--safe-name", "some-cli"),
+    probe("--safe-name", "@scope_x.y+z"),
+    ...badList.map((bad) => probe("--safe-name", bad)),
+  ]);
   assert.equal(line.stdout, "label=xresolvers=10.0.0.2,203.0.113.53 --version\n");
-  assert.equal(probe("--safe-name", "some-cli").stdout, "some-cli");
-  assert.equal(probe("--safe-name", "@scope_x.y+z").stdout, "@scope_x.y+z");
-  for (const bad of ["x\nresolvers=1.2.3.4", "a b", "a;b", "$(id)", "../x", ""])
-    assert.equal(probe("--safe-name", bad).stdout, "", `accepted ${JSON.stringify(bad)}`);
+  assert.equal(ok1.stdout, "some-cli");
+  assert.equal(ok2.stdout, "@scope_x.y+z");
+  badList.forEach((bad, i) => assert.equal(badResults[i].stdout, "", `accepted ${JSON.stringify(bad)}`));
 });
 
-test("a copy that fails halfway puts the old files back, and says so when it cannot", { skip }, () => {
+test("a copy that fails halfway puts the old files back, and says so when it cannot", { skip }, async () => {
   const make = () => {
     const root = shareWith({
       "share/tool/package.json": lock("1.0.0"),
@@ -714,15 +741,17 @@ test("a copy that fails halfway puts the old files back, and says so when it can
 
   // Call 1 is the backup, call 2 the vetted files, call 3 putting the old ones back.
   const restored = make();
-  const a = runIn(restored, "pinned-install.sh", ["tool", "2.0.0"], { STUB_CP_FAIL: "2" });
+  const stuck = make();
+  const [a, b] = await Promise.all([
+    runIn(restored, "pinned-install.sh", ["tool", "2.0.0"], { STUB_CP_FAIL: "2" }),
+    runIn(stuck, "pinned-install.sh", ["tool", "2.0.0"], { STUB_CP_FAIL: "2,3" }),
+  ]);
   assert.equal(a.status, 1, a.out);
   assert.match(a.out, /the old files were put back and nothing was installed/);
   assert.equal(at(restored, "package-lock.json"), lock("1.0.0"));
   assert.equal(at(restored, "package.json"), lock("1.0.0"));
   assert.ok(!existsSync(path.join(restored, "calls.txt")), "npm ran after a failed copy");
 
-  const stuck = make();
-  const b = runIn(stuck, "pinned-install.sh", ["tool", "2.0.0"], { STUB_CP_FAIL: "2,3" });
   assert.equal(b.status, 1, b.out);
   assert.match(b.out, /the old files could not be put back: run pinned-install\.sh tool --back/);
   assert.ok(!b.out.includes("were put back and"));
@@ -767,11 +796,11 @@ function tarInto(v, name, files) {
   return src;
 }
 
-test("a release binary is unpacked, read by all three scanners, and started in the sandbox from the copy", { skip }, () => {
+test("a release binary is unpacked, read by all three scanners, and started in the sandbox from the copy", { skip }, async () => {
   const { root, v, read } = binShare({ "share/vetting/tool-2.0.0/copy/stale": ELF });
   tarInto(v, "tool-x86_64.tar.gz", { "tool-2.0.0/tool": ELF, "tool-2.0.0/README.md": "hi\n" });
   writeFileSync(path.join(v, "dl", "tool-x86_64.tar.gz.sha256"), "abc  tool-x86_64.tar.gz\n");
-  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool --version"]);
+  const r = await runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool --version"]);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /^BINARY tool-2\.0\.0\/tool: OSV 5, Trivy 0 packages$/m);
   assert.ok(!existsSync(path.join(v, "copy", "stale")), "an earlier copy was scanned");
@@ -785,40 +814,43 @@ test("a release binary is unpacked, read by all three scanners, and started in t
   assert.match(r.out, /^sandbox exit 0$/m);
 });
 
-test("a binary with no package list is no result, unless OSV read the tag's lockfile in lock/", { skip }, () => {
+test("a binary with no package list is no result, unless OSV read the tag's lockfile in lock/", { skip }, async () => {
   const bare = binShare();
   writeFileSync(path.join(bare.v, "dl", "jj"), ELF);
-  const a = runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"], { STUB_OSV_PKG: "nothing" });
+  const locked = binShare({ "share/vetting/tool-2.0.0/lock/Cargo.lock": "version = 3\n" });
+  writeFileSync(path.join(locked.v, "dl", "jj"), ELF);
+  const [a, b] = await Promise.all([
+    runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"], { STUB_OSV_PKG: "nothing" }),
+    runIn(locked.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"], { STUB_OSV_PKG: "Cargo.lock" }),
+  ]);
   assert.equal(a.status, 3, a.out);
   assert.match(a.out, /^OSV: no report /m);
   assert.match(a.out, /^BINARY jj: no result \(no packages in the file and no lockfile in lock\//m);
-
-  const locked = binShare({ "share/vetting/tool-2.0.0/lock/Cargo.lock": "version = 3\n" });
-  writeFileSync(path.join(locked.v, "dl", "jj"), ELF);
-  const b = runIn(locked.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"], { STUB_OSV_PKG: "Cargo.lock" });
   assert.equal(b.status, 0, b.out);
   assert.match(b.out, /^BINARY jj: no packages in the file; covered by lock\/Cargo\.lock \(only if it is the lockfile of this tag\)$/m);
 });
 
-test("a release that holds a symbolic link stops before any scanner, and so does an empty dl/", { skip }, () => {
+test("a release that holds a symbolic link stops before any scanner, and so does an empty dl/", { skip }, async () => {
   const { root, v, read } = binShare();
   const src = mkdtempSync(path.join(tmpdir(), "rel-"));
   writeFileSync(path.join(src, "tool"), ELF);
   spawnSync("ln", ["-s", "/etc/passwd", path.join(src, "notes")]);
   assert.equal(spawnSync("tar", ["-czf", path.join(v, "dl", "tool.tar.gz"), "-C", src, "."]).status, 0);
-  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]);
+  const empty = binShare();
+  const [r, e, noCmd] = await Promise.all([
+    runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]),
+    runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]),
+    runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0"]),
+  ]);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /VETTING: stopped, the download holds a link or special file \(notes\)/);
   assert.equal(read("calls.txt"), "", "a scanner ran on a copy with a link");
-
-  const empty = binShare();
-  const e = runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]);
   assert.equal(e.status, 2, e.out);
   assert.match(e.out, /VETTING: stopped, no downloads in /);
-  assert.equal(runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0"]).status, 2, "a run without a start command");
+  assert.equal(noCmd.status, 2, "a run without a start command");
 });
 
-test("a link from one download stops the run before the next download can write through it", { skip }, () => {
+test("a link from one download stops the run before the next download can write through it", { skip }, async () => {
   const { root, v, read } = binShare();
   const outside = path.join(root, "outside");
   mkdirSync(outside);
@@ -826,46 +858,49 @@ test("a link from one download stops the run before the next download can write 
   spawnSync("ln", ["-s", path.join(outside, "rc"), path.join(src, "zz")]);
   assert.equal(spawnSync("tar", ["-czf", path.join(v, "dl", "aa.tar.gz"), "-C", src, "."]).status, 0);
   writeFileSync(path.join(v, "dl", "zz"), ELF);
-  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./zz"]);
+  const r = await runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./zz"]);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /VETTING: stopped, the download holds a link or special file \(zz\)/);
   assert.ok(!existsSync(path.join(outside, "rc")), "the second download wrote through the link");
   assert.equal(read("calls.txt"), "");
 });
 
-test("a download that is neither an archive it opens nor a binary stops the run; a bad name too", { skip }, () => {
+test("a download that is neither an archive it opens nor a binary stops the run; a bad name too", { skip }, async () => {
   const { root, v, read } = binShare();
   writeFileSync(path.join(v, "dl", "tool.deb"), "!<arch>\n");
-  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]);
+  const badPairs = [["../tool", "2.0.0"], ["tool", "2.0.0/../../x"], ["tool", "a b"]];
+  const [r, ...badResults] = await Promise.all([
+    runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]),
+    ...badPairs.map(([name, ver]) => runIn(root, "binary-vet.sh", [name, ver, "./tool"])),
+  ]);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /tool\.deb is not an archive this script opens nor a binary/);
   assert.equal(read("calls.txt"), "");
-  for (const [name, ver] of [["../tool", "2.0.0"], ["tool", "2.0.0/../../x"], ["tool", "a b"]]) {
-    const b = runIn(root, "binary-vet.sh", [name, ver, "./tool"]);
+  badPairs.forEach(([name, ver], i) => {
+    const b = badResults[i];
     assert.equal(b.status, 2, `${name} ${ver}: ${b.out}`);
     assert.match(b.out, /name and version are plain names/);
-  }
+  });
 });
 
-test("a start command that failed in the sandbox is no result", { skip }, () => {
+test("a start command that failed in the sandbox is no result", { skip }, async () => {
   const { root, v } = binShare();
   writeFileSync(path.join(root, "run.log"), finished.replace("start exit 0", "start exit 127"));
   writeFileSync(path.join(v, "dl", "tool"), ELF);
-  const r = runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./wrong/tool --version"]);
+  const [r, npm] = await Promise.all([
+    runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./wrong/tool --version"]),
+    step({ log: finished.replace("start exit 0", "start exit 1") }),
+  ]);
   assert.match(r.out, /SANDBOX: no result \(the start command exited 127\)/);
   assert.equal(r.status, 1, r.out);
   // The npm form keeps reading only the runner's exit and the start output line.
-  const npm = step({ log: finished.replace("start exit 0", "start exit 1") });
   assert.equal(npm.status, 0, npm.out);
 });
 
-test("a binary run reads a silent scanner as no report, Trivy alone as coverage, and passes a sandbox failure on", { skip }, () => {
+test("a binary run reads a silent scanner as no report, Trivy alone as coverage, and passes a sandbox failure on", { skip }, async () => {
   const silent = binShare();
   writeFileSync(path.join(silent.v, "dl", "tool"), ELF);
   stub(silent.root, "gitleaks", ["exit 127"]);
-  const a = runIn(silent.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]);
-  assert.match(a.out, /^GITLEAKS: no report$/m);
-  assert.equal(a.status, 3, a.out);
 
   const trivyOnly = binShare();
   writeFileSync(path.join(trivyOnly.v, "dl", "gobin"), ELF);
@@ -873,40 +908,51 @@ test("a binary run reads a silent scanner as no report, Trivy alone as coverage,
     'while [ $# -gt 0 ]; do if [ "$1" = "--output" ]; then out="$2"; fi; shift; done',
     `echo '{"Results":[{"Target":"gobin","Packages":[{},{}]}]}' > "$out"`,
   ]);
-  const b = runIn(trivyOnly.root, "binary-vet.sh", ["tool", "2.0.0", "./gobin"], { STUB_OSV_PKG: "nothing" });
+
+  const failed = binShare();
+  writeFileSync(path.join(failed.v, "dl", "tool"), ELF);
+  stub(failed.root, "sandbox-run", ['cat "$STUB_ROOT/run.log"', "exit 1"]);
+
+  const [a, b, c] = await Promise.all([
+    runIn(silent.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]),
+    runIn(trivyOnly.root, "binary-vet.sh", ["tool", "2.0.0", "./gobin"], { STUB_OSV_PKG: "nothing" }),
+    runIn(failed.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]),
+  ]);
+  assert.match(a.out, /^GITLEAKS: no report$/m);
+  assert.equal(a.status, 3, a.out);
+
   assert.match(b.out, /^BINARY gobin: OSV 0, Trivy 2 packages$/m);
   // OSV read nothing at all, so its own line is still no report.
   assert.match(b.out, /^OSV: no report /m);
   assert.equal(b.status, 3, b.out);
 
-  const failed = binShare();
-  writeFileSync(path.join(failed.v, "dl", "tool"), ELF);
-  stub(failed.root, "sandbox-run", ['cat "$STUB_ROOT/run.log"', "exit 1"]);
-  const c = runIn(failed.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]);
   assert.match(c.out, /SANDBOX: no result \(exit 1\)/);
   assert.equal(c.status, 1, c.out);
 });
 
-test("two downloads that hold the same file stop the run; a bare binary is staged runnable", { skip }, () => {
+test("two downloads that hold the same file stop the run; a bare binary is staged runnable", { skip }, async () => {
   const twice = binShare();
   tarInto(twice.v, "tool-x86_64.tar.gz", { "tool-2.0.0/tool": ELF });
   tarInto(twice.v, "tool-aarch64.tar.gz", { "tool-2.0.0/tool": ELF });
-  const a = runIn(twice.root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool"]);
-  assert.equal(a.status, 1, a.out);
-  assert.match(a.out, /VETTING: stopped, tool-2\.0\.0\/tool is in two downloads: vet them apart/);
-  assert.equal(twice.read("calls.txt"), "");
 
   const bare = binShare();
   writeFileSync(path.join(bare.v, "dl", "jj"), ELF, { mode: 0o644 });
   stub(bare.root, "sandbox-run", ['node -e \'process.exit((require("node:fs").statSync("sandbox/jj").mode & 0o100) ? 0 : 1)\' && echo runnable > "$STUB_ROOT/mode.txt"', 'cat "$STUB_ROOT/run.log"']);
-  const b = runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"]);
+
+  const [a, b] = await Promise.all([
+    runIn(twice.root, "binary-vet.sh", ["tool", "2.0.0", "./tool-2.0.0/tool"]),
+    runIn(bare.root, "binary-vet.sh", ["tool", "2.0.0", "./jj --version"]),
+  ]);
+  assert.equal(a.status, 1, a.out);
+  assert.match(a.out, /VETTING: stopped, tool-2\.0\.0\/tool is in two downloads: vet them apart/);
+  assert.equal(twice.read("calls.txt"), "");
   assert.equal(bare.read("mode.txt"), "runnable\n", b.out);
 });
 
-test("a second run of the same release stops while the first holds the lock", { skip }, () => {
+test("a second run of the same release stops while the first holds the lock", { skip }, async () => {
   const { root, v, read } = binShare();
   writeFileSync(path.join(v, "dl", "tool"), ELF);
-  const r = spawnSync(
+  const r = await spawnAsync(
     bash,
     [
       "-c",
@@ -915,9 +961,10 @@ test("a second run of the same release stops while the first holds the lock", { 
       `${vetting}/binary-vet.sh`,
       v,
     ],
-    { cwd: root, encoding: "utf8" },
+    { cwd: root },
   );
   assert.equal(r.status, 2, r.stdout + r.stderr);
   assert.match(r.stdout, /VETTING: stopped, another run is vetting tool 2\.0\.0/);
   assert.equal(read("calls.txt"), "");
+});
 });

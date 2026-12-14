@@ -354,11 +354,13 @@ test("defaultRun: fixed cwd, no GIT_* or NODE_OPTIONS, PATH kept", async () => {
 
 test("defaultRun: a timeout is reported as timed out through readInstalled", async () => {
   const h = tempHome();
-  const run = (argv, o) => defaultRun([process.execPath, "-e", "setTimeout(()=>{},5000)"], { ...o, timeoutMs: 300, home: h });
-  const direct = await run([], {});
+  const run = (argv, o) => defaultRun([process.execPath, "-e", "setTimeout(()=>{},5000)"], { ...o, timeoutMs: 150, home: h });
+  const [direct, r] = await Promise.all([
+    run([], {}),
+    readInstalled({ kind: "command" }, "git/cli", deps({ run })),
+  ]);
   assert.equal(direct.code, null);
   assert.equal(direct.timedOut, true);
-  const r = await readInstalled({ kind: "command" }, "git/cli", deps({ run }));
   assert.equal(r.state, "unreadable");
   assert.match(r.message, /timed out/);
 });
@@ -366,11 +368,13 @@ test("defaultRun: a timeout is reported as timed out through readInstalled", asy
 test("defaultRun: output over the cap is cut by bytes and reported as cut, not as a timeout", async () => {
   const h = tempHome();
   const run = (argv, o) => defaultRun([process.execPath, "-e", "process.stdout.write('é'.repeat(5000)); setTimeout(()=>{},3000)"], { ...o, home: h });
-  const direct = await run([], {});
+  const [direct, r] = await Promise.all([
+    run([], {}),
+    readInstalled({ kind: "command" }, "git/cli", deps({ run })),
+  ]);
   assert.equal(direct.truncated, true);
   assert.ok(!direct.timedOut);
   assert.ok(Buffer.byteLength(direct.stdout) <= 2_000 + 1);
-  const r = await readInstalled({ kind: "command" }, "git/cli", deps({ run }));
   assert.equal(r.state, "unreadable");
   assert.match(r.message, /cut/);
   assert.doesNotMatch(r.message, /timed out/);
@@ -528,12 +532,12 @@ test("defaultRun: a launcher that times out takes the program it started with it
   const h = tempHome();
   const pidFile = join(h, "started.pid");
   // The launcher starts a program of its own and waits for it, as a keyed CLI's launcher does.
-  const r = await defaultRun(["/bin/sh", "-c", 'sleep 60 &\necho $! > "$1"\nwait\n', "tool", pidFile], { home: h, timeoutMs: 1500 });
+  const r = await defaultRun(["/bin/sh", "-c", 'sleep 60 &\necho $! > "$1"\nwait\n', "tool", pidFile], { home: h, timeoutMs: 350 });
   assert.equal(r.timedOut, true);
   assert.ok(existsSync(pidFile), "the launcher started its program before the timeout");
   const pid = Number(readText(pidFile, "utf8").trim());
   assert.ok(pid > 1);
-  const gone = async () => { for (let i = 0; i < 40; i += 1) { try { process.kill(pid, 0); } catch { return true; } await new Promise((done) => setTimeout(done, 50)); } return false; };
+  const gone = async () => { for (let i = 0; i < 130; i += 1) { try { process.kill(pid, 0); } catch { return true; } await new Promise((done) => setTimeout(done, 15)); } return false; };
   const stopped = await gone();
   if (!stopped) process.kill(pid, "SIGKILL");
   assert.ok(stopped, "the started program was stopped with its launcher");

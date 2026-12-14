@@ -4,7 +4,7 @@
 // that answers from a repository on disk.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
@@ -71,30 +71,64 @@ function scene(t, { clone = MAIN } = {}) {
   return { root, checkout, home, sha: made().sha };
 }
 
+const spawnNodeAsync = (args, { cwd, input, env } = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+    if (input !== undefined) child.stdin.end(input);
+    else child.stdin.end();
+  });
+
 // GitHub's stand-in: the head is `sha`, and the tree and the files are those of the
 // repository in `origin` (the template unless a test says otherwise). It takes gh's arguments
-// and records them.
+// and records them. Tree and blob reads against immutable template repos are cached so
+// repeated check() calls do not re-spawn git for identical objects.
+const immutableTemplates = new Set();
+const templateTreeCache = new Map();
+const templateBlobCache = new Map();
 function github({ sha, origin, main = MAIN, headStatus = 0, mainStatus = 0, treeStatus = 0, blobStatus = 0, tree } = {}) {
   const calls = [];
   const fn = (args) => {
     calls.push(args);
-    const from = origin ?? made().dir;
+    const tmplDir = made().dir;
+    immutableTemplates.add(tmplDir);
+    const from = origin ?? tmplDir;
+    const isTemplate = immutableTemplates.has(from);
     const path = args[1];
     if (path.endsWith("/commits/HEAD")) return { status: headStatus, stdout: Buffer.from(`${sha}\n`) };
     if (path.includes("/git/trees/")) {
       if (tree !== undefined) return { status: treeStatus, stdout: Buffer.from(tree) };
-      // -t: GitHub's recursive listing names the folders as well.
-      const listed = git(from, "ls-tree", "-r", "-t", "-z", "--full-tree", /\/git\/trees\/([0-9a-f]{40})\?recursive=1$/.exec(path)[1]);
-      const entries = listed.split("\0").filter(Boolean).map((line) => {
-        const [meta, name] = line.split("\t");
-        const [mode, type, oid] = meta.split(" ");
-        return { path: name, mode, type, sha: oid };
-      });
+      const oid = /\/git\/trees\/([0-9a-f]{40})\?recursive=1$/.exec(path)[1];
+      const cacheKey = `${from}\0${oid}`;
+      let entries = isTemplate ? templateTreeCache.get(cacheKey) : undefined;
+      if (!entries) {
+        // -t: GitHub's recursive listing names the folders as well.
+        const listed = git(from, "ls-tree", "-r", "-t", "-z", "--full-tree", oid);
+        entries = listed.split("\0").filter(Boolean).map((line) => {
+          const [meta, name] = line.split("\t");
+          const [mode, type, entryOid] = meta.split(" ");
+          return { path: name, mode, type, sha: entryOid };
+        });
+        if (isTemplate) templateTreeCache.set(cacheKey, entries);
+      }
       return { status: treeStatus, stdout: Buffer.from(JSON.stringify({ sha, tree: entries, truncated: false })) };
     }
     if (path.includes("/git/blobs/")) {
-      const r = spawnSync("git", ["cat-file", "blob", /\/git\/blobs\/([0-9a-f]{40})$/.exec(path)[1]], { cwd: from });
-      return { status: blobStatus || r.status, stdout: r.stdout };
+      const oid = /\/git\/blobs\/([0-9a-f]{40})$/.exec(path)[1];
+      const cacheKey = `${from}\0${oid}`;
+      let cached = isTemplate ? templateBlobCache.get(cacheKey) : undefined;
+      if (!cached) {
+        const r = spawnSync("git", ["cat-file", "blob", oid], { cwd: from });
+        cached = { status: r.status, stdout: r.stdout };
+        if (isTemplate && r.status === 0) templateBlobCache.set(cacheKey, cached);
+      }
+      return { status: blobStatus || cached.status, stdout: cached.stdout };
     }
     if (path === "repos/TOKYO-BEANS/claude-cookbook/commits/main") return { status: mainStatus, stdout: Buffer.from(`${main}\n`) };
     return { status: 1, stdout: Buffer.from("") };
@@ -575,13 +609,15 @@ test("the output is fixed phrases: no text from the checkout or from GitHub", (t
   assert.deepEqual(lines(undefined), [PHRASES.no, REASONS.failed]);
 });
 
-test("the script: a refused name or a wrong call exits 1 with the fixed lines", (t) => {
+test("the script: a refused name or a wrong call exits 1 with the fixed lines", async (t) => {
   const s = scene(t);
-  for (const [args, reason] of [[["a/b"], "name"], [["--help"], "name"], [["a/b", s.checkout], "name"], [[], "usage"], [["claude-cookbook", s.checkout, "extra"], "usage"]]) {
-    const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", cwd: s.checkout });
+  const cases = [[["a/b"], "name"], [["--help"], "name"], [["a/b", s.checkout], "name"], [[], "usage"], [["claude-cookbook", s.checkout, "extra"], "usage"]];
+  const results = await Promise.all(cases.map(([args]) => spawnNodeAsync([SCRIPT, ...args], { cwd: s.checkout })));
+  cases.forEach(([args, reason], i) => {
+    const r = results[i];
     assert.equal(r.status, 1, args.join(" "));
     assert.equal(r.stdout, `${PHRASES.no}\n${REASONS[reason]}\n`);
-  }
+  });
 });
 
 // The hook. `check` stands in for the start check.
@@ -838,12 +874,15 @@ test("the hook's words are fixed: nothing from the brief or the check's own text
   denied(r.out, `${DENIALS.refused} ${REASONS.failed}.`);
 });
 
-test("the hook as a program: a Claude start prints nothing, an unchecked Codex start and unreadable input are denied", () => {
-  const runHook = (input) => spawnSync(process.execPath, [HOOK], { input, encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: "" } });
-  const quiet = runHook(JSON.stringify(hookInput("delegate_task", { task: "x" })));
+test("the hook as a program: a Claude start prints nothing, an unchecked Codex start and unreadable input are denied", async () => {
+  const runHook = (input) => spawnNodeAsync([HOOK], { input, env: { ...process.env, CLAUDE_PROJECT_DIR: "" } });
+  const badInputs = [JSON.stringify(hookInput("delegate_task", { task: "no line", target: codex })), "not json", ""];
+  const [quiet, ...deniedResults] = await Promise.all([
+    runHook(JSON.stringify(hookInput("delegate_task", { task: "x" }))),
+    ...badInputs.map((input) => runHook(input)),
+  ]);
   assert.deepEqual({ status: quiet.status, stdout: quiet.stdout }, { status: 0, stdout: "" });
-  for (const input of [JSON.stringify(hookInput("delegate_task", { task: "no line", target: codex })), "not json", ""]) {
-    const r = runHook(input);
+  for (const r of deniedResults) {
     assert.equal(r.status, 0);
     assert.equal(JSON.parse(r.stdout).hookSpecificOutput.permissionDecision, "deny");
   }
@@ -885,36 +924,51 @@ test("the hook's entry denies when its own code cannot be loaded", (t) => {
 });
 
 test("only registered linked worktrees under top-level .claude/worktrees ignored by the reviewed root .gitignore/.geminiignore are skipped; plain folders, forged pointers, unignored or tampered ignore files, wrong case, symlinks, nested folders, and direct worktree checks are still enforced", (t) => {
+  const ignoredTemplates = new Map();
   const makeIgnoredScene = (ignoreFile, ignoreText) => {
-    const s = scene(t);
-    put(s.checkout, ignoreFile, ignoreText);
-    git(s.checkout, "add", ignoreFile);
-    git(s.checkout, "commit", "-q", "-m", `add ${ignoreFile}`);
-    const sha = git(s.checkout, "rev-parse", "HEAD");
-    return { s, sha };
+    const key = `${ignoreFile}\0${ignoreText}`;
+    let tmpl = ignoredTemplates.get(key);
+    if (!tmpl) {
+      const dir = mkdtempSync(join(tmpdir(), "codex-start-ign-tmpl-"));
+      t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+      cpSync(made().dir, dir, { recursive: true });
+      put(dir, ignoreFile, ignoreText);
+      git(dir, "add", ignoreFile);
+      git(dir, "commit", "-q", "-m", `add ${ignoreFile}`);
+      const sha = git(dir, "rev-parse", "HEAD");
+      immutableTemplates.add(dir);
+      tmpl = { dir, sha };
+      ignoredTemplates.set(key, tmpl);
+    }
+    const root = tmp(t);
+    const checkout = join(root, "checkout");
+    const home = join(root, "home");
+    cpSync(tmpl.dir, checkout, { recursive: true });
+    cloneAt(home, MAIN);
+    return { s: { root, checkout, home, sha: tmpl.sha }, sha: tmpl.sha, origin: tmpl.dir };
   };
 
   // 1. A registered linked worktree under .claude/worktrees passes when reviewed root .gitignore ignores it.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const wt = join(s.checkout, ".claude", "worktrees", "agent-1");
     git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
     put(wt, "CLAUDE.md", "older worktree copy\n");
     put(wt, "AGENTS.md", "older worktree agents\n");
     put(wt, "GEMINI.md", "older worktree gemini\n");
     put(wt, ".gemini/settings.json", "{}\n");
-    assert.equal(check(s, {}, { sha, origin: s.checkout }).start, true);
+    assert.equal(check(s, {}, { sha, origin }).start, true);
     // Checking that linked worktree directly STILL enforces its own instruction files.
-    refused(check(s, { checkout: wt }, { sha, origin: s.checkout }), "differs");
+    refused(check(s, { checkout: wt }, { sha, origin }), "differs");
   }
 
   // 1b. Root .geminiignore on GitHub's head also authorizes skipping registered linked worktrees.
   {
-    const { s, sha } = makeIgnoredScene(".geminiignore", ".claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".geminiignore", ".claude/worktrees/\n");
     const wt = join(s.checkout, ".claude", "worktrees", "agent-gem");
     git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
     put(wt, "GEMINI.md", "older worktree gemini\n");
-    assert.equal(check(s, {}, { sha, origin: s.checkout }).start, true);
+    assert.equal(check(s, {}, { sha, origin }).start, true);
   }
 
   // 1c. Refused when root .gitignore does NOT ignore .claude/worktrees/ (default template).
@@ -938,81 +992,81 @@ test("only registered linked worktrees under top-level .claude/worktrees ignored
 
   // 1e. Refused when .gitignore has a negation re-including .claude/worktrees/, or an untracked .geminiignore negates it.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n!.claude/worktrees/keep/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n!.claude/worktrees/keep/\n");
     const wt = join(s.checkout, ".claude", "worktrees", "agent-neg");
     git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
     put(wt, "AGENTS.md", "negated\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n");
     put(s.checkout, ".geminiignore", "!.claude/worktrees/\n");
     const wt = join(s.checkout, ".claude", "worktrees", "agent-untracked-gem");
     git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
     put(wt, "GEMINI.md", "untracked gemignore\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 
   // 1f. Refused when a nested .gitignore or .geminiignore exists in .claude/ or .claude/worktrees/,
   //     or when the root ignore pattern has leading whitespace.
   for (const nested of [".claude/.gitignore", ".claude/.geminiignore", ".claude/worktrees/.gitignore", ".claude/worktrees/.geminiignore"]) {
-    const { s, sha } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", ".claude/worktrees/\n");
     const wt = join(s.checkout, ".claude", "worktrees", "agent-nested-ignore");
     git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
     put(wt, "AGENTS.md", "nested ignore\n");
     put(s.checkout, nested, "!worktrees/\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", " .claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", " .claude/worktrees/\n");
     const wt = join(s.checkout, ".claude", "worktrees", "agent-leading-space");
     git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
     put(wt, "AGENTS.md", "leading space\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 
   // Clean linked worktree checked directly passes.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const wtClean = join(s.checkout, ".claude", "worktrees", "wt-clean");
     git(s.checkout, "worktree", "add", "-q", "--detach", wtClean, "HEAD");
-    assert.equal(check(s, { checkout: wtClean }, { sha, origin: s.checkout }).start, true);
+    assert.equal(check(s, { checkout: wtClean }, { sha, origin }).start, true);
   }
 
   // 2. A plain untracked folder (not a registered worktree) under .claude/worktrees is refused even when ignored.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     put(s.checkout, ".claude/worktrees/not-a-worktree/AGENTS.md", "unreviewed\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 
   // 3. Forged .git pointers with a real .git/worktrees directory present:
   //    (a) pointing at a real worktree's .git/worktrees/<id> fails on the reverse gitdir back-pointer check;
   //    (b) traversal (`..`) and nested (`a/b`) ids fail the single-segment check.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const realWt = join(s.checkout, ".claude", "worktrees", "real");
     git(s.checkout, "worktree", "add", "-q", "--detach", realWt, "HEAD");
     put(s.checkout, ".claude/worktrees/forged-back/.git", `gitdir: ${join(s.checkout, ".git", "worktrees", "real")}\n`);
     put(s.checkout, ".claude/worktrees/forged-back/AGENTS.md", "forged back-pointer\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const realWt = join(s.checkout, ".claude", "worktrees", "real");
     git(s.checkout, "worktree", "add", "-q", "--detach", realWt, "HEAD");
     put(s.checkout, ".claude/worktrees/forged-dotdot/.git", `gitdir: ${join(s.checkout, ".git", "worktrees", "..")}\n`);
     put(s.checkout, ".claude/worktrees/forged-dotdot/AGENTS.md", "dotdot\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const realWt = join(s.checkout, ".claude", "worktrees", "real");
     git(s.checkout, "worktree", "add", "-q", "--detach", realWt, "HEAD");
     mkdirSync(join(s.checkout, ".git", "worktrees", "a", "b"), { recursive: true });
     put(s.checkout, ".claude/worktrees/forged-nested/.git", `gitdir: ${join(s.checkout, ".git", "worktrees", "a", "b")}\n`);
     put(s.checkout, ".claude/worktrees/forged-nested/AGENTS.md", "nested id\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 
   // 4. A tracked instruction file committed under .claude/worktrees is still walked and matched against GitHub's head.
@@ -1027,27 +1081,27 @@ test("only registered linked worktrees under top-level .claude/worktrees ignored
 
   // 5. Wrong-case folder on a case-sensitive filesystem (Linux) is NOT skipped.
   if (process.platform !== "win32" && process.platform !== "darwin") {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const wtCase = join(s.checkout, ".CLAUDE", "worktrees", "x");
     git(s.checkout, "worktree", "add", "-q", "--detach", wtCase, "HEAD");
     put(wtCase, "AGENTS.md", "wrong case\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 
   // 6. A nested .claude/worktrees is NOT skipped.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     put(s.checkout, "sub/.claude/worktrees/x/AGENTS.md", "nested\n");
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 
   // 7. A symlink at .claude/worktrees pointing outside is NOT skipped.
   {
-    const { s, sha } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
     const outside = tmp(t, "outside-wt-");
     put(outside, "AGENTS.md", "outside\n");
     link(outside, join(s.checkout, ".claude", "worktrees"));
-    refused(check(s, {}, { sha, origin: s.checkout }), "differs");
+    refused(check(s, {}, { sha, origin }), "differs");
   }
 });
 

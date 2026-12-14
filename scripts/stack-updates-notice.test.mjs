@@ -267,19 +267,27 @@ test("launcher: a run stopped at the time limit is a failure, and its own lock i
 });
 
 test("runChild: keeps only stderr, and at the time limit stops the process and what it started", async () => {
-  const ok = await runChild(process.execPath, ["-e", "console.log('report text'); console.error('an error line'); process.exitCode = 3"], { cwd: tmpdir(), timeoutMs: 20_000 });
+  // A child that starts its own child and then hangs: both are gone after the limit.
+  const spawnGrandchild = process.platform === "win32"
+    ? "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'})"
+    : "require('child_process').spawn('sleep',['60'],{stdio:'ignore'})";
+  const code = `const c=${spawnGrandchild};console.error('grandchild '+c.pid);setTimeout(()=>{},60000)`;
+  const [ok, hung] = await Promise.all([
+    runChild(process.execPath, ["-e", "console.log('report text'); console.error('an error line'); process.exitCode = 3"], { cwd: tmpdir(), timeoutMs: 20_000 }),
+    runChild(process.execPath, ["-e", code], { cwd: tmpdir(), timeoutMs: process.platform === "win32" ? 1500 : 400 }),
+  ]);
   assert.equal(ok.status, 3);
   assert.equal(ok.timedOut, false);
   assert.equal(ok.stderr.trim(), "an error line");
-  // A child that starts its own child and then hangs: both are gone after the limit.
-  const code = "const c=require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},60000)'],{stdio:'ignore'});console.error('grandchild '+c.pid);setTimeout(()=>{},60000)";
-  const hung = await runChild(process.execPath, ["-e", code], { cwd: tmpdir(), timeoutMs: 1500 });
   assert.equal(hung.timedOut, true);
   const grandchild = Number(/grandchild ([0-9]+)/.exec(hung.stderr)?.[1]);
   assert.ok(Number.isInteger(grandchild) && grandchild > 0, hung.stderr);
   const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-  await new Promise((r) => setTimeout(r, 500));
-  assert.equal(alive(hung.pid), false);
-  if (process.platform === "win32") assert.equal(alive(grandchild), false, "the tree was stopped, not only the child");
+  const waitGone = async (pid) => {
+    for (let i = 0; i < 50 && alive(pid); i += 1) await new Promise((r) => setTimeout(r, 10));
+    return !alive(pid);
+  };
+  assert.equal(await waitGone(hung.pid), true);
+  if (process.platform === "win32") assert.equal(await waitGone(grandchild), true, "the tree was stopped, not only the child");
   else if (alive(grandchild)) process.kill(grandchild, "SIGKILL");
 });

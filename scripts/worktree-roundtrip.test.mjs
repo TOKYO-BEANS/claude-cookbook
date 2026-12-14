@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,16 +33,15 @@ function runGit(cwd, args) {
   return r.stdout.trim();
 }
 
-function makeFixtureRepo(t) {
-  const root = mkdtempSync(join(tmpdir(), "worktree-rt-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+let templateFixture = null;
+function ensureTemplateFixture() {
+  if (templateFixture) return templateFixture;
+  const root = mkdtempSync(join(tmpdir(), "worktree-rt-template-"));
+  process.on("exit", () => rmSync(root, { recursive: true, force: true }));
   const bare = join(root, "origin.git");
   const mainRepo = join(root, "repo");
-  const t3Root = join(root, ".t3", "worktrees", "demo");
   mkdirSync(bare, { recursive: true });
   mkdirSync(mainRepo, { recursive: true });
-  mkdirSync(t3Root, { recursive: true });
-
   runGit(bare, ["init", "--bare", "-b", "main"]);
   runGit(mainRepo, ["init", "-b", "main"]);
   runGit(mainRepo, ["config", "user.name", "Test Agent"]);
@@ -53,6 +52,21 @@ function makeFixtureRepo(t) {
   runGit(mainRepo, ["remote", "add", "origin", bare]);
   runGit(mainRepo, ["push", "-u", "origin", "main"]);
   runGit(mainRepo, ["remote", "set-head", "origin", "main"]);
+  templateFixture = { bare, mainRepo };
+  return templateFixture;
+}
+
+function makeFixtureRepo(t) {
+  const tmpl = ensureTemplateFixture();
+  const root = mkdtempSync(join(tmpdir(), "worktree-rt-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const bare = join(root, "origin.git");
+  const mainRepo = join(root, "repo");
+  const t3Root = join(root, ".t3", "worktrees", "demo");
+  cpSync(tmpl.bare, bare, { recursive: true });
+  cpSync(tmpl.mainRepo, mainRepo, { recursive: true });
+  mkdirSync(t3Root, { recursive: true });
+  runGit(mainRepo, ["remote", "set-url", "origin", bare]);
 
   return { root, bare, mainRepo, t3Root };
 }
