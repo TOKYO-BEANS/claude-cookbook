@@ -660,25 +660,32 @@ test("isUsableLocalMarkdown, runNode timeout/output cap, and realProviders.scrap
   assert.equal(capped.code, 0);
   assert.equal(capped.stdout.length, 512);
 
-  // realProviders.scrapeLocal accepts both `{ markdown }` and `{ data: { markdown } }` JSON envelopes.
-  if (process.platform !== "win32") {
-    const dir = tmp();
-    try {
-      const stub = join(dir, "firecrawl-local");
-      writeFileSync(
-        stub,
-        `#!${process.execPath}\nconst url = process.argv[3] || "";\nconst body = "Real article prose about testing node scripts reliably across platforms. ".repeat(10);\nif (url.includes("nested")) console.log(JSON.stringify({ data: { markdown: body, metadata: { title: "Nested" } } }));\nelse console.log(JSON.stringify({ markdown: body, metadata: { title: "Top" } }));\n`,
-      );
-      chmodSync(stub, 0o755);
-      const rp = realProviders({ binDir: dir, workDir: dir });
-      const topRes = await rp.scrapeLocal("https://a.test/top");
-      assert.equal(topRes.ok, true);
-      assert.equal(topRes.metadata.title, "Top");
-      const nestedRes = await rp.scrapeLocal("https://a.test/nested");
-      assert.equal(nestedRes.ok, true);
-      assert.equal(nestedRes.metadata.title, "Nested");
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+  // realProviders.scrapeLocal accepts both `{ markdown }` and `{ data: { markdown } }` JSON envelopes (noexec /tmp safe).
+  const dir = tmp();
+  try {
+    writeFileSync(join(dir, "firecrawl-local"), "");
+    const body = "Real article prose about testing node scripts reliably across platforms. ".repeat(10);
+    const seenArgs = [];
+    const rp = realProviders({
+      binDir: dir,
+      workDir: dir,
+      exec: async (prog, args) => {
+        seenArgs.push([prog, args]);
+        const url = args[1] ?? "";
+        const payload = url.includes("nested")
+          ? { data: { markdown: body, metadata: { title: "Nested" } } }
+          : { markdown: body, metadata: { title: "Top" } };
+        return { code: 0, stdout: JSON.stringify(payload), stderr: "" };
+      },
+    });
+    const topRes = await rp.scrapeLocal("https://a.test/top");
+    assert.equal(topRes.ok, true);
+    assert.equal(topRes.metadata.title, "Top");
+    const nestedRes = await rp.scrapeLocal("https://a.test/nested");
+    assert.equal(nestedRes.ok, true);
+    assert.equal(nestedRes.metadata.title, "Nested");
+    assert.ok(seenArgs.every(([, a]) => a.includes("--public-only") && !a.includes("--json")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

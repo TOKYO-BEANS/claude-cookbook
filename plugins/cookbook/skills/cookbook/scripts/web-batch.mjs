@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // web-batch: answer one research question across many web pages without Claude
-// reading every page. Parallel Search finds candidate URLs, hosted Firecrawl
-// scrapes each page to disk under a hard credit cap, Jev judges each page, and a
-// short table tells Claude which files to open ("answers" and "uncertain").
+// reading every page. Parallel Search finds candidate URLs; fetch checks a 24-hour
+// disk scrape cache first, tries local `firecrawl-local` on non-PDF HTML pages, and
+// falls back to hosted Firecrawl Cloud under a hard credit cap; Jev judges each page
+// (two-wave, checking all parts for AI instructions by default), and a short table
+// tells Claude which files to open ("answers" and "uncertain").
 //
 //   node web-batch.mjs run --question "<question>" [--query "<keywords>"]...
 //        [--pages 30] [--max-credits 30] [--pdf-pages 3] [--out <dir>]
 //        [--urls-file <file>] [--jev-key jev-compaction] [--model jev-1.14.0]
+//        [--cache-dir <dir>] [--scrape-cache-dir <dir>] [--no-scrape-cache] [--early-stop]
 //   Stages on one run folder: search | fetch | judge | report --out <dir>
 //   Evaluation:               score --out <dir> --labels <labels.json>
 //
@@ -19,7 +22,7 @@
 // and a Firecrawl or Jev failure is an "error" row, never "doesn't".
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -331,7 +334,23 @@ export async function fetchStage(manifest, outDir, providers, opts) {
     return p;
   };
   mkdirSync(join(outDir, "pages"), { recursive: true });
-  if (scrapeCacheDir) mkdirSync(scrapeCacheDir, { recursive: true });
+  if (scrapeCacheDir) {
+    mkdirSync(scrapeCacheDir, { recursive: true });
+    // Prune expired scrape-cache entries (bounded best-effort sweep) so disk usage stays bounded.
+    try {
+      for (const name of readdirSync(scrapeCacheDir).slice(0, 500)) {
+        if (!name.endsWith(".json")) continue;
+        const f = join(scrapeCacheDir, name);
+        try {
+          if (nowMs - statSync(f).mtimeMs >= scrapeCacheTtlMs) rmSync(f, { force: true });
+        } catch {
+          // ignore races
+        }
+      }
+    } catch {
+      // ignore sweep failure
+    }
+  }
 
   const savePage = (p, md, meta, used, source, originalCredits = used) => {
     p.file = `pages/${p.i}.md`;
@@ -364,6 +383,9 @@ export async function fetchStage(manifest, outDir, providers, opts) {
             savePage(p, cached.markdown, cached.metadata ?? {}, 0, "cache", origCredits);
             cachedHits += 1;
             continue;
+          }
+          if (typeof cached?.at === "number" && nowMs - cached.at >= scrapeCacheTtlMs) {
+            try { rmSync(cacheFile, { force: true }); } catch { /* ignore */ }
           }
         } catch {
           // broken cache entry: re-scrape
@@ -763,43 +785,16 @@ export async function jevWorker(jobsFile, resultsFile, { env = process.env, fetc
 
 // ---------- real providers (CLI shims) ----------
 
-const ACTIVE_CHILDREN = new Set();
-let signalHandlersInstalled = false;
-function installChildCleanupHandlers() {
-  if (signalHandlersInstalled) return;
-  signalHandlersInstalled = true;
-  const cleanupAll = (sig) => {
-    for (const killFn of [...ACTIVE_CHILDREN]) killFn(sig);
-  };
-  process.on("exit", () => cleanupAll("SIGTERM"));
-  for (const sig of ["SIGINT", "SIGTERM"]) {
-    process.on(sig, () => {
-      cleanupAll(sig);
-      process.exit(sig === "SIGINT" ? 130 : 143);
-    });
-  }
-}
-
 // Runs a program with an argument list (never a shell), bounded UTF-8 capture, and SIGTERM -> SIGKILL escalation.
+// Keeps children in the caller's process group so parent group kills (SIGINT/SIGTERM/SIGHUP/SIGKILL) stop them too.
 function runExec(program, args, { timeoutMs = 120_000, env, maxOutputBytes = MAX_NODE_OUTPUT_BYTES } = {}) {
-  installChildCleanupHandlers();
   return new Promise((done) => {
-    const detached = process.platform !== "win32";
-    const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached, env: env ?? process.env });
+    const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: env ?? process.env });
     const outDec = new StringDecoder("utf8");
     const errDec = new StringDecoder("utf8");
     let stdout = "", stderr = "";
     let outBytes = 0, errBytes = 0;
     let killTimer = null;
-    const killTree = (sig) => {
-      try {
-        if (detached && child.pid) process.kill(-child.pid, sig);
-        else child.kill(sig);
-      } catch {
-        try { child.kill(sig); } catch { /* ignore */ }
-      }
-    };
-    ACTIVE_CHILDREN.add(killTree);
     child.stdout.on("data", (d) => {
       if (outBytes < maxOutputBytes) {
         const take = d.subarray(0, maxOutputBytes - outBytes);
@@ -815,15 +810,16 @@ function runExec(program, args, { timeoutMs = 120_000, env, maxOutputBytes = MAX
       errBytes += d.length;
     });
     const timer = setTimeout(() => {
-      killTree("SIGTERM");
-      killTimer = setTimeout(() => killTree("SIGKILL"), 2000);
+      try { child.kill("SIGTERM"); } catch { /* ignore */ }
+      killTimer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* ignore */ }
+      }, 2000);
       killTimer.unref?.();
     }, timeoutMs);
     let settled = false;
     const finish = (code, extraErr = "") => {
       if (settled) return;
       settled = true;
-      ACTIVE_CHILDREN.delete(killTree);
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       stdout += outDec.end();
@@ -840,7 +836,7 @@ export function runNode(args, opts = {}) {
   return runExec(process.execPath, args, opts);
 }
 
-export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevKey, workDir }) {
+export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevKey, workDir, exec = runExec }) {
   const shim = (name) => {
     const f = join(binDir, name);
     if (!existsSync(f)) throw new Error(`${f} not found (the key-store launchers live in ~/.local/bin)`);
@@ -854,21 +850,21 @@ export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevK
       const args = [shim("parallel-secure.mjs"), "search", objective];
       for (const q of queries) args.push("-q", q);
       args.push("--json", "--max-results", String(max), "--excerpt-max-chars-total", "2000", "-o", out);
-      const r = await runNode(args, { env: utf8 });
+      const r = await exec(process.execPath, args, { env: utf8 });
       if (r.code !== 0 || !existsSync(out)) throw new Error(`Parallel search failed (exit ${r.code}): ${short(r.stderr || r.stdout)}`);
       const j = readJson(out);
       if (j.status && j.status !== "ok") throw new Error(`Parallel search status ${j.status}`);
       return (j.results ?? []).map((x) => ({ url: x.url, title: x.title ?? null }));
     },
     async balance() {
-      const r = await runNode([shim("firecrawl-secure.mjs"), "--status"]);
+      const r = await exec(process.execPath, [shim("firecrawl-secure.mjs"), "--status"]);
       return parseCredits(r.stdout + r.stderr);
     },
     ...(existsSync(localBin)
       ? {
           async scrapeLocal(url) {
             // Standalone AGPL-3.0 process boundary, offline-first (0 credits, SSRF-protected).
-            const r = await runExec(
+            const r = await exec(
               localBin,
               ["scrape", url, "--public-only", "--browser", "never", "--format", "markdown"],
               { timeoutMs: 30_000, env: { ...process.env, FIRECRAWL_CLOUD: "off" } },
