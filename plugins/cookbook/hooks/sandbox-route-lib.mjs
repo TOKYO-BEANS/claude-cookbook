@@ -388,11 +388,21 @@ function isTargetedSingleFileTest(run) {
   const args = run.words.slice(1);
   if (run.kind === "node") {
     if (!args.includes("--test")) return false;
-    const files = args.filter((a) => !a.startsWith("-") && SCRIPT.test(a) && !/[*?[\]]/.test(a));
-    return files.length === 1 && !args.some((a) => /[*?[\]]/.test(a));
+    const files = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      if (["--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-shard", "--test-concurrency", "--test-timeout", "-r", "--require", "--import", "--loader", "--conditions", "-C"].includes(a)) {
+        i += 1;
+        continue;
+      }
+      if (a.startsWith("-")) continue;
+      if (/[*?[\]]/.test(a)) return false;
+      if (SCRIPT.test(a)) files.push(a);
+    }
+    return files.length === 1;
   }
   if (run.kind === "pytest") {
-    if (args.some((a) => a === "-n" || a.startsWith("-n") && a.length > 2 && /^-n(?:\d+|auto|logical)$/.test(a) || a.startsWith("--numprocesses"))) return false;
+    if (args.some((a) => a === "-n" || /^-n=?(?:\d+|auto|logical)$/.test(a) || a.startsWith("--numprocesses"))) return false;
     const targets = [];
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];

@@ -12,12 +12,13 @@ Run with `python3 -I`, from outside the work folder (the folder holds downloaded
 """
 import html
 import json
+import math
 import pathlib
 import re
 import subprocess
 import sys
 
-TS = re.compile(r"(\d+):(\d\d):(\d\d)\.\d+ -->")
+TS = re.compile(r"(?:(\d+):)?(\d{1,2}):(\d\d)\.\d+\s*-->")
 TAG = re.compile(r"<[^>]+>")
 
 
@@ -55,7 +56,7 @@ def transcript(folder):
     for raw in vtt.read_text(encoding="utf-8").splitlines():
         m = TS.match(raw)
         if m:
-            h, mi, s = map(int, m.groups())
+            h, mi, s = int(m.group(1) or 0), int(m.group(2)), int(m.group(3))
             now = h * 3600 + mi * 60 + s
             continue
         if not raw.strip() or raw.startswith(("WEBVTT", "Kind:", "Language:")):
@@ -85,6 +86,10 @@ def transcript(folder):
 
 def sheet(video, out, start, step):
     start, step = float(start), float(step)
+    if not (math.isfinite(start) and start >= 0):
+        sys.exit("sheet: start_s must be a non-negative finite number")
+    if not (math.isfinite(step) and step > 0):
+        sys.exit("sheet: step_s must be a positive finite number")
     draw = (f"fps=1/{step},scale=640:-1,drawtext=text='%{{pts\\:hms\\:{start}}}':x=8:y=8:"
             "fontsize=22:fontcolor=yellow:box=1:boxcolor=black@0.6,tile=4x2")
     run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", str(start), "-i", video,
@@ -92,7 +97,10 @@ def sheet(video, out, start, step):
 
 
 def frame(video, out, t):
-    run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", str(float(t)), "-i", video,
+    t_val = float(t)
+    if not (math.isfinite(t_val) and t_val >= 0):
+        sys.exit("frame: t_s must be a non-negative finite number")
+    run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-ss", str(t_val), "-i", video,
          "-frames:v", "1", "-vf", "scale=1280:-1", "-q:v", "3", out])
 
 
@@ -100,8 +108,8 @@ def main(argv):
     if len(argv) < 2:
         sys.exit(__doc__)
     cmd, args = argv[1], argv[2:]
-    if cmd == "fetch" and len(args) in (2, 3):
-        fetch(args[0], args[1], "--video" in args[2:])
+    if cmd == "fetch" and (len(args) == 2 or (len(args) == 3 and args[2] == "--video")):
+        fetch(args[0], args[1], len(args) == 3)
     elif cmd == "transcript" and len(args) == 1:
         transcript(args[0])
     elif cmd == "sheet" and len(args) == 4:

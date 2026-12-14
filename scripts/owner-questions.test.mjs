@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   DONE_THRESHOLD,
   MARKER,
@@ -363,6 +364,44 @@ test("hooks.json runs the Stop hook with absolute paths and a time limit", () =>
   assert.equal(stop.command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/owner-questions.mjs"');
   assert.ok(stop.timeout > 0 && stop.timeout <= 20);
   assert.equal(hooks.SubagentStop, undefined, "never for subagents");
+});
+
+test("hooks/owner-questions.mjs entrypoint handles invalid stdin, delegated thread, and missing with-key.mjs gracefully", () => {
+  const hookScript = fileURLToPath(new URL("../plugins/cookbook/hooks/owner-questions.mjs", import.meta.url));
+  const fakeHome = mkdtempSync(join(tmpdir(), "oq-hook-spawn-"));
+  try {
+    const env = { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, CLAUDE_CODE_ENTRYPOINT: "t3-code", T3CODE_THREAD_ID: "thread:abc123" };
+    // 1. Invalid JSON stdin exits 0 silently without crashing.
+    const bad = spawnSync(process.execPath, [hookScript], { input: "{not json", env, encoding: "utf8", timeout: 10_000 });
+    assert.equal(bad.status, 0, bad.stderr);
+    assert.equal(bad.stdout, "");
+
+    // 2. Delegated task exits 0 silently.
+    const transcriptPath = join(fakeHome, "t.jsonl");
+    writeFileSync(transcriptPath, `${JSON.stringify({ type: "user", message: { content: "Check status" } })}\n`);
+    const del = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({ hook_event_name: "Stop", transcript_path: transcriptPath, last_assistant_message: "All done." }),
+      env: { ...env, T3CODE_THREAD_ID: "thread:delegated-task:xyz" },
+      encoding: "utf8",
+      timeout: 10_000,
+    });
+    assert.equal(del.status, 0, del.stderr);
+    assert.equal(del.stdout, "");
+
+    // 3. Normal CLI closing with no broker and no with-key.mjs fails open (exit 0), falls back to phrases, and logs the reason.
+    const missingKey = spawnSync(process.execPath, [hookScript], {
+      input: JSON.stringify({ hook_event_name: "Stop", transcript_path: transcriptPath, last_assistant_message: "Should we deploy Option A or Option B?" }),
+      env: { ...env, CLAUDE_CODE_ENTRYPOINT: "cli" },
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    assert.equal(missingKey.status, 0, missingKey.stderr);
+    const logPath = join(fakeHome, ".local", "share", "claude-cookbook", "owner-questions", "log.jsonl");
+    const logText = readFileSync(logPath, "utf8");
+    assert.match(logText, /with-key\.mjs not found/);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
 });
 
 test("CHOICE_PHRASES stays linear-time on many newlines and readTranscript handles spaced JSON user lines", () => {

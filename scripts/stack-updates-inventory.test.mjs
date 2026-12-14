@@ -251,6 +251,16 @@ test("findUnlisted: an ignored name clears it, and a failed `claude mcp list` is
   assert.match(unreadable.join(" "), /claude mcp list/);
 });
 
+test("findUnlisted: strips .py extension so ignored Python launchers match twin names", async () => {
+  const h = tempHome();
+  mkdirSync(join(h, ".local", "bin"), { recursive: true });
+  writeFileSync(join(h, ".local", "bin", "proton-sort.py"), "#!/usr/bin/env python3\n");
+  const cat = { version: 1, tools: [], ignored: [{ name: "proton-sort", reason: "twin launcher" }] };
+  const run = fakeRun({ claude: { code: 0, stdout: "", stderr: "" } });
+  const { items } = await findUnlisted(cat, { home: h, run });
+  assert.deepEqual(items, [], ".py launcher matched ignored base name");
+});
+
 test("command: {share} in the table argv becomes <home>/.local/share", async () => {
   const pass = join(home, ".local", "share", "proton-pass-cli", "pass-cli");
   const run = fakeRun({ [pass]: { code: 0, stdout: "Proton Pass CLI 2.7.0 (ba80a19)\n", stderr: "" } });

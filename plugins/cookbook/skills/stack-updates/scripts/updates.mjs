@@ -578,6 +578,7 @@ async function stageConnect(ctx) {
   result.unreadableSources = [...sources, ...skills.failed];
   result.paidChecks = paidNames;
   if (stampedNames.length) result.stampedChecks = stampedNames;
+  else delete result.stampedChecks;
   result.quiet = isQuiet(result);
   addStage(result, "connect");
   return { file: writeJson(ctx, "result.json", result) };

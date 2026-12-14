@@ -365,7 +365,7 @@ test("the Proton Pass CLI follows its GitHub releases, and proton.me is off the 
   const cli = catalog.tools.find((t) => t.id === "proton-pass-cli").parts.find((p) => p.name === "cli");
   assert.equal(cli.installed.kind, "command");
   assert.deepEqual(cli.feed, { kind: "github", repository: "protonpass/pass-cli" });
-  assert.ok(!CHANGELOG_HOSTS.includes("proton.me"));
+  assert.ok(!new Set(CHANGELOG_HOSTS).has("proton.me"));
 });
 
 test("a part may name where its release notes are: { kind: github, repository: owner/name } and nothing else", () => {
