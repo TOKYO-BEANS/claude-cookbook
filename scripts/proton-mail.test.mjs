@@ -79,14 +79,17 @@ out["drafts_none"] = fails(pm.drafts_folder, lines[:1])
 print(json.dumps(out))
 `;
 
+let cached;
 function run() {
+  if (cached) return cached;
   const dir = mkdtempSync(join(tmpdir(), "proton-mail-test-"));
   try {
     const file = join(dir, "t.py");
     writeFileSync(file, PY);
     const r = spawnSync("python3", ["-I", "-B", file, script], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
-    return JSON.parse(r.stdout);
+    cached = JSON.parse(r.stdout);
+    return cached;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

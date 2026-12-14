@@ -312,10 +312,11 @@ out["undo_fails"] = undo_fails_flow()
 import threading
 ps.STATE_DIR = tempfile.mkdtemp()
 order = []
+locked = threading.Event()
 def holder():
     with ps.state_lock():
-        order.append("first in"); time.sleep(0.3); order.append("first out")
-t = threading.Thread(target=holder); t.start(); time.sleep(0.1)
+        order.append("first in"); locked.set(); time.sleep(0.05); order.append("first out")
+t = threading.Thread(target=holder); t.start(); locked.wait(timeout=5)
 with ps.state_lock():
     order.append("second in")
 t.join()

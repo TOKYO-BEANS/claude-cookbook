@@ -1,8 +1,8 @@
 // The model budget: which model a thread runs on, and when a banked reset is redeemed
 // (skills/cookbook/scripts/model-budget.mjs), and the hook that tells a session.
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -704,21 +704,38 @@ test("readUsage: no sign-in, or an answer it cannot read, is an error and never 
 
 // The hook runs as its own process with a home folder of ours and a fresh cached reading,
 // so it never reaches the network. It reads the real clock, so its week ends 70 hours from now.
+const spawnAsync = (cmd, args, { input, env } = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    child.on("error", reject);
+    child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.stdin.on("error", (err) => {
+      if (err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") reject(err);
+    });
+    if (input !== undefined) child.stdin.end(input);
+    else child.stdin.end();
+  });
 const live = (opts) => raw({ ...opts, reset: Date.now() + 70 * HOUR });
-const runHook = (home, input, { cache = live(), cachedAt = Date.now(), signedIn = true, token = "tok-secret-1" } = {}) => {
+const runHook = async (home, input, { cache = live(), cachedAt = Date.now(), signedIn = true, token = "tok-secret-1" } = {}) => {
   const stateDir = join(home, ".local", "share", "model-budget");
   mkdirSync(stateDir, { recursive: true });
   if (signedIn) seedHome(home, { token, expiresAt: Date.now() + HOUR });
   else rmSync(join(home, ".claude"), { recursive: true, force: true });
   if (cache) writeFileSync(join(stateDir, "usage.json"), sealCache("tok-secret-1", { at: cachedAt, tried: cachedAt, usage: parseUsage(cache) }));
-  const run = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: "utf8", env: { ...process.env, USERPROFILE: home, HOME: home } });
+  const run = await spawnAsync(process.execPath, [HOOK], { input: JSON.stringify(input), env: { ...process.env, USERPROFILE: home, HOME: home } });
   return { ...run, context: run.stdout.trim() ? JSON.parse(run.stdout).hookSpecificOutput : null };
 };
 
-test("hook: a session start gets the advice and no usage figures, times or counts", (t) => {
+describe("hook, gate, and CLI subprocesses", { concurrency: 4 }, () => {
+test("hook: a session start gets the advice and no usage figures, times or counts", async (t) => {
   const home = tmp(t);
   const far = new Date(Date.now() + 20 * 24 * HOUR).toISOString();
-  const r = runHook(home, { hook_event_name: "SessionStart", session_id: "s-1" }, { cache: live({ grants: [grant({ id: "g9", ends_at: far })] }) });
+  const r = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-1" }, { cache: live({ grants: [grant({ id: "g9", ends_at: far })] }) });
   assert.equal(r.status, 0);
   assert.equal(r.context.hookEventName, "SessionStart");
   const text = r.context.additionalContext;
@@ -744,78 +761,86 @@ test("advice names the action only", () => {
   assert.equal(advice(pick({ week: 60, fable: 96, grants: [grant()] })), "Model budget: a banked Fable reset is worth using now: ask the owner to redeem it, and until then use Opus 5.5 high; after it, Fable 5.2 high is available for hard jobs (Opus 5.5 high for standard work).");
 });
 
-test("hook: later events are silent until the advice changes, then speak once", (t) => {
+test("hook: later events are silent until the advice changes, then speak once", async (t) => {
   const home = tmp(t);
-  runHook(home, { hook_event_name: "SessionStart", session_id: "s-2" });
-  const same = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-2" });
+  await runHook(home, { hook_event_name: "SessionStart", session_id: "s-2" });
+  const same = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-2" });
   assert.equal(same.stdout, "");
-  const changed = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-2" }, { cache: live({ week: 50, fable: 93 }) });
+  const changed = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-2" }, { cache: live({ week: 50, fable: 93 }) });
   assert.equal(changed.context.hookEventName, "PostToolUse");
   assert.match(changed.context.additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high \(switch active Fable threads to Opus\)\./);
-  const again = runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-2" }, { cache: live({ week: 50, fable: 93 }) });
+  const again = await runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-2" }, { cache: live({ week: 50, fable: 93 }) });
   assert.equal(again.stdout, "");
 });
 
-test("hook: a subagent's event is not told and does not use up the change", (t) => {
+test("hook: a subagent's event is not told and does not use up the change", async (t) => {
   const home = tmp(t);
-  runHook(home, { hook_event_name: "SessionStart", session_id: "s-6" });
+  await runHook(home, { hook_event_name: "SessionStart", session_id: "s-6" });
   const spent = live({ week: 50, fable: 93 });
-  const sub = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-6", agent_id: "a1" }, { cache: spent });
+  const sub = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-6", agent_id: "a1" }, { cache: spent });
   assert.equal(sub.stdout, "");
-  const main = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-6" }, { cache: spent });
+  const main = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-6" }, { cache: spent });
   assert.match(main.context.additionalContext, /^Model budget changed\./);
 });
 
-test("hook: a session told to use Opus until a reset is redeemed is told to stop when the limit is spent", (t) => {
+test("hook: a session told to use Opus until a reset is redeemed is told to stop when the limit is spent", async (t) => {
   const home = tmp(t);
   const far = new Date(Date.now() + 20 * 24 * HOUR).toISOString();
   const weekly = grant({ id: "w1", gives_back_weekly: false, type: "weekly", ends_at: far });
-  const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-8" }, { cache: live({ week: 96, fable: 100, grants: [weekly] }) });
+  const start = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-8" }, { cache: live({ week: 96, fable: 100, grants: [weekly] }) });
   assert.match(start.context.additionalContext, /until then use Opus 5\.5 high/);
   const spent = live({ week: 99, fable: 100, grants: [weekly] });
-  const told = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-8" }, { cache: spent });
+  const told = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-8" }, { cache: spent });
   assert.match(told.context.additionalContext, /^Model budget changed\. .*until then nothing runs: stop at a safe point/);
-  const again = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-8" }, { cache: spent });
+  const again = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-8" }, { cache: spent });
   assert.equal(again.stdout, "");
 });
 
-test("hook: when a session's saved reading goes stale it says unknown once", (t) => {
+test("hook: when a session's saved reading goes stale it says unknown once", async (t) => {
   const home = tmp(t);
-  runHook(home, { hook_event_name: "SessionStart", session_id: "s-7" });
+  await runHook(home, { hook_event_name: "SessionStart", session_id: "s-7" });
   const old = Date.now() - RULES.staleMs - 1000;
-  const stale = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-7" }, { cachedAt: old });
+  const stale = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-7" }, { cachedAt: old });
   assert.equal(stale.context.additionalContext, "Model budget: unknown. Keep this thread's model.");
-  const again = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-7" }, { cachedAt: old });
+  const again = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-7" }, { cachedAt: old });
   assert.equal(again.stdout, "");
-  const back = runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-7" });
+  const back = await runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-7" });
   assert.match(back.context.additionalContext, /^Model budget changed\. Model budget: choose by job fit/);
 });
 
-test("hook: a session it has not seen gets the line on its first event", (t) => {
+test("hook: a session it has not seen gets the line on its first event", async (t) => {
   const home = tmp(t);
-  const r = runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-3" });
+  const r = await runHook(home, { hook_event_name: "UserPromptSubmit", session_id: "s-3" });
   assert.match(r.context.additionalContext, /^Model budget: choose by job fit/);
 });
 
-test("hook: an unknown reading is said at session start and is never a change", (t) => {
+test("hook: an unknown reading is said at session start and is never a change", async (t) => {
   const home = tmp(t);
-  const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-4" }, { cache: null, signedIn: false });
+  const start = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-4" }, { cache: null, signedIn: false });
   assert.match(start.context.additionalContext, /^Model budget: unknown\. Keep this thread's model\.$/);
-  const tool = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-4" }, { cache: null });
+  const tool = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-4" }, { cache: null });
   assert.equal(tool.stdout, "");
 });
 
-test("hook: bad input ends in silence and exit code 0, and writes nothing outside its folder", (t) => {
+test("hook: bad input ends in silence and exit code 0, and writes nothing outside its folder", async (t) => {
   const home = tmp(t);
-  for (const input of [{}, { hook_event_name: "SessionStart", session_id: "../../evil" }, { hook_event_name: "Nope", session_id: "s-5" }]) {
-    const r = runHook(home, input);
+  const stateDir = join(home, ".local", "share", "model-budget");
+  mkdirSync(stateDir, { recursive: true });
+  seedHome(home, { token: "tok-secret-1", expiresAt: Date.now() + HOUR });
+  writeFileSync(join(stateDir, "usage.json"), sealCache("tok-secret-1", { at: Date.now(), tried: Date.now(), usage: parseUsage(live()) }));
+  const env = { ...process.env, USERPROFILE: home, HOME: home };
+  const badInputs = [
+    JSON.stringify({}),
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "../../evil" }),
+    JSON.stringify({ hook_event_name: "Nope", session_id: "s-5" }),
+    "not json",
+  ];
+  const results = await Promise.all(badInputs.map((input) => spawnAsync(process.execPath, [HOOK], { input, env })));
+  for (const r of results) {
     assert.equal(r.status, 0);
     assert.equal(r.stdout, "");
   }
   assert.ok(!existsSync(join(home, "evil.json")));
-  const bad = spawnSync(process.execPath, [HOOK], { input: "not json", encoding: "utf8", env: { ...process.env, USERPROFILE: home, HOME: home } });
-  assert.equal(bad.status, 0);
-  assert.equal(bad.stdout, "");
 });
 
 test("hooks.json runs the note at session start and on a prompt, and after a tool through the gate", () => {
@@ -844,70 +869,70 @@ const stubRoot = (home) => {
   writeFileSync(join(root, "hooks", "model-budget-note.mjs"), 'import { appendFileSync } from "node:fs";\nlet s = "";\nfor await (const c of process.stdin) s += c;\nappendFileSync(process.env.MB_TEST_LOG, JSON.stringify(s) + "\\n");\n');
   return root;
 };
-const runGate = (home, root, input) => {
+const runGate = async (home, root, input) => {
   const text = typeof input === "string" ? input : JSON.stringify(input);
   const log = join(home, "runs.log");
   // As hooks.json runs it: bash with the gate file and the plugin root as arguments.
-  const run = spawnSync(BASH, [GATE.replaceAll("\\", "/"), root.replaceAll("\\", "/")], { input: text, encoding: "utf8", env: { ...process.env, USERPROFILE: home, HOME: home, MB_TEST_LOG: log } });
+  const run = await spawnAsync(BASH, [GATE.replaceAll("\\", "/"), root.replaceAll("\\", "/")], { input: text, env: { ...process.env, USERPROFILE: home, HOME: home, MB_TEST_LOG: log } });
   const runs = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : [];
   return { ...run, runs };
 };
 const gateFile = (home, id) => join(home, ".local", "share", "model-budget", "sessions", `${id}.gate`);
 
-test("gate: Node starts once per five minutes per session, with the hook input whole", { skip: noBash }, (t) => {
+test("gate: Node starts once per five minutes per session, with the hook input whole", { skip: noBash }, async (t) => {
   const home = tmp(t);
   const root = stubRoot(home);
   mkdirSync(join(home, ".local", "share", "model-budget", "sessions"), { recursive: true });
   // Longer than the 1,024 characters the gate reads, with text that is not ASCII past that point.
   const input = { session_id: "s-g1", transcript_path: "C:/t.jsonl", hook_event_name: "PostToolUse", tool_name: "Bash", tool_response: `${"x".repeat(1500)} æøå “quoted” \\ end` };
-  const first = runGate(home, root, input);
+  const first = await runGate(home, root, input);
   assert.equal(first.status, 0);
   assert.deepEqual(first.runs, [JSON.stringify(input)]);
   const next = Number(readFileSync(gateFile(home, "s-g1"), "utf8"));
   assert.ok(Math.abs(next - (Date.now() / 1000 + 300)) < 30, "the gate opens again in five minutes");
-  assert.equal(runGate(home, root, input).runs.length, 1, "within the window Node does not start");
-  assert.equal(runGate(home, root, { ...input, session_id: "s-g2" }).runs.length, 2, "another session has its own gate");
+  assert.equal((await runGate(home, root, input)).runs.length, 1, "within the window Node does not start");
+  assert.equal((await runGate(home, root, { ...input, session_id: "s-g2" })).runs.length, 2, "another session has its own gate");
   writeFileSync(gateFile(home, "s-g1"), `${Math.floor(Date.now() / 1000) - 1}\n`);
-  assert.equal(runGate(home, root, input).runs.length, 3, "after the window Node starts again");
+  assert.equal((await runGate(home, root, input)).runs.length, 3, "after the window Node starts again");
   writeFileSync(gateFile(home, "s-g1"), `${Math.floor(Date.now() / 1000) + 3600}\n`);
-  assert.equal(runGate(home, root, input).runs.length, 4, "a gate more than one window ahead counts as none");
+  assert.equal((await runGate(home, root, input)).runs.length, 4, "a gate more than one window ahead counts as none");
   writeFileSync(gateFile(home, "s-g1"), "not a time\n");
-  assert.equal(runGate(home, root, input).runs.length, 5, "an unreadable gate starts Node");
+  assert.equal((await runGate(home, root, input)).runs.length, 5, "an unreadable gate starts Node");
   // Review of #130: a leading zero would be octal to bash ("08" fails), so it counts as no gate.
   writeFileSync(gateFile(home, "s-g1"), "08\n");
-  const octal = runGate(home, root, input);
+  const octal = await runGate(home, root, input);
   assert.equal(octal.runs.length, 6, "a gate with a leading zero starts Node");
   assert.equal(octal.stderr, "");
   assert.match(readFileSync(gateFile(home, "s-g1"), "utf8"), /^[1-9]\d+\n$/, "and is written again");
 });
 
-test("gate: an agent_id inside a main session's tool input is not a subagent", { skip: noBash }, (t) => {
+test("gate: an agent_id inside a main session's tool input is not a subagent", { skip: noBash }, async (t) => {
   const home = tmp(t);
   const root = stubRoot(home);
   const input = { session_id: "s-g6", transcript_path: "C:/t.jsonl", hook_event_name: "PostToolUse", tool_name: "mcp__x__send", tool_input: { agent_id: "worker-1" } };
-  assert.equal(runGate(home, root, input).runs.length, 1);
+  assert.equal((await runGate(home, root, input)).runs.length, 1);
 });
 
-test("gate: a subagent's tool call starts no Node; without a session id or a state folder, Node starts", { skip: noBash }, (t) => {
+test("gate: a subagent's tool call starts no Node; without a session id or a state folder, Node starts", { skip: noBash }, async (t) => {
   const home = tmp(t);
   const root = stubRoot(home);
-  const sub = runGate(home, root, { session_id: "s-g3", transcript_path: "C:/t.jsonl", agent_id: "a1", agent_type: "general-purpose", hook_event_name: "PostToolUse" });
+  const sub = await runGate(home, root, { session_id: "s-g3", transcript_path: "C:/t.jsonl", agent_id: "a1", agent_type: "general-purpose", hook_event_name: "PostToolUse" });
   assert.equal(sub.status, 0);
   assert.deepEqual(sub.runs, []);
   // No state folder yet: the gate cannot be written, so every call starts Node until the note makes the folder.
   const main = { session_id: "s-g3", hook_event_name: "PostToolUse", tool_name: "Read" };
-  assert.equal(runGate(home, root, main).runs.length, 1);
-  assert.equal(runGate(home, root, main).runs.length, 2);
+  assert.equal((await runGate(home, root, main)).runs.length, 1);
+  assert.equal((await runGate(home, root, main)).runs.length, 2);
   assert.ok(!existsSync(gateFile(home, "s-g3")));
   // With the folder there, a gate could be written: an input whose session id the gate does not
   // accept still starts Node every time and writes no gate (review of #130: on Windows a path
   // through a missing folder resolves by text, so `sessions/../evil.gate` would land beside it).
   const sessions = join(home, ".local", "share", "model-budget", "sessions");
   mkdirSync(sessions, { recursive: true });
-  let n = runGate(home, root, main).runs.length;
+  let n = (await runGate(home, root, main)).runs.length;
   for (const odd of [{ hook_event_name: "PostToolUse", session_id: "s-g4" }, { session_id: "../evil", hook_event_name: "PostToolUse" }, "not json"]) {
     for (let i = 0; i < 2; i++) {
-      const r = runGate(home, root, odd);
+      const r = await runGate(home, root, odd);
       assert.equal(r.runs.length, n + 1, `no gate for ${JSON.stringify(odd)}`);
       n = r.runs.length;
     }
@@ -916,18 +941,18 @@ test("gate: a subagent's tool call starts no Node; without a session id or a sta
   assert.ok(!existsSync(join(home, ".local", "share", "model-budget", "evil.gate")));
 });
 
-test("note: a session start removes session and gate files older than 14 days, and keeps fresh ones", (t) => {
+test("note: a session start removes session and gate files older than 14 days, and keeps fresh ones", async (t) => {
   const home = tmp(t);
   const sessions = join(home, ".local", "share", "model-budget", "sessions");
   mkdirSync(sessions, { recursive: true });
   const old = (Date.now() - 15 * 24 * HOUR) / 1000;
   for (const name of ["old.json", "old.gate", "fresh.json", "fresh.gate", "keep.txt"]) writeFileSync(join(sessions, name), "0\n");
   for (const name of ["old.json", "old.gate", "keep.txt"]) utimesSync(join(sessions, name), old, old);
-  assert.equal(runHook(home, { hook_event_name: "SessionStart", session_id: "s-c1" }).status, 0);
+  assert.equal((await runHook(home, { hook_event_name: "SessionStart", session_id: "s-c1" })).status, 0);
   assert.deepEqual(readdirSync(sessions).sort(), ["fresh.gate", "fresh.json", "keep.txt", "s-c1.json"]);
 });
 
-test("gate: with the real note, a tool call after the window hears a changed advice", { skip: noBash }, (t) => {
+test("gate: with the real note, a tool call after the window hears a changed advice", { skip: noBash }, async (t) => {
   const home = tmp(t);
   const root = fileURLToPath(new URL("../plugins/cookbook", import.meta.url));
   const input = { session_id: "s-g5", hook_event_name: "PostToolUse", tool_name: "Bash" };
@@ -939,28 +964,31 @@ test("gate: with the real note, a tool call after the window hears a changed adv
   };
   seedCache();
   const context = (r) => (r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
-  assert.match(context(runGate(home, root, input)), /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\./);
-  assert.equal(context(runGate(home, root, input)), "", "same advice: silent, and the gate is now set");
+  assert.match(context(await runGate(home, root, input)), /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\./);
+  assert.equal(context(await runGate(home, root, input)), "", "same advice: silent, and the gate is now set");
   seedCache({ week: 50, fable: 93 });
-  assert.equal(context(runGate(home, root, input)), "", "inside the window the change waits");
+  assert.equal(context(await runGate(home, root, input)), "", "inside the window the change waits");
   writeFileSync(gateFile(home, "s-g5"), "0\n");
-  assert.match(context(runGate(home, root, input)), /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
+  assert.match(context(await runGate(home, root, input)), /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
 });
 
-test("the script prints the line, and --json the reading and the decision", (t) => {
+test("the script prints the line, and --json the reading and the decision", async (t) => {
   const home = tmp(t);
   const stateDir = join(home, ".local", "share", "model-budget");
   mkdirSync(stateDir, { recursive: true });
   seedHome(home);
   writeFileSync(join(stateDir, "usage.json"), sealCache("tok-secret-1", { at: Date.now(), tried: Date.now(), usage: parseUsage(live()) }));
   const env = { ...process.env, USERPROFILE: home, HOME: home };
-  const plain = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env });
+  const [plain, jsonRes, none] = await Promise.all([
+    spawnAsync(process.execPath, [SCRIPT], { env }),
+    spawnAsync(process.execPath, [SCRIPT, "--json"], { env }),
+    spawnAsync(process.execPath, [SCRIPT], { env: { ...env, USERPROFILE: join(home, "empty"), HOME: join(home, "empty") } }),
+  ]);
   assert.equal(plain.status, 0);
   assert.match(plain.stdout, /^Model budget \(/);
-  const json = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env }).stdout);
+  const json = JSON.parse(jsonRes.stdout);
   assert.equal(json.usage.week.used, 37);
   assert.ok(["fable", "opus", "wait"].includes(json.decision.model));
-  const none = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env: { ...env, USERPROFILE: join(home, "empty"), HOME: join(home, "empty") } });
   assert.equal(none.status, 1);
   assert.match(none.stdout, /^Model budget: unknown/);
 });
@@ -973,45 +1001,48 @@ const seedMark = (home, token = "tok-secret-1") => {
 };
 
 // As in normal running: the session start's own read was just answered 429, so nothing here reaches the network.
-test("hook: with its own read refused, T3 Code's saved reading gives every event the advice and no figures", (t) => {
+test("hook: with its own read refused, T3 Code's saved reading gives every event the advice and no figures", async (t) => {
   const home = tmp(t);
   seedHome(home, { expiresAt: Date.now() + HOUR });
   const stateDir = seedMark(home);
   const saved = (fable) => seedT3(home, t3({ fable, checkedAt: Date.now() - 60000, reset: Date.now() + 70 * HOUR }));
   saved(59);
-  const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-9" }, { cache: null });
+  const start = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-9" }, { cache: null });
   assert.match(start.context.additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   saved(95);
-  const tool = runHook(home, { hook_event_name: "PostToolUse", session_id: "s-9" }, { cache: null });
+  const tool = await runHook(home, { hook_event_name: "PostToolUse", session_id: "s-9" }, { cache: null });
   assert.match(tool.context.additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
   for (const r of [start, tool]) assert.doesNotMatch(r.context.additionalContext, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
   assert.deepEqual(readdirSync(stateDir), ["sessions", "usage-tried.json"], "nothing was read over the network or saved");
 });
 
-test("the script says when the line comes from T3 Code's saved reading", (t) => {
+test("the script says when the line comes from T3 Code's saved reading", async (t) => {
   const home = tmp(t);
   seedHome(home);
   seedMark(home);
   seedT3(home, t3({ checkedAt: Date.now() - 60000, reset: Date.now() + 70 * HOUR }));
   const env = { ...process.env, USERPROFILE: home, HOME: home };
-  const plain = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env });
+  const [plain, jsonRes] = await Promise.all([
+    spawnAsync(process.execPath, [SCRIPT], { env }),
+    spawnAsync(process.execPath, [SCRIPT, "--json"], { env }),
+  ]);
   assert.equal(plain.status, 0);
   assert.match(plain.stdout, /^Model budget \(.*week 43% used, Fable 69% of its share.* Source: T3 Code's saved reading\.\n$/);
-  assert.equal(JSON.parse(spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env }).stdout).source, "t3");
+  assert.equal(JSON.parse(jsonRes.stdout).source, "t3");
 });
 
-test("hook: the reset list coming and going in T3 Code's file changes nothing a session is told", (t) => {
+test("hook: the reset list coming and going in T3 Code's file changes nothing a session is told", async (t) => {
   const home = tmp(t);
   seedHome(home, { expiresAt: Date.now() + HOUR });
   const stateDir = seedMark(home);
   const saved = (options) => seedT3(home, t3({ fable: 80, options, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
   saved([option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() })]);
-  const start = runHook(home, { hook_event_name: "SessionStart", session_id: "s-10" }, { cache: null });
+  const start = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-10" }, { cache: null });
   assert.match(start.context.additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   assert.doesNotMatch(start.context.additionalContext, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3|g1/);
   for (const options of [null, [option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() })], null, null]) {
     saved(options);
-    for (const event of ["UserPromptSubmit", "PostToolUse"]) assert.equal(runHook(home, { hook_event_name: event, session_id: "s-10" }, { cache: null }).context, null, "silent: the session keeps its advice");
+    for (const event of ["UserPromptSubmit", "PostToolUse"]) assert.equal((await runHook(home, { hook_event_name: event, session_id: "s-10" }, { cache: null })).context, null, "silent: the session keeps its advice");
   }
   assert.deepEqual(readdirSync(stateDir).sort(), ["sessions", "usage-tried.json"], "the list is saved nowhere, no figure is saved and nothing was read over the network");
   // The session's file holds what was said and since when the list is missing: no list, no figure.
@@ -1020,93 +1051,96 @@ test("hook: the reset list coming and going in T3 Code's file changes nothing a 
   assert.deepEqual([session.key, session.resets, typeof session.lostAt], ["opus||||fable-ok", false, "number"]);
 });
 
-test("hook: a change of advice that comes while T3 Code's file has no list waits for the list, for an hour at most", (t) => {
+test("hook: a change of advice that comes while T3 Code's file has no list waits for the list, for an hour at most", async (t) => {
   const home = tmp(t);
   const stateDir = seedMark(home);
   const fableReset = () => [option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() })];
   const saved = (options, fable = 80) => seedT3(home, t3({ fable, options, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
-  const event = (name) => runHook(home, { hook_event_name: name, session_id: "s-11" }, { cache: null }).context;
+  const event = async (name) => (await runHook(home, { hook_event_name: name, session_id: "s-11" }, { cache: null })).context;
   const session = join(stateDir, "sessions", "s-11.json");
   const missingFor = (ms) => writeFileSync(session, JSON.stringify({ ...JSON.parse(readFileSync(session, "utf8")), lostAt: Date.now() - ms }));
   saved(fableReset());
-  assert.match(event("SessionStart").additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
+  assert.match((await event("SessionStart")).additionalContext, /^Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   // T3 Code's own read was refused: its file has no list. Without the list the Fable guardrail trips;
   // the session is not told, and keeps the advice it has.
   saved(null);
-  assert.equal(event("PostToolUse"), null);
-  assert.equal(event("UserPromptSubmit"), null);
+  assert.equal(await event("PostToolUse"), null);
+  assert.equal(await event("UserPromptSubmit"), null);
   assert.equal(typeof JSON.parse(readFileSync(session, "utf8")).lostAt, "number");
   // Still so after ten minutes without the list (seen on 16 November 2026), and after 59.
   for (const minutes of [10, 59]) {
     missingFor(minutes * 60000);
-    assert.equal(event("PostToolUse"), null, `${minutes} minutes without the list`);
+    assert.equal(await event("PostToolUse"), null, `${minutes} minutes without the list`);
   }
   // The list is back in T3 Code's file: nothing changed, nothing is said.
   saved(fableReset());
-  assert.equal(event("PostToolUse"), null);
+  assert.equal(await event("PostToolUse"), null);
   assert.equal(JSON.parse(readFileSync(session, "utf8")).lostAt, undefined);
   // A list that stays away for an hour is "not read", and the change is said.
   saved(null);
-  assert.equal(event("PostToolUse"), null);
+  assert.equal(await event("PostToolUse"), null);
   missingFor(HOUR + 1000);
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
+  assert.match((await event("PostToolUse")).additionalContext, /^Model budget changed\. Model budget: Fable guardrail active — use Opus 5\.5 high/);
   // A change that comes with the list is said at once; a spent limit is never held back, and neither is a session start.
   saved(fableReset());
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
+  assert.match((await event("PostToolUse")).additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   seedT3(home, t3({ week: 100, fable: 100, options: null, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: nothing left until the reset\. /);
+  assert.match((await event("PostToolUse")).additionalContext, /^Model budget changed\. Model budget: nothing left until the reset\. /);
   saved(fableReset());
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
+  assert.match((await event("PostToolUse")).additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /);
   saved(null);
-  assert.equal(event("PostToolUse"), null);
+  assert.equal(await event("PostToolUse"), null);
   seedMark(home); // a session start may read over the network: its read was just refused
-  assert.match(event("SessionStart").additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high/);
+  assert.match((await event("SessionStart")).additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high/);
   assert.deepEqual(readdirSync(stateDir).sort(), ["sessions", "usage-tried.json"]);
 });
 
-test("hook: a session that started without the list is held back too, once the list has come", (t) => {
+test("hook: a session that started without the list is held back too, once the list has come", async (t) => {
   const home = tmp(t);
   const stateDir = seedMark(home);
   const fableReset = () => [option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() })];
   const saved = (options, fable) => seedT3(home, t3({ fable, options, checkedAt: Date.now() - 1000, reset: Date.now() + 70 * HOUR }));
-  const event = (name) => runHook(home, { hook_event_name: name, session_id: "s-12" }, { cache: null }).context;
+  const event = async (name) => (await runHook(home, { hook_event_name: name, session_id: "s-12" }, { cache: null })).context;
   const state = () => JSON.parse(readFileSync(join(stateDir, "sessions", "s-12.json"), "utf8"));
   // Fable ahead of pace and no list in T3 Code's file: Fable guardrail active, and a session that never saw the list is not held back.
   saved(null, 80);
-  assert.match(event("SessionStart").additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high/);
+  assert.match((await event("SessionStart")).additionalContext, /^Model budget: Fable guardrail active — use Opus 5\.5 high/);
   assert.deepEqual([state().resets, state().lostAt], [false, undefined]);
   saved(null, 59);
-  assert.match(event("PostToolUse").additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /, "a change from the figures alone is said at once");
+  assert.match((await event("PostToolUse")).additionalContext, /^Model budget changed\. Model budget: choose by job fit — Opus 5\.5 high for standard work or Fable 5\.2 high for hard jobs\. /, "a change from the figures alone is said at once");
   saved(fableReset(), 59);
-  assert.equal(event("PostToolUse"), null, "the list came and the advice is the same: nothing is said");
+  assert.equal(await event("PostToolUse"), null, "the list came and the advice is the same: nothing is said");
   assert.equal(state().resets, true, "but the session now knows the list");
   // Fable moves ahead of pace: only the banked Fable reset keeps the advice on Fable.
   saved(fableReset(), 80);
-  assert.equal(event("PostToolUse"), null);
+  assert.equal(await event("PostToolUse"), null);
   saved(null, 80);
-  assert.equal(event("PostToolUse"), null, "held back: the list is missing for under an hour");
+  assert.equal(await event("PostToolUse"), null, "held back: the list is missing for under an hour");
   assert.deepEqual([state().resets, typeof state().lostAt], [false, "number"]);
   saved(fableReset(), 80);
-  assert.equal(event("UserPromptSubmit"), null);
+  assert.equal(await event("UserPromptSubmit"), null);
   assert.deepEqual([state().resets, state().lostAt], [true, undefined]);
   // The list goes missing while the advice is the same, and the advice changes later in the same gap: held back as well.
   saved(null, 59);
-  assert.equal(event("PostToolUse"), null);
+  assert.equal(await event("PostToolUse"), null);
   assert.deepEqual([state().resets, typeof state().lostAt], [false, "number"]);
   saved(null, 80);
-  assert.equal(event("PostToolUse"), null, "the gap began under an hour ago");
+  assert.equal(await event("PostToolUse"), null, "the gap began under an hour ago");
 });
 
-test("the script says that the banked resets are T3 Code's list", (t) => {
+test("the script says that the banked resets are T3 Code's list", async (t) => {
   const home = tmp(t);
   seedHome(home);
   seedMark(home);
   seedT3(home, t3({ options: [option({ expiresAt: new Date(Date.now() + 20 * 24 * HOUR).toISOString() }), option({ creditId: "w1", label: "Weekly reset", expiresAt: undefined })], checkedAt: Date.now() - 60000, reset: Date.now() + 70 * HOUR }));
   const env = { ...process.env, USERPROFILE: home, HOME: home };
-  const plain = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env });
+  const [plain, jsonRes] = await Promise.all([
+    spawnAsync(process.execPath, [SCRIPT], { env }),
+    spawnAsync(process.execPath, [SCRIPT, "--json"], { env }),
+  ]);
   assert.equal(plain.status, 0);
   assert.match(plain.stdout, / Banked resets: 1 Fable \(expires \d{1,2} \w{3}\), 1 weekly\. Source: T3 Code's saved reading\. The banked resets are T3 Code's list, as its file shows it now\.\n$/);
-  const json = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env }).stdout);
+  const json = JSON.parse(jsonRes.stdout);
   assert.deepEqual([json.usage.resetsRead, json.usage.grants.map((g) => g.kind), typeof json.resetsSeen], [true, ["fable", "weekly"], "number"]);
 });
 
@@ -1440,7 +1474,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
 
   // Fresh antigravity.json + drained Claude -> CLI --json and hook both recommend Gemini 5 Neon high
   const env = { ...process.env, USERPROFILE: home, HOME: home };
-  const cli = spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env });
+  const cli = await spawnAsync(process.execPath, [SCRIPT, "--json"], { env });
   assert.equal(cli.status, 0);
   const parsed = JSON.parse(cli.stdout);
   assert.equal(parsed.decision.model, "gemini");
@@ -1449,7 +1483,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   assert.equal(parsed.models.opus.model, "claude-opus-5-6");
 
   // Hook emits failover advice with no figures/times and saves nothing extra in stateDir
-  const hook = runHook(home, { hook_event_name: "SessionStart", session_id: "s-failover" }, { cache: null });
+  const hook = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-failover" }, { cache: null });
   assert.match(hook.context.additionalContext, /^Model budget: Claude is spent; fail over to Gemini 5 Neon high on TOKYO-BEANS\/\* repos via t3_thread_launch/);
   assert.doesNotMatch(hook.context.additionalContext, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
   assert.deepEqual(readdirSync(stateDir).sort(), ["sessions", "usage-tried.json"]);
@@ -1467,7 +1501,10 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   const noClaudeHome = tmp(t);
   seedAg(noClaudeHome, ag({ session: 5, week: 10, checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR }));
   const noClaudeEnv = { ...process.env, USERPROFILE: noClaudeHome, HOME: noClaudeHome };
-  const noClaude = spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env: noClaudeEnv });
+  const [noClaude, noClaudePlain] = await Promise.all([
+    spawnAsync(process.execPath, [SCRIPT, "--json"], { env: noClaudeEnv }),
+    spawnAsync(process.execPath, [SCRIPT], { env: noClaudeEnv }),
+  ]);
   assert.equal(noClaude.status, 1);
   const noClaudeJson = JSON.parse(noClaude.stdout);
   assert.equal(noClaudeJson.geminiStatus.available, true);
@@ -1476,7 +1513,6 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   assert.equal(noClaudeJson.byFit.standard, null, "standard fit never silently hands back a Gemini target when Claude is unknown");
   assert.equal(noClaudeJson.byFit.hard, null, "hard fit never silently hands back a Gemini target when Claude is unknown");
   assert.equal(noClaudeJson.byFit.neon.model, "gemini-4-neon");
-  const noClaudePlain = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", env: noClaudeEnv });
   assert.equal(noClaudePlain.status, 1);
   assert.match(noClaudePlain.stdout, /Gemini available: use Gemini 4 Neon high on TOKYO-BEANS\/\* repos\./);
   assert.equal(unknownLine("err"), "Model budget: unknown (err). Keep this thread's model.");
@@ -1508,20 +1544,20 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
     seedAg(trHome, ag({ checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR, ...gOpts }));
   };
   setTr({ week: 70, fable: 20 }, { session: 10, week: 20 });
-  const s1 = runHook(trHome, { hook_event_name: "SessionStart", session_id: "s-tr" }, { cache: null });
+  const s1 = await runHook(trHome, { hook_event_name: "SessionStart", session_id: "s-tr" }, { cache: null });
   assert.match(s1.context.additionalContext, /^Model budget: Fable guardrail active — use Gemini 4 Neon high for everyday TOKYO-BEANS\/\* work or Opus 5\.5 high for Claude work \(switch active Fable threads to Opus\)\./);
   setTr({ week: 99, fable: 100 }, { session: 10, week: 20 });
-  const s2 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
+  const s2 = await runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
   assert.match(s2.context.additionalContext, /^Model budget changed\. Model budget: Claude is spent; fail over to Gemini 4 Neon high/);
   setTr({ week: 99, fable: 100 }, { session: 100, week: 20 });
-  const s3 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
+  const s3 = await runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
   assert.match(s3.context.additionalContext, /^Model budget changed\. Model budget: both Claude and Gemini are spent until the reset\./);
   setTr({ week: 70, fable: 20 }, { session: 100, week: 20 });
-  const s4 = runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
+  const s4 = await runHook(trHome, { hook_event_name: "PostToolUse", session_id: "s-tr" }, { cache: null });
   assert.match(s4.context.additionalContext, /^Model budget changed\. Model budget: Gemini is spent and Fable guardrail active — use Opus 5\.5 high\./);
 });
 
-test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and invalid --fit rejection", (t) => {
+test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and invalid --fit rejection", async (t) => {
   assert.deepEqual(FITS, ["standard", "hard", "neon"]);
   const gemOk = parseAntigravity(ag({ session: 15, week: 30 }), NOW).usage;
   const gemSpent = parseAntigravity(ag({ session: 100, week: 30, sessionReset: NOW + 2 * HOUR }), NOW).usage;
@@ -1587,11 +1623,11 @@ test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and in
   seedMark(slugHome);
   const nowSlug = Date.now();
   seedT3(slugHome, { ...t3({ week: 70, fable: 20, checkedAt: nowSlug - 60000, reset: nowSlug + 70 * HOUR }), models: [{ slug: "claude-opus-5-5" }, { slug: "claude-fable-5-2" }] });
-  const slugStart = runHook(slugHome, { hook_event_name: "SessionStart", session_id: "s-slug" }, { cache: null });
+  const slugStart = await runHook(slugHome, { hook_event_name: "SessionStart", session_id: "s-slug" }, { cache: null });
   assert.match(slugStart.context.additionalContext, /Fable guardrail active — use Opus 5\.5 high/);
   // Fable sibling bumps to 5.3 while Fable is capped (unmentioned in advice) -> silent
   seedT3(slugHome, { ...t3({ week: 70, fable: 20, checkedAt: nowSlug - 50000, reset: nowSlug + 70 * HOUR }), models: [{ slug: "claude-opus-5-5" }, { slug: "claude-fable-5-3" }] });
-  assert.equal(runHook(slugHome, { hook_event_name: "PostToolUse", session_id: "s-slug" }, { cache: null }).context, null);
+  assert.equal((await runHook(slugHome, { hook_event_name: "PostToolUse", session_id: "s-slug" }, { cache: null })).context, null);
 
   // Invalid fit throws in API and exits 1 in CLI
   assert.throws(() => decide(usage(), NOW, { fit: "sonnet" }), /invalid fit/);
@@ -1604,20 +1640,26 @@ test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and in
   seedAg(home, ag({ session: 15, week: 30, checkedAt: now - 60000, sessionReset: now + 3 * HOUR, weekReset: now + 70 * HOUR }));
   const env = { ...process.env, USERPROFILE: home, HOME: home };
 
-  const hardCli = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--fit", "hard", "--json"], { encoding: "utf8", env }).stdout);
+  const [hardRes, neonRes, stdRes, badCli] = await Promise.all([
+    spawnAsync(process.execPath, [SCRIPT, "--fit", "hard", "--json"], { env }),
+    spawnAsync(process.execPath, [SCRIPT, "--fit=neon", "--json"], { env }),
+    spawnAsync(process.execPath, [SCRIPT, "--json"], { env }),
+    spawnAsync(process.execPath, [SCRIPT, "--fit", "fast", "--json"], { env }),
+  ]);
+  const hardCli = JSON.parse(hardRes.stdout);
   assert.equal(hardCli.decision.model, "fable");
   assert.equal(hardCli.decision.target.model, "claude-fable-5-2");
 
-  const neonCli = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--fit=neon", "--json"], { encoding: "utf8", env }).stdout);
+  const neonCli = JSON.parse(neonRes.stdout);
   assert.equal(neonCli.decision.model, "gemini");
   assert.equal(neonCli.decision.target.model, "gemini-4-neon");
 
-  const stdCli = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--json"], { encoding: "utf8", env }).stdout);
+  const stdCli = JSON.parse(stdRes.stdout);
   assert.equal(stdCli.decision.model, "opus");
   assert.equal(stdCli.decision.byFit.hard.model, "claude-fable-5-2");
   assert.equal(stdCli.decision.byFit.neon.model, "gemini-4-neon");
 
-  const badCli = spawnSync(process.execPath, [SCRIPT, "--fit", "fast", "--json"], { encoding: "utf8", env });
   assert.equal(badCli.status, 1);
   assert.match(badCli.stderr, /invalid --fit/);
+});
 });
