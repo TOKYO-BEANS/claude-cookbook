@@ -80,6 +80,21 @@ export function isUsableLocalMarkdown(md) {
   return words.length >= 40;
 }
 
+export function isPublicHttpUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return false;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!host || !host.includes(".")) return false;
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".arpa")) return false;
+    // Reject all IPv4 and IPv6 literals (including loopback, RFC1918, link-local/cloud metadata 169.254.169.254, and decimal/hex IP forms).
+    if (/^[0-9.]+$/.test(host) || /^0x[0-9a-f]+$/i.test(host) || host.includes(":")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function normalizeUrl(rawUrl) {
   try {
     const u = new URL(String(rawUrl));
@@ -395,12 +410,12 @@ export async function fetchStage(manifest, outDir, providers, opts) {
     remaining.push(p);
   }
 
-  // 2. Try zero-credit local-first scraper (`firecrawl-local`) on non-PDF HTML URLs before touching cloud credits.
+  // 2. Try zero-credit local-first scraper (`firecrawl-local`) on public non-PDF HTML URLs before touching cloud credits.
   const cloudTodo = [];
-  if (typeof providers.scrapeLocal === "function") {
+  if (opts.localScrape !== false && typeof providers.scrapeLocal === "function") {
     const localCandidates = [];
     for (const p of remaining) {
-      if (isPdfUrl(p.url)) cloudTodo.push(p);
+      if (isPdfUrl(p.url) || !isPublicHttpUrl(p.url)) cloudTodo.push(p);
       else localCandidates.push(p);
     }
     await pool(localCandidates, opts.scrapeConcurrency ?? DEFAULTS.scrapeConcurrency, async (p) => {
@@ -943,6 +958,7 @@ export function parseArgs(argv) {
     else if (a === "--cache-dir") o.cacheDir = v();
     else if (a === "--scrape-cache-dir") o.scrapeCacheDir = v();
     else if (a === "--no-scrape-cache") o.noScrapeCache = true;
+    else if (a === "--no-local-scrape") o.noLocalScrape = true;
     else if (a === "--early-stop") o.earlyStop = true;
     else if (a === "--labels") o.labels = v();
     else o.positional = [...(o.positional ?? []), a];
@@ -987,6 +1003,7 @@ export async function main(argv, { providers, log = console.log } = {}) {
     scrapeCacheDir: o.noScrapeCache
       ? null
       : (o.scrapeCacheDir ?? (o.cacheDir ? join(o.cacheDir, "scrape") : join(DEFAULTS.home, "scrape-cache"))),
+    localScrape: !o.noLocalScrape,
     earlyStop: Boolean(o.earlyStop),
   };
   let m = existsSync(manifestFile) && !stages.includes("search") ? readJson(manifestFile) : null;

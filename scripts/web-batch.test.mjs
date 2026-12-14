@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   CHUNK_CHARS, MAX_CHUNKS, QUESTIONS, THRESHOLDS,
-  cacheKey, callJev, chunkText, classifyScrapeError, fetchStage, isUsableLocalMarkdown, jevBody, judgeStage, jevWorker, main, normalizeUrl, parseArgs,
+  cacheKey, callJev, chunkText, classifyScrapeError, fetchStage, isPublicHttpUrl, isUsableLocalMarkdown, jevBody, judgeStage, jevWorker, main, normalizeUrl, parseArgs,
   parseCredits, planCost, rankChunksForQuery, realProviders, renderReport, route, runNode, scoreRun, searchStage,
 } from "../plugins/cookbook/skills/cookbook/scripts/web-batch.mjs";
 
@@ -645,7 +645,38 @@ test("cost cuts: URL normalization, local-first firecrawl-local + TTL cache, two
   }
 });
 
-test("isUsableLocalMarkdown, runNode timeout/output cap, and realProviders.scrapeLocal JSON shapes", async () => {
+test("isPublicHttpUrl SSRF guard, isUsableLocalMarkdown, runNode timeout/output cap, and realProviders.scrapeLocal JSON shapes", async () => {
+  for (const bad of [
+    "http://localhost/admin",
+    "http://127.0.0.1:8080/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.1/",
+    "http://192.168.1.1/",
+    "http://[::1]/",
+    "http://printer.local/",
+    "http://service.internal/",
+    "http://intranet/",
+    "file:///etc/passwd",
+  ]) {
+    assert.equal(isPublicHttpUrl(bad), false, bad);
+  }
+  assert.equal(isPublicHttpUrl("https://docs.example.com/guide"), true);
+
+  // fetchStage never passes private/loopback/IP-literal URLs to providers.scrapeLocal.
+  const ssrfDir = tmp();
+  try {
+    const localSeen = [];
+    const ssrfMan = { question: QUESTION, queries: [], pages: [{ i: 0, url: "http://169.254.169.254/latest/meta-data/", status: "pending" }] };
+    await fetchStage(ssrfMan, ssrfDir, {
+      async balance() { return { remaining: 50, total: 100 }; },
+      async scrapeLocal(u) { localSeen.push(u); return { ok: true, markdown: "x".repeat(500), metadata: {} }; },
+      async scrape() { return { ok: false, kind: "failed", error: "blocked" }; },
+    }, { maxCredits: 5, pdfPages: 3 });
+    assert.deepEqual(localSeen, [], "scrapeLocal must never be called for non-public/IP-literal URLs");
+  } finally {
+    rmSync(ssrfDir, { recursive: true, force: true });
+  }
+
   assert.equal(isUsableLocalMarkdown("Just a moment... Checking your browser. Please enable JavaScript. ".repeat(10)), false);
   assert.equal(isUsableLocalMarkdown("[Home](https://a.test) [Docs](https://a.test/docs) ".repeat(30)), false);
   assert.equal(isUsableLocalMarkdown("Node.js ships a built-in test runner that executes unit and integration suites cleanly. ".repeat(8)), true);

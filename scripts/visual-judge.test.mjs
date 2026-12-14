@@ -1852,6 +1852,18 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
     assert.equal(omittedGate.ok, true);
     assert.equal(omittedGate.primaryModel, DEFAULT_MODELS.fable.model, "Claude stays primary when recordedJudgeProviders is omitted");
 
+    // When recordedJudgeProviders explicitly includes "gemini" and BOTH Claude/Fable and Gemini have capacity,
+    // Gemini Neon leads as primary and non-author Claude flagship (Fable) is failover.
+    const bothRecorded = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: bothOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude", "gemini"],
+    });
+    assert.equal(bothRecorded.ok, true);
+    assert.equal(bothRecorded.primaryModel, DEFAULT_MODELS.gemini.model, "Gemini Neon leads when recorded gate includes gemini");
+    assert.equal(bothRecorded.failoverModel, DEFAULT_MODELS.fable.model, "Fable is cross-provider failover when available");
+
     // 2. When recorded gate is Claude-only and Fable guardrail is active with Opus builder -> refuses instead of burning guarded Fable.
     const claudeOnlyGuarded = planVisualJudgeModels({
       builderModel: "claude-opus-5-5",
