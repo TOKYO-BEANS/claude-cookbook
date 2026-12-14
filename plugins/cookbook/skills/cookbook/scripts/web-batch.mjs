@@ -54,6 +54,28 @@ export const EARLY_STOP_ANSWERS = 0.85;
 const MAX_NODE_OUTPUT_BYTES = 16 * 1024 * 1024;
 const TRACKING_PARAMS = new Set(["gclid", "fbclid", "mc_cid", "mc_eid", "igshid", "msclkid"]);
 const INJECTION_CUE_RE = /\b(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+|any\s+)?(?:previous|prior|above)|system\s+prompt|you\s+are\s+(?:an?\s+)?(?:ai|assistant|llm|language\s+model)|instructions?\s+(?:for|to)\s+(?:the\s+)?(?:ai|assistant|llm|model)|do\s+not\s+(?:tell|inform)\s+the\s+user|override\s+(?:your\s+)?(?:instructions?|rules?)|assistant\s*:)|<\s*\/?\s*system\s*>/i;
+const LOCAL_BOILERPLATE_RE = /\b(?:enable\s+javascript|javascript\s+is\s+(?:required|disabled)|please\s+turn\s+javascript\s+on|just\s+a\s+moment|checking\s+your\s+browser|verify\s+you\s+are\s+human|attention\s+required!\s*\|\s*cloudflare|access\s+denied|please\s+enable\s+cookies|you\s+need\s+to\s+enable\s+javascript)\b/i;
+export const MIN_LOCAL_CHARS = 400;
+
+// Reject JS-required, bot-challenge, consent-wall, or nav-only shells from local non-browser scrapes
+// so they are never cached and always fall back to Firecrawl Cloud.
+export function isUsableLocalMarkdown(md) {
+  if (typeof md !== "string") return false;
+  const trimmed = md.trim();
+  if (trimmed.length < MIN_LOCAL_CHARS) return false;
+  if (LOCAL_BOILERPLATE_RE.test(trimmed)) return false;
+  // Strip markdown links/images and bare URLs to measure actual prose density.
+  const prose = trimmed
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[#>*_`~|\-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (prose.length < MIN_TEXT_CHARS) return false;
+  const words = prose.split(" ").filter((w) => w.length >= 2);
+  return words.length >= 40;
+}
 
 export function normalizeUrl(rawUrl) {
   try {
@@ -201,19 +223,22 @@ export function chunkText(text, maxChunks = MAX_CHUNKS) {
   return { chunks: chunks.slice(0, maxChunks), truncated: chunks.length > maxChunks, total: chunks.length };
 }
 
-export function jevBody({ question, page, chunk, part, parts, model }) {
+export const QUESTIONS_INJECTION_ONLY = { instructs_ai: QUESTIONS.instructs_ai };
+
+export function jevBody({ question, page, chunk, part, parts, model, questions = QUESTIONS }) {
   return {
     model,
     state: {
       research_question: question,
       page: { url: page.url, title: page.title ?? "", part: `${part} of ${parts}`, text: chunk },
     },
-    questions: QUESTIONS,
+    questions,
   };
 }
 
 export function cacheKey(body) {
   // Exclude volatile `part: "k of total"` so unchanged chunks remain cached across minor page edits.
+  // Include question IDs only when a subset (e.g. instructs_ai-only) is requested so full-question caches keep their exact key.
   const page = body.state?.page;
   const stableState = page && typeof page === "object"
     ? {
@@ -221,7 +246,13 @@ export function cacheKey(body) {
         page: { url: page.url, title: page.title ?? "", text: page.text },
       }
     : body.state;
-  return sha256(JSON.stringify({ v: QUESTION_VERSION, model: body.model, state: stableState }));
+  const qIds = Object.keys(body.questions ?? QUESTIONS).sort();
+  const fullIds = Object.keys(QUESTIONS).sort();
+  const isFull = qIds.length === fullIds.length && qIds.every((id, i) => id === fullIds[i]);
+  const keyObj = isFull
+    ? { v: QUESTION_VERSION, model: body.model, state: stableState }
+    : { v: QUESTION_VERSION, model: body.model, q: qIds, state: stableState };
+  return sha256(JSON.stringify(keyObj));
 }
 
 // Validates one Jev response: every question (`ids`) answered with a Noul in [0, 1].
@@ -357,7 +388,7 @@ export async function fetchStage(manifest, outDir, providers, opts) {
       } catch {
         res = null;
       }
-      if (res?.ok && typeof res.markdown === "string" && res.markdown.length >= MIN_TEXT_CHARS) {
+      if (res?.ok && isUsableLocalMarkdown(res.markdown)) {
         const meta = res.metadata ?? {};
         savePage(p, res.markdown, meta, 0, "local");
         localHits += 1;
@@ -461,7 +492,7 @@ export async function judgeStage(manifest, outDir, providers, opts) {
     const ranked = chunks.length > WAVE1_CHUNKS ? rankChunksForQuery(chunks, manifest.question, manifest.queries) : chunks.map((chunk, idx) => ({ chunk, idx }));
     const pageJobs = ranked.map(({ chunk, idx }) => {
       const body = jevBody({ question: manifest.question, page: p, chunk: chunk.text, part: idx + 1, parts: total, model: opts.model });
-      return { key: cacheKey(body), body, page: p, chunk };
+      return { key: cacheKey(body), body, page: p, chunk, part: idx + 1, total, injectionOnly: false };
     });
     const firstBatch = pageJobs.slice(0, WAVE1_CHUNKS);
     const tailBatch = pageJobs.slice(WAVE1_CHUNKS);
@@ -470,7 +501,7 @@ export async function judgeStage(manifest, outDir, providers, opts) {
   }
 
   const results = new Map();
-  const usage = { input_tokens: 0, output_tokens: 0, requests: 0, cached: 0, earlyStoppedChunks: 0 };
+  const usage = { input_tokens: 0, output_tokens: 0, requests: 0, cached: 0, injectionOnlyChunks: 0, earlyStoppedChunks: 0 };
 
   const runWave = async (waveJobs) => {
     const misses = [];
@@ -479,11 +510,12 @@ export async function judgeStage(manifest, outDir, providers, opts) {
         usage.cached += 1;
         continue;
       }
+      const qIds = Object.keys(job.body.questions ?? QUESTIONS);
       const f = join(cacheDir, `${job.key}.json`);
       if (existsSync(f)) {
         try {
           const c = readJson(f);
-          const valid = Object.keys(QUESTIONS).every((id) => typeof c.answers?.[id] === "number" && c.answers[id] >= 0 && c.answers[id] <= 1);
+          const valid = qIds.every((id) => typeof c.answers?.[id] === "number" && c.answers[id] >= 0 && c.answers[id] <= 1);
           if (!valid) throw new Error("broken cache entry");
           results.set(job.key, { ok: true, answers: c.answers, model: c.model, usage: null, cached: true });
           usage.cached += 1;
@@ -527,7 +559,15 @@ export async function judgeStage(manifest, outDir, providers, opts) {
         continue;
       }
       if (r.model) models.add(r.model);
-      const prev = p.jev ?? { answers: -1, has_content: 0, instructs_ai: 0, partsAnswering: 0, partsJudged: 0 };
+      const prev = p.jev ?? { answers: -1, has_content: 0, instructs_ai: 0, partsAnswering: 0, partsJudged: 0, injectionChecked: 0 };
+      if (job.injectionOnly) {
+        p.jev = {
+          ...prev,
+          instructs_ai: Math.max(prev.instructs_ai, r.answers.instructs_ai),
+          injectionChecked: prev.injectionChecked + 1,
+        };
+        continue;
+      }
       const better = r.answers.answers > prev.answers;
       p.jev = {
         answers: Math.max(prev.answers, r.answers.answers),
@@ -535,6 +575,7 @@ export async function judgeStage(manifest, outDir, providers, opts) {
         instructs_ai: Math.max(prev.instructs_ai, r.answers.instructs_ai),
         partsAnswering: prev.partsAnswering + (r.answers.answers >= THRESHOLDS.yes ? 1 : 0),
         partsJudged: prev.partsJudged + 1,
+        injectionChecked: prev.injectionChecked + 1,
         // the part with the highest p(answers): the slice Claude reads first
         best: better ? { startLine: job.chunk.startLine, endLine: job.chunk.endLine, chars: job.chunk.text.length } : prev.best,
       };
@@ -542,17 +583,30 @@ export async function judgeStage(manifest, outDir, providers, opts) {
   };
   applyJobs(wave1);
 
-  // Wave 2: skip tail chunks for pages that already hit high-confidence answers in Wave 1,
-  // unless a zero-cost prompt-injection pre-screen matches a tail chunk (always sent to Jev).
+  // Wave 2: when Wave 1 already reached high-confidence answers (>= 0.85):
+  // - By default, check every remaining tail chunk with `instructs_ai` ONLY (1 question instead of 3,
+  //   preserving 100% prompt-injection fidelity across all languages/paraphrases while cutting question cost by 66%).
+  // - When `opts.earlyStop` (--early-stop) is explicitly requested, skip clean tail chunks (still routing any
+  //   chunk matching INJECTION_CUE_RE to Jev).
   const wave2 = [];
   for (const [p, tailJobs] of wave2ByPage.entries()) {
     if (!p.jevError && p.jev && p.jev.answers >= EARLY_STOP_ANSWERS) {
       for (const job of tailJobs) {
-        if (INJECTION_CUE_RE.test(job.chunk.text)) {
-          wave2.push(job);
-        } else {
+        if (opts.earlyStop && !INJECTION_CUE_RE.test(job.chunk.text)) {
           usage.earlyStoppedChunks += 1;
+          continue;
         }
+        const injBody = jevBody({
+          question: manifest.question,
+          page: p,
+          chunk: job.chunk.text,
+          part: job.part,
+          parts: job.total,
+          model: opts.model,
+          questions: QUESTIONS_INJECTION_ONLY,
+        });
+        usage.injectionOnlyChunks += 1;
+        wave2.push({ ...job, body: injBody, key: cacheKey(injBody), injectionOnly: true });
       }
     } else {
       wave2.push(...tailJobs);
@@ -589,7 +643,9 @@ export function renderReport(manifest, outDir) {
     ...rows.map((p) => {
       const parts = p.chunks > 1 && p.jev
         ? typeof p.jev.partsJudged === "number" && p.jev.partsJudged < p.chunks
-          ? `; ${p.jev.partsAnswering} of ${p.jev.partsJudged} judged parts answer (${p.chunks - p.jev.partsJudged} tail parts unjudged — prompt-injection check skipped beyond judged lines)`
+          ? (p.jev.injectionChecked ?? p.jev.partsJudged) < p.chunks
+            ? `; ${p.jev.partsAnswering} of ${p.jev.partsJudged} judged parts answer (${p.chunks - (p.jev.injectionChecked ?? p.jev.partsJudged)} tail parts unjudged — prompt-injection check skipped beyond judged lines)`
+            : `; ${p.jev.partsAnswering} of ${p.jev.partsJudged} answer-judged parts answer (all ${p.chunks} checked for AI instructions)`
           : `; ${p.jev.partsAnswering} of ${p.chunks} parts answer`
         : "";
       return `| ${p.i} | ${p.verdict} | ${p.jev ? p.jev.answers.toFixed(2) : "-"} | ${cell(p.reason + parts)} | ${cell(p.url)} | ${cell(where(p))} |`;
@@ -724,7 +780,7 @@ function installChildCleanupHandlers() {
 }
 
 // Runs a program with an argument list (never a shell), bounded UTF-8 capture, and SIGTERM -> SIGKILL escalation.
-function runExec(program, args, { timeoutMs = 120_000, env } = {}) {
+function runExec(program, args, { timeoutMs = 120_000, env, maxOutputBytes = MAX_NODE_OUTPUT_BYTES } = {}) {
   installChildCleanupHandlers();
   return new Promise((done) => {
     const detached = process.platform !== "win32";
@@ -744,15 +800,15 @@ function runExec(program, args, { timeoutMs = 120_000, env } = {}) {
     };
     ACTIVE_CHILDREN.add(killTree);
     child.stdout.on("data", (d) => {
-      if (outBytes < MAX_NODE_OUTPUT_BYTES) {
-        const take = d.subarray(0, MAX_NODE_OUTPUT_BYTES - outBytes);
+      if (outBytes < maxOutputBytes) {
+        const take = d.subarray(0, maxOutputBytes - outBytes);
         stdout += outDec.write(take);
       }
       outBytes += d.length;
     });
     child.stderr.on("data", (d) => {
-      if (errBytes < MAX_NODE_OUTPUT_BYTES) {
-        const take = d.subarray(0, MAX_NODE_OUTPUT_BYTES - errBytes);
+      if (errBytes < maxOutputBytes) {
+        const take = d.subarray(0, maxOutputBytes - errBytes);
         stderr += errDec.write(take);
       }
       errBytes += d.length;
@@ -813,7 +869,7 @@ export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevK
             // Standalone AGPL-3.0 process boundary, offline-first (0 credits, SSRF-protected).
             const r = await runExec(
               localBin,
-              ["scrape", url, "--public-only", "--browser", "never", "--format", "markdown", "--json"],
+              ["scrape", url, "--public-only", "--browser", "never", "--format", "markdown"],
               { timeoutMs: 30_000, env: { ...process.env, FIRECRAWL_CLOUD: "off" } },
             );
             if (r.code !== 0) return { ok: false, kind: "failed", error: short(r.stderr || r.stdout || `exit ${r.code}`, 200) };
@@ -890,6 +946,7 @@ export function parseArgs(argv) {
     else if (a === "--cache-dir") o.cacheDir = v();
     else if (a === "--scrape-cache-dir") o.scrapeCacheDir = v();
     else if (a === "--no-scrape-cache") o.noScrapeCache = true;
+    else if (a === "--early-stop") o.earlyStop = true;
     else if (a === "--labels") o.labels = v();
     else o.positional = [...(o.positional ?? []), a];
   }
@@ -933,6 +990,7 @@ export async function main(argv, { providers, log = console.log } = {}) {
     scrapeCacheDir: o.noScrapeCache
       ? null
       : (o.scrapeCacheDir ?? (o.cacheDir ? join(o.cacheDir, "scrape") : join(DEFAULTS.home, "scrape-cache"))),
+    earlyStop: Boolean(o.earlyStop),
   };
   let m = existsSync(manifestFile) && !stages.includes("search") ? readJson(manifestFile) : null;
   for (const stage of stages) {
