@@ -288,7 +288,15 @@ export function takeSlot(dir, { pid = process.pid, alive = isAlive, max = LIMITS
   mkdirSync(dir, { recursive: true });
   const mine = `run-${pid}-${token}`;
   const file = join(dir, mine);
-  writeFileSync(file, String(cost), { flag: "wx" });
+  // Write atomically via sibling temp + rename so concurrent readers never observe an empty 0-byte slot file.
+  const tmpFile = join(dir, `.tmp-${mine}`);
+  writeFileSync(tmpFile, String(cost), { flag: "wx" });
+  try {
+    renameSync(tmpFile, file);
+  } catch (e) {
+    rmSync(tmpFile, { force: true });
+    throw e;
+  }
   let others = 0;
   let waiting = 0;
   let reserved = 0;
@@ -303,7 +311,8 @@ export function takeSlot(dir, { pid = process.pid, alive = isAlive, max = LIMITS
     if (!name.endsWith(UP)) waiting += 1;
     let held = Number.NaN;
     try {
-      held = Number(readFileSync(join(dir, name), "utf8").trim());
+      const raw = readFileSync(join(dir, name), "utf8").trim();
+      held = raw === "" ? Number.NaN : Number(raw);
     } catch { /* gone between the listing and the read: counted at the full run below */ }
     reserved += Number.isFinite(held) && held >= 0 ? held : LIMITS.runVcpuSeconds;
   }
@@ -318,8 +327,14 @@ export function takeSlot(dir, { pid = process.pid, alive = isAlive, max = LIMITS
   // `inLedger`: the ledger now holds this run's most, so the place keeps none of it.
   const up = (inLedger = false) => {
     try {
-      if (inLedger) writeFileSync(file, "0");
-      renameSync(file, file + UP);
+      if (inLedger) {
+        const upTmp = join(dir, `.tmp-${mine}${UP}`);
+        writeFileSync(upTmp, "0", { flag: "wx" });
+        renameSync(upTmp, file + UP);
+        rmSync(file, { force: true });
+      } else {
+        renameSync(file, file + UP);
+      }
     } catch { /* not renamed: the run stays counted as waiting, the safe side */ }
   };
   return { file, waiting, reserved, others, up, release };

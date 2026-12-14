@@ -48,20 +48,24 @@ const isDay = (v) => {
 };
 const addDays = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / DAY_MS);
-const core = (v) => /^v?(\d+)\.(\d+)\.(\d+)/.exec(typeof v === "string" ? v : "")?.slice(1) ?? null;
+const core = (v) => {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/.exec(typeof v === "string" ? v : "");
+  return m ? { nums: [m[1], m[2], m[3]], pre: m[4] ?? null } : null;
+};
 
 /**
  * "major", "minor" or "patch" for two x.y.z versions where `to` is higher; null when
- * they cannot be compared that way. Per owner's 9 Dec 2026 rule, 0.y.z bumps are NOT
- * shifted up: 0.x.y -> 1.0.0 is "major" (always asks), 0.y.z -> 0.(y+k).* is "minor"
- * (routine only with clean full release notes), and 0.y.z -> 0.y.(z+k) is "patch".
+ * they cannot be compared that way or when `to` is a prerelease (`-alpha`, `-beta`, `-rc`).
+ * Per owner's 9 Dec 2026 rule, 0.y.z bumps are NOT shifted up: 0.x.y -> 1.0.0 is "major"
+ * (always asks), 0.y.z -> 0.(y+k).* is "minor" (routine only with clean full release notes),
+ * and 0.y.z -> 0.y.(z+k) is "patch".
  */
 export function levelOf(from, to) {
   const a = core(from), b = core(to);
-  if (!a || !b) return null;
+  if (!a || !b || b.pre !== null) return null;
   const names = ["major", "minor", "patch"];
   for (let i = 0; i < 3; i++) {
-    const c = compareNumeric(a[i], b[i]);
+    const c = compareNumeric(a.nums[i], b.nums[i]);
     if (c < 0) return names[i];
     if (c > 0) return null; // `to` is lower: not an update
   }

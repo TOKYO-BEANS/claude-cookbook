@@ -20,7 +20,7 @@ const DONE_PHRASES =
 // action the owner must do first. Weekly lessons 7 Dec 2026: on the week's 7 marked turns with an owner
 // item and no dialog, it found the 5 prose choices and let the 2 plain waits for an owner action pass.
 const CHOICE_PHRASES =
-  /\b(say "[^"]+"|say (yes|no|go|skip|which)\b|do you want|want me to|should i\b|would you (like|rather)|which (one|option|do you|would you)|if you.?d rather|(is )?your (call|choice)|is up to you|(reply|answer) (with )?"[^"]+")|^\s*[-*]\s*\*\*"[^"]+"\*\*/im;
+  /\b(say "[^"]+"|say (yes|no|go|skip|which)\b|do you want|want me to|should i\b|would you (like|rather)|which (one|option|do you|would you)|if you.?d rather|(is )?your (call|choice)|is up to you|(reply|answer) (with )?"[^"]+")|^[ \t]*[-*][ \t]*\*\*"[^"]+"\*\*/im;
 
 export function phraseCheck(text) {
   const t = String(text ?? "");
@@ -44,7 +44,7 @@ export function readTranscript(text, { threadId } = {}) {
   let turnCalls = [];
   for (const line of lines) {
     if (!line) continue;
-    const maybe = line.includes('"attachment"') || line.includes('"tool_use"') || line.includes('"type":"user"');
+    const maybe = line.includes('"attachment"') || line.includes('"tool_use"') || line.includes('"user"');
     if (!maybe) continue;
     let o;
     try {

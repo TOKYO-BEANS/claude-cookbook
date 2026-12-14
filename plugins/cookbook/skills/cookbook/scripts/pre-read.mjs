@@ -159,7 +159,22 @@ const lastName = (path) => String(path).split(/[\\/]/).pop();
 
 export function normalizeDir(dir) {
   if (typeof dir !== "string") return null;
-  let d = dir.trim().replace(/\//g, "\\");
+  const trimmed = dir.trim();
+  if (!trimmed) return null;
+  // POSIX absolute path (not UNC `//...` or Windows `\\?\...`).
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//") && !trimmed.includes("\\")) {
+    const out = [];
+    for (const raw of trimmed.toLowerCase().split(/\/+/)) {
+      if (raw === "" || raw === ".") continue;
+      if (raw === "..") {
+        if (out.length > 0) out.pop();
+        continue;
+      }
+      out.push(raw);
+    }
+    return `/${out.join("/")}`;
+  }
+  let d = trimmed.replace(/\//g, "\\");
   if (/^\\\\[?.]\\unc\\/i.test(d)) return null;
   if (/^\\\\[?.]\\/.test(d)) d = d.slice(4);
   if (!/^[a-z]:(\\|$)/i.test(d)) return null;
@@ -200,6 +215,16 @@ export function privateNeedles(roots) {
   for (const root of roots) {
     const r = normalizeDir(root);
     if (r === null) continue;
+    if (r.startsWith("/")) {
+      const segments = r.split("/").filter(Boolean);
+      if (segments.length === 0) continue;
+      needles.add(r);
+      needles.add(segments.join("/"));
+      if (segments.length >= 2) needles.add(segments.slice(-2).join("/"));
+      needles.add(`../${segments[segments.length - 1]}`);
+      needles.add(r.replace(/[^a-z0-9]/g, "-")); // Claude's project-folder form
+      continue;
+    }
     const segments = r.split("\\");
     const flat = r.replace(/[^a-z0-9]/g, "-"); // Claude's project-folder form
     if (segments.length === 1) {
@@ -234,12 +259,21 @@ export function privateMatcher(roots) {
 // In a root, or above one (a chat that ran in Desktop saw every project under it). Stricter
 // than the plugin's function in one place: a folder that cannot be compared counts as private
 // here, where the plugin leaves that doubt to its caller.
+const isInsideNorm = (child, parent) => {
+  if (child === parent) return true;
+  if (parent === "/") return child.startsWith("/");
+  const sep = parent.startsWith("/") ? "/" : "\\";
+  return child.startsWith(parent + sep);
+};
+
 export function touchesPrivateRoot(dir, roots) {
   const d = normalizeDir(dir);
   if (d === null) return true;
+  const dPosix = d.startsWith("/");
   return roots.some((root) => {
     const r = normalizeDir(root);
-    return r === null || d === r || d.startsWith(r + "\\") || r.startsWith(d + "\\");
+    if (r === null || dPosix !== r.startsWith("/")) return true;
+    return isInsideNorm(d, r) || isInsideNorm(r, d);
   });
 }
 
@@ -306,9 +340,12 @@ export function privateReason({ path, typedPath, text = "", partTexts = [], root
   for (const p of paths) {
     const d = normalizeDir(p);
     if (d === null) return "its path cannot be compared with the private folders";
+    const dPosix = d.startsWith("/");
     for (const root of roots) {
       const r = normalizeDir(root);
-      if (r === null || d === r || d.startsWith(r + "\\")) return "it is in a private folder";
+      if (r === null) return "it is in a private folder";
+      if (dPosix !== r.startsWith("/")) return "its path cannot be compared with the private folders";
+      if (isInsideNorm(d, r)) return "it is in a private folder";
     }
   }
   // Whatever kind the file was read as: a line that carries a working folder is a chat's.
@@ -375,6 +412,7 @@ export function loadPrivacy({ settingsFile = DEFAULTS.settingsFile, markerDir = 
 // judge asks again with a list read again: a folder or a marker added in between counts.
 function notSent(privacy, source, loaded) {
   if (!privacy || privacy.error) return `the private-folder list could not be read (${privacy?.error ?? "not loaded"})`;
+  if (privacy.ignored > 0) return "the private-folder list holds an entry that could not be read";
   return privateReason({ path: source.path, typedPath: source.typed, text: loaded.text, partTexts: [...loaded.parts.map((p) => p.text), loaded.lines.map((l) => l.text).join("\n")], roots: privacy.roots, markerNames: privacy.markerNames });
 }
 
@@ -386,21 +424,22 @@ function notSent(privacy, source, loaded) {
 // run, grouped licence-style keys, and any unbroken run of 20 or more letters and digits that
 // holds both. Best effort: it lowers the chance that a secret is sent; it does not prove a
 // part holds none. A commit id is redacted too: it cannot be told from a hex key.
-const KEY_NAME = "\\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|key|token|secret|password|passwd))";
+// Bounded lookbehinds guarantee O(N) scanning on long unbroken/minified/hyphenated lines.
+const KEY_NAME = "(?<![A-Za-z0-9][_-])(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|key|token|secret|password|passwd))";
 // A quote may be escaped (`\"`): a command inside a JSON string, as a chat's tool call holds it.
 const QUOTE = "\\\\*[\"']?";
 const AFTER_SEPARATOR = new RegExp(`${KEY_NAME}(${QUOTE}\\s*[:=]\\s*${QUOTE})[A-Za-z0-9._~+/=-]{8,}`, "gi");
 const AFTER_SPACE = new RegExp(`${KEY_NAME}(${QUOTE}\\s+${QUOTE})(?=[A-Za-z0-9._~+/=-]*\\d)[A-Za-z0-9._~+/=-]{20,}`, "gi");
 export function redactLine(line) {
   return line
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<email>")
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, "<email>")
     .replace(/(authorization\\*["']?\s*[:=]\s*)[\s\S]*$/i, "$1[redacted]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi, "Bearer [redacted]")
     .replace(AFTER_SEPARATOR, "$1$2[redacted]")
     .replace(AFTER_SPACE, "$1$2[redacted]")
     .replace(/\b(?:fc-|bb_|ghp_|gho_|ghs_|ghu_|github_pat_|sk-|pk-|xox[abprs]-|AKIA|AIza)[A-Za-z0-9_-]{16,}/g, "[redacted]")
     .replace(/^\s*[A-Za-z0-9+/=]{40,}\s*$/, (run) => (/[A-Za-z]/.test(run) && /\d/.test(run) ? "[redacted]" : run))
-    .replace(/[A-Za-z0-9+/]{24,}={1,2}/g, "[redacted]")
+    .replace(/(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{24,}={1,2}/g, "[redacted]")
     .replace(/\b(?:[A-Z0-9]{4,6}-){3,}[A-Z0-9]{4,6}\b/g, (run) => (/[A-Z]/.test(run) && /\d/.test(run) ? "[redacted]" : run))
     .replace(/[A-Za-z0-9]{20,}/g, (run) => (/[A-Za-z]/.test(run) && /\d/.test(run) ? "[redacted]" : run));
 }
@@ -415,8 +454,11 @@ const CUT = { toolInput: 600, toolResult: 2000 }; // a tool call and its output 
 // text as the file holds it: redaction shortens lines, and the number of lines must not
 // depend on it.
 export function cutRedacted(raw, n) {
-  const lines = redact(raw).split("\n");
-  if (raw.length <= n) return lines.join("\n");
+  if (raw.length <= n) return redact(raw);
+  // Redact only through the end of the line containing index `n` (never scanning megabytes of tail).
+  const nl = raw.indexOf("\n", n);
+  const sliceEnd = nl < 0 ? raw.length : nl;
+  const lines = redact(raw.slice(0, sliceEnd)).split("\n");
   const head = raw.slice(0, n).split("\n");
   const k = head.length - 1;
   return `${[...lines.slice(0, k), lines[k].slice(0, head[k].length)].join("\n")} [${raw.length - n} more characters]`;
@@ -604,6 +646,7 @@ export function pickLines(where, items, last) {
     else top.push({ line: x.line, p: x.p });
     mass += x.p;
   }
+  top.sort((a, b) => b.p - a.p || a.line - b.line);
   for (const t of top) t.p = Math.round(t.p * 1e4) / 1e4;
   return { top, ranges: mergeRanges(top.map((t) => [Math.max(1, t.line - PICK.before), Math.min(last, t.line + PICK.after)])) };
 }

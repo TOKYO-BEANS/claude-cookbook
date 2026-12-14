@@ -24,7 +24,7 @@
 // recipes/scripted-runs.md and scripted-runs-rules.md.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -275,12 +275,14 @@ const writePrivate = (file, text) => writeFileSync(file, text, { mode: 0o600 });
 export function removeTemp(paths, rm = rmSync) {
   try { rm(paths.temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); return null; } catch { /* emptied below */ }
   let emptied = true;
-  // Each file is emptied through one handle: opened without creating it or following a link,
-  // then cut to nothing. A file that is not there needs no emptying.
-  for (const file of [paths.debug, paths.settings, paths.mcp]) {
+  const emptyRegularFile = (file) => {
     let fd = null;
     try {
       fd = openSync(file, fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      if (!fstatSync(fd).isFile()) {
+        emptied = false;
+        return;
+      }
       ftruncateSync(fd, 0);
     } catch (e) {
       if (e?.code !== "ENOENT") emptied = false;
@@ -292,6 +294,62 @@ export function removeTemp(paths, rm = rmSync) {
         } catch {
           emptied = false;
         }
+      }
+    }
+  };
+  // Each file is emptied through one handle: opened without creating it or following a link,
+  // then cut to nothing. A file that is not there needs no emptying.
+  for (const file of [paths.debug, paths.settings, paths.mcp]) emptyRegularFile(file);
+  // Also walk paths.work (bounded depth & entry count, refusing symlinks) so residual
+  // child-session artifacts inside work/ are emptied before claiming all files were emptied.
+  if (paths.work) {
+    const MAX_WORK_DEPTH = 16;
+    const MAX_WORK_ENTRIES = 2000;
+    let seen = 0;
+    const stack = [{ dir: paths.work, depth: 0 }];
+    while (stack.length > 0) {
+      const { dir, depth } = stack.pop();
+      if (depth > MAX_WORK_DEPTH) {
+        emptied = false;
+        continue;
+      }
+      let entries;
+      try {
+        const st = lstatSync(dir);
+        if (st.isSymbolicLink() || !st.isDirectory()) {
+          emptied = false;
+          continue;
+        }
+        entries = readdirSync(dir, { withFileTypes: true });
+      } catch (e) {
+        if (e?.code !== "ENOENT") emptied = false;
+        continue;
+      }
+      for (const entry of entries) {
+        seen += 1;
+        if (seen > MAX_WORK_ENTRIES) {
+          emptied = false;
+          break;
+        }
+        const full = join(dir, entry.name);
+        let isSym = entry.isSymbolicLink();
+        let isDir = entry.isDirectory();
+        let isFile = entry.isFile();
+        if (!isSym && !isDir && !isFile) {
+          try {
+            const st = lstatSync(full);
+            isSym = st.isSymbolicLink();
+            isDir = st.isDirectory();
+            isFile = st.isFile();
+          } catch (e) {
+            if (e?.code !== "ENOENT") emptied = false;
+            continue;
+          }
+        }
+        if (isSym) emptied = false;
+        else if (isDir) stack.push({ dir: full, depth: depth + 1 });
+        else if (isFile) emptyRegularFile(full);
+        else emptied = false;
       }
     }
   }

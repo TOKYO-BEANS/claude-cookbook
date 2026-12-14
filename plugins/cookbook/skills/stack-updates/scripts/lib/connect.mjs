@@ -44,7 +44,7 @@ export const JEV_ANSWER_OUTCOMES = Object.freeze(["jev"]);
 // password, passwd or api_key (separator =, : or whitespace), values with a known
 // prefix (fc-, bb_, ghp_, gho_, github_pat_, sk-, pk-), and any run of 24 or more
 // [A-Za-z0-9_-] holding both a letter and a digit.
-const KEY_NAME = "\\b((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|key|token|secret|password|passwd))";
+const KEY_NAME = "(?<![A-Za-z0-9][_-])(?<![A-Za-z0-9])((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|key|token|secret|password|passwd))";
 const AFTER_SEPARATOR = new RegExp(`${KEY_NAME}(["']?\\s*[:=]\\s*["']?)[A-Za-z0-9._~+/=-]{20,}`, "gi");
 const AFTER_SPACE = new RegExp(`${KEY_NAME}(["']?\\s+["']?)(?=[A-Za-z0-9._~+/=-]*\\d)[A-Za-z0-9._~+/=-]{20,}`, "gi");
 export function scrub(text) {
@@ -53,7 +53,7 @@ export function scrub(text) {
   if (raw.length > 4_000) t = t.replace(/\S+$/, "");
   return t
     .replace(/\x1b\[[0-9;]*m/g, "")
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "<email>")
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, "<email>")
     .replace(/^.*authorization.*$/gim, "[redacted]")
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{20,}/gi, "Bearer [redacted]")
     .replace(AFTER_SEPARATOR, "$1$2[redacted]")

@@ -387,14 +387,15 @@ export function matchGlob(pattern, value) {
   if (typeof pattern !== "string" || typeof value !== "string") return false;
   if (pattern.length > MAX_GLOB_LENGTH || value.length > 4096) return false;
 
-  // Tokenize pattern into literal chars, '?', '*', '**' (with optional trailing '/')
+  // Tokenize pattern into literal chars, '?', '*', '**' (with optional trailing '/' only at segment start)
   const tokens = [];
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i];
     if (ch === "*") {
       if (pattern[i + 1] === "*") {
+        const atSegmentStart = i === 0 || pattern[i - 1] === "/";
         while (pattern[i + 1] === "*") i += 1;
-        if (pattern[i + 1] === "/") {
+        if (atSegmentStart && pattern[i + 1] === "/") {
           tokens.push("**/");
           i += 1;
         } else {
@@ -419,31 +420,21 @@ export function matchGlob(pattern, value) {
   for (let i = 1; i <= m; i += 1) {
     curr.fill(0);
     const tok = tokens[i - 1];
-    if (tok === "**" || tok === "**/") {
-      // Matches zero characters (for '**/' also matches zero directory segments)
+    if (tok === "**") {
       curr[0] = prev[0];
       for (let j = 1; j <= n; j += 1) {
-        if (tok === "**") {
-          curr[j] = prev[j] || curr[j - 1] ? 1 : 0;
-        } else {
-          // '**/' matches empty string OR any prefix ending at '/'
-          if (prev[j]) {
-            curr[j] = 1;
-          } else if (value[j - 1] === "/") {
-            // Check if any k < j had prev[k] === 1; track running flag below
-            curr[j] = 0;
-          }
-        }
+        curr[j] = prev[j] || curr[j - 1] ? 1 : 0;
       }
-      if (tok === "**/") {
-        let seenPrev = prev[0] === 1;
-        for (let j = 1; j <= n; j += 1) {
-          if (prev[j]) {
-            curr[j] = 1;
-            seenPrev = true;
-          } else if (seenPrev && value[j - 1] === "/") {
-            curr[j] = 1;
-          }
+    } else if (tok === "**/") {
+      // '**/' matches zero directory segments OR any prefix ending at '/'.
+      curr[0] = prev[0];
+      let seenPrev = prev[0] === 1;
+      for (let j = 1; j <= n; j += 1) {
+        if (prev[j]) {
+          curr[j] = 1;
+          seenPrev = true;
+        } else if (seenPrev && value[j - 1] === "/") {
+          curr[j] = 1;
         }
       }
     } else if (tok === "*") {
@@ -2374,14 +2365,24 @@ function walkBuildDir(rootDir, ignorePaths) {
       const rel = relDir ? `${relDir}/${entry.name}` : entry.name;
       if (isIgnored(rel, ignorePaths)) continue;
       const abs = path.join(absDir, entry.name);
-      if (entry.isSymbolicLink()) {
+      let isSymlink = entry.isSymbolicLink();
+      let isDir = entry.isDirectory();
+      let isFile = entry.isFile();
+      if (!isSymlink && !isDir && !isFile) {
+        // DT_UNKNOWN fallback (XFS ftype=0, FUSE, NFS, overlayfs)
+        const st = lstatSync(abs);
+        isSymlink = st.isSymbolicLink();
+        isDir = st.isDirectory();
+        isFile = st.isFile();
+      }
+      if (isSymlink) {
         throw new BuildBudgetError(`Refusing symbolic link inside build directory: ${rel}`);
       }
-      if (entry.isDirectory()) {
+      if (isDir) {
         stack.push({ absDir: abs, relDir: rel, depth: depth + 1 });
         continue;
       }
-      if (!entry.isFile()) {
+      if (!isFile) {
         throw new BuildBudgetError(`Refusing non-regular file inside build directory: ${rel}`);
       }
       if (files.length >= MAX_SCAN_FILES) {
@@ -2678,26 +2679,32 @@ export function runBuildBudget({
     throw new BuildBudgetError(`Build directory contains 0 files (after ignorePaths): ${resolvedRoot}`);
   }
 
-  const globalNeedGzip =
-    measureGzip ||
-    blockNeedsGzip(validated.totals) ||
+  const globalNeedGzip = measureGzip || blockNeedsGzip(validated.totals);
+  const globalNeedBrotli = measureBrotli || blockNeedsBrotli(validated.totals);
+  const initialNeedGzip =
     validated.initialPayload.maxJsGzipBytes !== undefined ||
     validated.initialPayload.maxCssGzipBytes !== undefined ||
     validated.initialPayload.maxTotalGzipBytes !== undefined;
-  const globalNeedBrotli =
-    measureBrotli ||
-    blockNeedsBrotli(validated.totals) ||
+  const initialNeedBrotli =
     validated.initialPayload.maxJsBrotliBytes !== undefined ||
     validated.initialPayload.maxCssBrotliBytes !== undefined ||
     validated.initialPayload.maxTotalBrotliBytes !== undefined;
 
   const fileByRel = new Map();
   const filesByCategory = Object.fromEntries(ASSET_CATEGORIES.map((c) => [c, []]));
+  const cachedBuffers = new Map();
   let totalReadBytes = 0;
 
   const readFileBounded = (file, maxBytes) => {
     if (file.bytes > maxBytes) {
       throw new BuildBudgetError(`Build file "${file.relPath}" exceeds ${maxBytes} byte limit (${file.bytes} bytes)`);
+    }
+    const existing = cachedBuffers.get(file.relPath);
+    if (existing !== undefined) {
+      if (existing.length > maxBytes) {
+        throw new BuildBudgetError(`Build file "${file.relPath}" exceeds ${maxBytes} byte limit (${existing.length} bytes)`);
+      }
+      return existing;
     }
     if (totalReadBytes + file.bytes > MAX_TOTAL_READ_BYTES) {
       throw new BuildBudgetError(
@@ -2710,7 +2717,18 @@ export function runBuildBudget({
     }
     totalReadBytes += readRes.buffer.length;
     file.bytes = readRes.buffer.length;
+    if (readRes.buffer.length <= MAX_TEXT_SCAN_BYTES) {
+      cachedBuffers.set(file.relPath, readRes.buffer);
+    }
     return readRes.buffer;
+  };
+
+  const ensureCompressed = (file, { needGzip, needBrotli }) => {
+    const missingGzip = needGzip && file.gzipBytes === null;
+    const missingBrotli = needBrotli && file.brotliBytes === null;
+    if (!missingGzip && !missingBrotli) return;
+    const buf = readFileBounded(file, MAX_SINGLE_FILE_BYTES);
+    computeCompressedSizes(file, buf, { needGzip: missingGzip, needBrotli: missingBrotli });
   };
 
   for (const file of files) {
@@ -2729,8 +2747,7 @@ export function runBuildBudget({
       validated.rules.some((r) => blockNeedsBrotli(r.limits) && matchGlob(r.match, file.relPath));
 
     if (needGzip || needBrotli) {
-      const buf = readFileBounded(file, MAX_SINGLE_FILE_BYTES);
-      computeCompressedSizes(file, buf, { needGzip, needBrotli });
+      ensureCompressed(file, { needGzip, needBrotli });
     }
   }
 
@@ -2973,6 +2990,14 @@ export function runBuildBudget({
         const stylesheets = dedup(parsed.initialRefs.stylesheets);
         const preloadFonts = dedup(parsed.initialRefs.fonts);
 
+        const allAssets = new Map([[file.relPath, file]]);
+        for (const a of [...scripts, ...stylesheets, ...preloadFonts]) allAssets.set(a.relPath, a);
+        const assetList = [...allAssets.values()];
+        if (initialNeedGzip || initialNeedBrotli) {
+          for (const a of assetList) {
+            ensureCompressed(a, { needGzip: initialNeedGzip, needBrotli: initialNeedBrotli });
+          }
+        }
         const sumField = (list, field) => list.reduce((acc, f) => acc + (f[field] ?? 0), 0);
         const jsBytes = sumField(scripts, "bytes");
         const jsGzipBytes = scripts.every((f) => f.gzipBytes !== null) ? sumField(scripts, "gzipBytes") : null;
@@ -2982,9 +3007,6 @@ export function runBuildBudget({
         const cssBrotliBytes = stylesheets.every((f) => f.brotliBytes !== null) ? sumField(stylesheets, "brotliBytes") : null;
         const fontBytes = sumField(preloadFonts, "bytes");
 
-        const allAssets = new Map([[file.relPath, file]]);
-        for (const a of [...scripts, ...stylesheets, ...preloadFonts]) allAssets.set(a.relPath, a);
-        const assetList = [...allAssets.values()];
         const totalBytes = sumField(assetList, "bytes");
         const totalGzipBytes = assetList.every((f) => f.gzipBytes !== null) ? sumField(assetList, "gzipBytes") : null;
         const totalBrotliBytes = assetList.every((f) => f.brotliBytes !== null) ? sumField(assetList, "brotliBytes") : null;

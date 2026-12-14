@@ -24,7 +24,7 @@ export const otherSkillFiles = (root) =>
 // The owner types no skill names (recipes/add-ons.md): a skill of this plugin never has the
 // frontmatter flag that makes it run only when typed.
 const typedOnlyErrors = (name, text) => {
-  const front = /^---\n([\s\S]*?)\n---\n/.exec(text.replace(/\r/g, ""))?.[1] ?? "";
+  const front = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text.replace(/\r/g, ""))?.[1] ?? "";
   return /^disable-model-invocation:\s*true\s*$/m.test(front) ? [`${name}: disable-model-invocation is set: the owner types no skills, so say in the description when to use it`] : [];
 };
 const dollarErrors = (name, text) =>
@@ -54,7 +54,7 @@ export function roomReport({ skillText, pages, near = 150 }) {
     ...close.map((p) => `${p.name}: ${p.cost} of ${PAGE_READ_LIMIT} as a Read result, ${PAGE_READ_LIMIT - p.cost} left`),
   ];
 }
-const mdLinks = (text) => [...text.matchAll(/\]\(([^)\s]+\.md)\)/g)].map((m) => m[1]).filter((t) => !t.includes("://"));
+const mdLinks = (text) => [...text.matchAll(/\]\(([^)\s(]+\.md)\)/g)].map((m) => m[1]).filter((t) => !t.includes("://"));
 const resolveLink = (from, target) => posix.normalize(posix.join(posix.dirname(from), target));
 const pageTitle = (text) => /^# (.+)\n/.exec(text)?.[1].trim();
 
@@ -124,7 +124,7 @@ function mapErrors(skill, toolNames) {
     for (const t of targets) if (!t.startsWith("recipes/")) errors.push(`map: row "${job}" links ${t}: a recipe page is in recipes/`);
     for (const [, raw] of owner.matchAll(/\*\*(.+?)\*\*/g)) {
       const text = raw.replace(/`/g, "").toLowerCase();
-      const prefixes = [...text.matchAll(/([a-z0-9-]+-)\*/g)].map((m) => m[1]);
+      const prefixes = [...text.matchAll(/(?<![a-z0-9-])([a-z0-9-]+-)\*/g)].map((m) => m[1]);
       if (!toolNames.some((n) => text.includes(n) || prefixes.some((p) => n.startsWith(p)))) errors.push(`map: "${raw}" names no tool in catalog.json`);
     }
   }
@@ -499,17 +499,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const root = new URL("../", import.meta.url);
   const entryNames = readdirSync(new URL("handoff/", root));
   const handoff = handoffErrors({ closedText: readFileSync(new URL("HANDOFF.md", root), "utf8"), entryNames });
-  for (const name of entryNames.filter((n) => HANDOFF_ENTRY_NAME.test(n)))
+  for (const name of entryNames.filter((n) => HANDOFF_ENTRY_NAME.test(n) && n.slice(0, 10) >= HANDOFF_CONTENT_FROM))
     handoff.push(...handoffEntryErrors({ name, text: readFileSync(new URL(`handoff/${name}`, root), "utf8") }));
   const skillText = readFileSync(new URL("plugins/cookbook/skills/cookbook/SKILL.md", root), "utf8");
   const pages = readPages(new URL("plugins/cookbook/skills/cookbook/", root));
+  const otherTexts = otherSkillFiles(root).map((p) => ({ name: p, text: readFileSync(new URL(p, root), "utf8") }));
   const room = roomReport({ skillText, pages });
   for (const line of process.argv.includes("--room") ? room : room.slice(0, 1)) console.log(line);
   const errors = checkCookbook({
     catalogText: readFileSync(new URL("plugins/cookbook/catalog.json", root), "utf8"),
     skillText,
     pages,
-    otherTexts: otherSkillFiles(root).map((p) => ({ name: p, text: readFileSync(new URL(p, root), "utf8") })),
+    otherTexts,
   });
   errors.push(...handoff);
   errors.push(...versionErrors({
@@ -518,11 +519,20 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }));
   // The context-density check (scripts/context-density-check.mjs), run here as well so the
   // Markdown-only CI path, which runs this script and not `npm test`, runs it too.
+  // Reuse already-read Markdown files so we never read 130+ files from disk twice.
   const density = parseManifest(readFileSync(new URL("plugins/cookbook/compression-manifest.json", root), "utf8"));
   if (density.errors.length) errors.push(...density.errors);
   else {
     const cookbookRoot = fileURLToPath(new URL("plugins/cookbook/", root));
-    const files = walkMd(cookbookRoot).map((abs) => ({ rel: relative(cookbookRoot, abs).replace(/\\/g, "/"), text: readFileSync(abs, "utf8") }));
+    const prefetched = new Map([
+      ["skills/cookbook/SKILL.md", skillText],
+      ...pages.map((p) => [`skills/cookbook/${p.name}`, p.text]),
+      ...otherTexts.map((o) => [o.name.replace(/^plugins\/cookbook\//, ""), o.text]),
+    ]);
+    const files = walkMd(cookbookRoot).map((abs) => {
+      const rel = relative(cookbookRoot, abs).replace(/\\/g, "/");
+      return { rel, text: prefetched.get(rel) ?? readFileSync(abs, "utf8") };
+    });
     const { report } = evaluateFiles({ files, manifest: density.manifest });
     console.log(`Context-density check: ${report.files_scanned} files (${report.exempt_count} exempt) | hard_errors=${report.hard_errors} | drift_or_new=${report.drift_or_new} | needs_audit=${report.needs_audit} | bloat_warnings=${report.bloat_warnings}`);
     for (const f of report.findings) {

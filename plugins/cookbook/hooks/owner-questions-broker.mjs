@@ -8,7 +8,7 @@
 // its own pipe; a request of another version is answered "version" (a failure, not "nothing
 // open").
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,25 +20,55 @@ export const IDLE_MS = 3 * 60 * 60_000;
 export const MAX_LIFE_MS = 20 * 60 * 60_000;
 export const NO_KEY_LIFE_MS = 10 * 60_000;
 const SOCKET_MS = 15_000;
+const STALE_PROBE_MS = 1000;
 const MAX_REQUEST = 64 * 1024;
+
+function privateSocketDir() {
+  const uid = process.getuid?.();
+  const dir = join(tmpdir(), `cookbook-oq-${Number.isInteger(uid) ? uid : "u"}`);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (!st.isSymbolicLink() && st.isDirectory() && (!Number.isInteger(uid) || st.uid === uid)) {
+      try { chmodSync(dir, 0o700); } catch { /* ignore */ }
+      return dir;
+    }
+  } catch {
+    // fall back to tmpdir() if private subdir cannot be created
+  }
+  return tmpdir();
+}
 
 export function pipeName(stateDir, version = VERSION) {
   const file = join(stateDir, "pipe.json");
-  let id = null;
-  try {
-    id = JSON.parse(readFileSync(file, "utf8")).id;
-  } catch {
-    id = null;
-  }
-  if (!/^[0-9a-f]{32}$/.test(String(id))) {
+  const readId = () => {
+    try {
+      const id = JSON.parse(readFileSync(file, "utf8")).id;
+      return /^[0-9a-f]{32}$/.test(String(id)) ? id : null;
+    } catch {
+      return null;
+    }
+  };
+  let id = readId();
+  if (!id) {
     id = randomBytes(16).toString("hex");
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(file, JSON.stringify({ id }));
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    try { chmodSync(stateDir, 0o700); } catch { /* ignore */ }
+    try {
+      // Atomic O_EXCL write (mode 0o600): if a concurrent hook won the race, re-read its ID.
+      writeFileSync(file, JSON.stringify({ id }), { flag: "wx", mode: 0o600 });
+    } catch (e) {
+      if (e?.code === "EEXIST") {
+        id = readId() ?? id;
+      } else {
+        writeFileSync(file, JSON.stringify({ id }), { mode: 0o600 });
+      }
+    }
   }
   // Each question version has its own pipe, so sessions started before a plugin update and
   // after it each keep a broker of their own; the old one exits when it goes idle.
   const name = `cookbook-owner-questions-${id}-${createHash("sha256").update(version).digest("hex").slice(0, 8)}`;
-  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(tmpdir(), `${name}.sock`);
+  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(privateSocketDir(), `${name}.sock`);
 }
 
 export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_MS, version = VERSION }) {
@@ -118,12 +148,18 @@ async function removeStaleSocket(path) {
     return false;
   }
   const refused = await new Promise((resolve) => {
-    const s = createConnection(path);
-    s.once("connect", () => {
+    let settled = false;
+    const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       s.destroy();
-      resolve(false);
-    });
-    s.once("error", (e) => resolve(e?.code === "ECONNREFUSED"));
+      resolve(v);
+    };
+    const s = createConnection(path);
+    const timer = setTimeout(() => finish(false), STALE_PROBE_MS);
+    s.once("connect", () => finish(false));
+    s.once("error", (e) => finish(e?.code === "ECONNREFUSED"));
   });
   if (!refused) return false;
   try {
@@ -169,7 +205,15 @@ export function askBroker(text, { pipe, timeoutMs = 7000, version = VERSION } = 
 
 // Started by with-key.mjs as:
 //   node with-key.mjs jev-compaction TYPESAFE_API_KEY node owner-questions-broker.mjs <pipe>
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv[2]) {
+const isMain = () => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return fileURLToPath(import.meta.url) === process.argv[1];
+  }
+};
+if (isMain() && process.argv[2]) {
   const key = process.env.TYPESAFE_API_KEY || "";
   delete process.env.TYPESAFE_API_KEY;
   startBroker({

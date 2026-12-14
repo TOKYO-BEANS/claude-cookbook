@@ -209,3 +209,19 @@ test("a folder is of one requested model and effort: an alias the session report
   assert.ok(otherModel([{ model: "claude-opus-5-5", effort: "high" }], "claude-haiku-5-5"));
   assert.ok(!otherModel([], "x"));
 });
+
+test("removeTemp empties regular files inside paths.work when folder removal fails", () => {
+  const root = mkdtempSync(join(tmpdir(), "measure-servers-work-"));
+  try {
+    const p = makeTemp(root);
+    const workFile = join(p.work, "artifact.log");
+    writeFileSync(p.debug, "debug-secret");
+    writeFileSync(workFile, "child-session-output");
+    const msg = removeTemp(p, () => { throw new Error("EBUSY"); });
+    assert.match(msg, /its files were emptied/);
+    assert.equal(readFileSync(p.debug, "utf8"), "");
+    assert.equal(readFileSync(workFile, "utf8"), "");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

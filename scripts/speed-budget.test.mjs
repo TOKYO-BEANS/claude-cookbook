@@ -1211,4 +1211,38 @@ body { background: url("https://cdn.example.com/bg.webp"); content: "not url(htt
       assert.equal(rcSym, 2);
     });
   });
+
+  it("rejects mid-segment **/ without slashes and skips compressing unreferenced media for initialPayload gzip/brotli", () => {
+    assert.equal(matchGlob("dist**/app.js", "distapp.js"), false);
+    assert.equal(matchGlob("a**/b.js", "ab.js"), false);
+    assert.equal(matchGlob("a**/b.js", "a/b.js"), true);
+    assert.equal(matchGlob("**/app.js", "app.js"), true);
+    assert.equal(matchGlob("src/**/app.js", "src/app.js"), true);
+
+    withTempDir("build-lazy-", (dir) => {
+      const dist = path.join(dir, "dist");
+      mkdirSync(dist, { recursive: true });
+      writeFileSync(path.join(dist, "index.html"), '<!doctype html><script src="/app.js"></script>');
+      writeFileSync(path.join(dist, "app.js"), "console.log('hello');");
+      // Unreferenced binary asset should NOT be gzip/brotli-compressed when only initialPayload gzip/brotli is configured.
+      writeFileSync(path.join(dist, "hero.png"), Buffer.alloc(65536, 7));
+
+      const res = runBuildBudget({
+        dirPath: dist,
+        config: {
+          initialPayload: {
+            maxJsGzipBytes: 1000,
+            maxTotalGzipBytes: 2000,
+            maxTotalBrotliBytes: 2000,
+          },
+        },
+      });
+      assert.equal(res.status, "pass");
+      assert.equal(typeof res.initialPayloads[0].jsGzipBytes, "number");
+      assert.equal(typeof res.initialPayloads[0].totalGzipBytes, "number");
+      assert.equal(typeof res.initialPayloads[0].totalBrotliBytes, "number");
+      assert.equal(res.categories.image.gzipBytes, null, "unreferenced media asset must not be gzip-compressed");
+      assert.equal(res.categories.image.brotliBytes, null, "unreferenced media asset must not be brotli-compressed");
+    });
+  });
 });

@@ -364,3 +364,16 @@ test("hooks.json runs the Stop hook with absolute paths and a time limit", () =>
   assert.ok(stop.timeout > 0 && stop.timeout <= 20);
   assert.equal(hooks.SubagentStop, undefined, "never for subagents");
 });
+
+test("CHOICE_PHRASES stays linear-time on many newlines and readTranscript handles spaced JSON user lines", () => {
+  const t0 = performance.now();
+  assert.equal(phraseCheck("\n".repeat(30_000)).choice, false);
+  assert.ok(performance.now() - t0 < 100, "CHOICE_PHRASES must not backtrack quadratically on newlines");
+
+  const spacedTranscript = [
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "AskUserQuestion", input: {} }] } }),
+    '{ "type": "user", "message": { "content": "next turn prompt" } }',
+  ].join("\n");
+  const parsed = readTranscript(spacedTranscript);
+  assert.deepEqual(parsed.turnCalls, [], "spaced user prompt JSON resets turnCalls");
+});

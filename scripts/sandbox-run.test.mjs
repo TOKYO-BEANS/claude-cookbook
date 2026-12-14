@@ -1248,3 +1248,16 @@ test("--claude: the token goes with the command only, masked on the way back; wi
     assert.ok(!kinds(none).includes("create"));
   }
 });
+
+test("takeSlot treats an empty peer slot file as LIMITS.runVcpuSeconds instead of 0", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-slot-empty-"));
+  try {
+    writeFileSync(join(dir, "run-999999-empty"), "");
+    const slot = takeSlot(dir, { pid: 12345, alive: () => true, cost: 100 });
+    assert.ok(slot);
+    assert.equal(slot.reserved, LIMITS.runVcpuSeconds);
+    slot.release();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

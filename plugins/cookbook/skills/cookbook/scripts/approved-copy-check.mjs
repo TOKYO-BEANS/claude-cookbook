@@ -16,23 +16,19 @@
 //   1 = at least one route has unexpected (unapproved) or missing required copy
 //   2 = check could not complete (bad CLI/config, unreachable URL, redirect elsewhere, unexpected
 //       HTTP status, non-HTML, empty render, symlink/path-escape, oversized file, invalid UTF-8, report write error)
-import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants as fsConstants,
   fstatSync,
-  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readSync,
   realpathSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { writeFileAtomic } from "./lib/atomic-io.mjs";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -196,27 +192,7 @@ function writeFileAtomicSafe(dirPath, fileName, content) {
   } catch (err) {
     if (err?.code !== "ENOENT") throw err;
   }
-  const tempPath = path.join(resolvedDir, `.${fileName}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
-  const flags = fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | (fsConstants.O_NOFOLLOW ?? 0);
-  let fd;
-  try {
-    fd = openSync(tempPath, flags, 0o644);
-    const data = Buffer.from(content, "utf8");
-    let offset = 0;
-    while (offset < data.length) {
-      offset += writeSync(fd, data, offset, data.length - offset);
-    }
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    renameSync(tempPath, targetPath);
-  } catch (err) {
-    if (fd !== undefined) {
-      try { closeSync(fd); } catch { /* ignore */ }
-    }
-    try { unlinkSync(tempPath); } catch { /* ignore */ }
-    throw err;
-  }
+  writeFileAtomic(targetPath, content, 0o644, { fsync: true, tmpPrefix: `.${fileName}` });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -677,7 +653,8 @@ export function evaluatePage({
 // Copy corpus parsers & dynamic expansion.
 
 function cleanSeoTitle(text) {
-  return normalize(text.replace(/\\\|/g, "|").replace(/\s*\(\d+\s+(?:chars?|characters?)\b[^)]*\)\s*$/i, ""));
+  const trimmed = text.replace(/\\\|/g, "|").trim();
+  return normalize(trimmed.replace(/(?<!\s)\s*\(\d+\s+(?:chars?|characters?)\b[^)]*\)$/i, ""));
 }
 
 function splitMarkdownTableRow(line) {

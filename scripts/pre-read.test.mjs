@@ -697,3 +697,29 @@ test("main: stages on one run folder, score from a labels file, guarded argument
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("redactLine linear-time ReDoS immunity, POSIX privateRoots enforcement, and pickLines re-sort", () => {
+  // O(N) redaction on 30 KB unbroken alphanumeric, email-like, and hyphenated lines (<100 ms vs multi-second O(N^2)).
+  const t0 = performance.now();
+  const longAlpha = "a".repeat(30_000);
+  assert.equal(redactLine(longAlpha), longAlpha);
+  const longDots = `u@${".".repeat(20_000)}`;
+  assert.equal(redactLine(longDots), longDots);
+  const longHyphen = "a-".repeat(15_000);
+  assert.equal(redactLine(longHyphen), longHyphen);
+  assert.ok(performance.now() - t0 < 200, "redactLine must remain linear-time on long adversarial inputs");
+
+  // POSIX privateRoots are normalized and enforced on Linux (never silently dropped into ignored).
+  assert.equal(normalizeDir("/home/user/Secret/"), "/home/user/secret");
+  assert.deepEqual(resolvePrivateRoots("/home/user/Secret;/opt/private"), { roots: ["/home/user/Secret", "/opt/private"], ignored: 0 });
+  const posixRoots = ["/home/user/Secret"];
+  assert.equal(privateReason({ path: "/home/user/Secret/run.log", text: "", roots: posixRoots }), "it is in a private folder");
+  assert.equal(privateReason({ path: "/home/user/Open/run.log", text: "see /home/user/Secret/notes.md", roots: posixRoots }), "its text names a private folder");
+  assert.equal(privateReason({ path: "/home/user/Open/run.log", text: "nothing private", roots: posixRoots }), null);
+  assert.equal(touchesPrivateRoot("/home/user", posixRoots), true);
+  assert.equal(touchesPrivateRoot("/home/user/Open", posixRoots), false);
+
+  // pickLines re-sorts top in descending probability order after accumulating split-line segments.
+  const picked = pickLines([0.4, 0.35, 0.35], [10, 20, 20], 100);
+  assert.deepEqual(picked.top, [{ line: 20, p: 0.7 }, { line: 10, p: 0.4 }]);
+});
