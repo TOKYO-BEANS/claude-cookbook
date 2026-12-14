@@ -37,9 +37,11 @@ function ensurePrivateDir(dir, uid) {
   return false;
 }
 
-function privateSocketDir(stateDir, sockFile) {
+function privateSocketDir(stateDir, id, sockFile) {
   const uid = process.getuid?.();
-  const candidates = [join(tmpdir(), `cookbook-oq-${Number.isInteger(uid) ? uid : "u"}`)];
+  // Include a secret ID prefix from pipe.json so another local account cannot predict or squat on the dir name,
+  // while keeping the full POSIX socket path comfortably under the 104-byte sun_path limit.
+  const candidates = [join(tmpdir(), `oq-${Number.isInteger(uid) ? uid : "u"}-${id.slice(0, 8)}`)];
   if (stateDir) {
     const fallback = join(stateDir, "s");
     // POSIX sun_path is typically 104-108 bytes; use stateDir fallback only when the path fits.
@@ -94,9 +96,11 @@ export function pipeName(stateDir, version = VERSION) {
   }
   // Each question version has its own pipe, so sessions started before a plugin update and
   // after it each keep a broker of their own; the old one exits when it goes idle.
-  const name = `cookbook-owner-questions-${id}-${createHash("sha256").update(version).digest("hex").slice(0, 8)}`;
+  const verHash = createHash("sha256").update(version).digest("hex").slice(0, 8);
+  const name = `cookbook-owner-questions-${id}-${verHash}`;
+  if (process.platform === "win32") return `\\\\.\\pipe\\${name}`;
   const sockFile = `${name}.sock`;
-  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(privateSocketDir(stateDir, sockFile), sockFile);
+  return join(privateSocketDir(stateDir, id, sockFile), sockFile);
 }
 
 export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_MS, version = VERSION }) {
