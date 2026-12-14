@@ -705,7 +705,9 @@ async function stageRead(ctx) {
     if (cleanCached) {
       hit.at = Date.now();
       cacheDirty = true;
-      changes[i] = { ...c, answers: cleanCached, readCached: true };
+      const out = { ...c, answers: cleanCached, notRead: null, readCached: true };
+      delete out.readUsage;
+      changes[i] = out;
       continue;
     }
     if (reads.count + reads.failed >= READ_LIMIT) {
