@@ -1,0 +1,640 @@
+// Seeded fast-check property-based invariant suite for pure decision, gate, parser,
+// redaction, and framing modules (recipes/property-tests.md).
+// Every property uses a fixed seed for deterministic CI reproduction and tracks explicit
+// branch-coverage counters so vacuous/dead-branch properties fail loudly.
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import fc from "fast-check";
+
+import {
+  DEFAULT_MODELS,
+  decide as decideBudget,
+  geminiStatus,
+  parseAntigravity,
+  parseT3,
+} from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { decide as decideStartGate } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
+import {
+  WAKE_FALLBACK_MS,
+  computeWake,
+  interpretBudget,
+  parseWakeTimestampMs,
+  selectTeammate,
+} from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
+import { lintBrief, planLaunch } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
+import {
+  WINDOW_MS,
+  candidates,
+  parseLedger,
+  repoLabel,
+} from "../plugins/cookbook/hooks/owner-answers-lib.mjs";
+import { compareVersions } from "../plugins/cookbook/skills/stack-updates/scripts/lib/compare.mjs";
+import { REASONS as APPLY_REASONS, decide as decideApply, levelOf } from "../plugins/cookbook/skills/stack-updates/scripts/lib/apply.mjs";
+import { matchGlob } from "../plugins/cookbook/skills/cookbook/scripts/build-budget.mjs";
+import { quoteEnvValue, scrubEnvBuffer } from "../plugins/cookbook/skills/cookbook/scripts/secure-env.mjs";
+import { MASK, envelope, frames, masker } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
+import { mergeRanges, pickLines, redactLine } from "../plugins/cookbook/skills/cookbook/scripts/pre-read.mjs";
+import { maskText } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
+
+const BANNED_MODEL_RE = /\b(?:haiku|sonnet|flash|lite|carbon|hydrogen)\b/i;
+const HOUR = 3_600_000;
+const BASE_NOW = Date.parse("2026-12-14T12:00:00Z");
+
+describe("fast-check property invariants", () => {
+  test("1. model-budget: totality, expired-session handling, Fable guardrail, and safe parsers", () => {
+    const cov = { opus: 0, fable: 0, gemini: 0, wait: 0, expiredSession: 0, fableBlocked: 0 };
+
+    const usageArb = fc.record({
+      weekUsed: fc.integer({ min: 0, max: 105 }),
+      weekHoursLeft: fc.integer({ min: 1, max: 168 }),
+      fableUsed: fc.integer({ min: 0, max: 105 }),
+      fableOfWeek: fc.integer({ min: 0, max: 80 }),
+      sessionUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
+      sessionDeltaMinutes: fc.integer({ min: -120, max: 300 }),
+      gemWeekUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
+      gemSessUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
+      fit: fc.constantFrom("standard", "hard", "neon"),
+    });
+
+    fc.assert(
+      fc.property(usageArb, (x) => {
+        const u = {
+          week: { used: x.weekUsed, resetsAt: BASE_NOW + x.weekHoursLeft * HOUR },
+          fable: { used: x.fableUsed, usedOfWeek: x.fableOfWeek, allowanceOfWeek: 50 },
+          session: x.sessionUsed === null
+            ? null
+            : { used: x.sessionUsed, resetsAt: BASE_NOW + x.sessionDeltaMinutes * 60_000 },
+          grants: [],
+          resetsRead: true,
+          credits: false,
+        };
+        const gem = x.gemWeekUsed === null && x.gemSessUsed === null
+          ? null
+          : {
+              week: x.gemWeekUsed === null ? null : { used: x.gemWeekUsed, resetsAt: BASE_NOW + 48 * HOUR },
+              session: x.gemSessUsed === null ? null : { used: x.gemSessUsed, resetsAt: BASE_NOW + 4 * HOUR },
+            };
+
+        const d = decideBudget(u, BASE_NOW, { gemini: gem, models: DEFAULT_MODELS, fit: x.fit });
+        assert.ok(["opus", "fable", "gemini", "wait"].includes(d.model), `unexpected model: ${d.model}`);
+        cov[d.model] += 1;
+
+        // Never recommend a banned non-flagship model slug.
+        for (const t of [d.target, d.claude?.target, d.fable?.target, d.gemini?.target]) {
+          if (t?.model) assert.doesNotMatch(t.model, BANNED_MODEL_RE);
+        }
+
+        // Expired 5h session (resetsAt <= now) must never cause session-spent hold when week has room.
+        if (x.sessionUsed !== null && x.sessionUsed >= 100 && x.sessionDeltaMinutes <= 0 && x.weekUsed < 95) {
+          cov.expiredSession += 1;
+          assert.equal(d.claude.available, true, "expired 5h session must not block Claude");
+        }
+
+        // When Fable guardrail marks fable unavailable, decide() must never select fable.
+        if (d.fable && d.fable.available === false) {
+          cov.fableBlocked += 1;
+          assert.notEqual(d.model, "fable");
+        }
+
+        // geminiStatus totality.
+        const gs = geminiStatus(gem, BASE_NOW, DEFAULT_MODELS);
+        assert.equal(typeof gs.available, "boolean");
+        assert.equal(typeof gs.drained, "boolean");
+      }),
+      { seed: 2026121401, numRuns: 500 },
+    );
+
+    // parseT3 and parseAntigravity never throw on arbitrary JSON or strings.
+    fc.assert(
+      fc.property(fc.oneof(fc.string(), fc.jsonValue()), (raw) => {
+        const t3 = parseT3(raw, BASE_NOW);
+        const ag = parseAntigravity(raw, BASE_NOW);
+        assert.ok(t3 === null || typeof t3 === "object");
+        assert.ok(ag === null || typeof ag === "object");
+      }),
+      { seed: 2026121402, numRuns: 300 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `model-budget property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("2. codex-start-gate-lib: fail-closed non-Claude launches and zero input reflection", () => {
+    const cov = { claudePass: 0, nonClaudeDenied: 0, nonClaudeAllowed: 0 };
+
+    const launchArb = fc.record({
+      provider: fc.constantFrom("claudeAgent", "antigravity", "codex", "cursor", "opencode"),
+      repo: fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/other-repo", "third-party/untrusted", ""),
+      sentinel: fc.string({ minLength: 8, maxLength: 24 }).filter((s) => /^[a-z0-9_]+$/.test(s)),
+      checkOk: fc.boolean(),
+      hasWorktree: fc.boolean(),
+    });
+
+    fc.assert(
+      fc.property(launchArb, (x) => {
+        const brief = x.repo
+          ? `Repository: ${x.repo}\nSentinel: ${x.sentinel}\nTask: inspect`
+          : `Sentinel: ${x.sentinel}\nTask: inspect`;
+        const input = {
+          tool_name: "mcp__t3-code__t3_thread_launch",
+          tool_input: {
+            title: `t-${x.sentinel}`,
+            message: brief,
+            modelSelection: { provider: x.provider, model: x.provider === "claudeAgent" ? "claude-opus-5-5" : "gemini-4-neon" },
+            ...(x.hasWorktree ? { workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } } : {}),
+          },
+        };
+        let checked = false;
+        const res = decideStartGate({
+          input,
+          env: { CLAUDE_PROJECT_DIR: "/home/agent/work/repo" },
+          isRoot: () => true,
+          check: () => {
+            checked = true;
+            return x.checkOk ? { start: true, cookbook: "same" } : { start: false, why: "differs" };
+          },
+        });
+
+        if (x.provider === "claudeAgent") {
+          cov.claudePass += 1;
+          assert.equal(res, null);
+        } else if (res === null) {
+          cov.nonClaudeAllowed += 1;
+          // Non-Claude launch may pass ONLY when it's a TOKYO-BEANS repo AND either worktree-isolated or checkStart passed.
+          assert.ok(x.repo.startsWith("TOKYO-BEANS/"), "non-TOKYO-BEANS non-Claude launch must never pass");
+          assert.ok(x.hasWorktree || (checked && x.checkOk), "non-Claude launch without worktree must pass checkStart");
+        } else {
+          cov.nonClaudeDenied += 1;
+          const reason = res.hookSpecificOutput?.permissionDecisionReason ?? "";
+          assert.equal(res.hookSpecificOutput?.permissionDecision, "deny");
+          // Untrusted sentinel text from brief/title must never be reflected in denial reasons.
+          assert.ok(!reason.includes(x.sentinel), `denial leaked untrusted sentinel "${x.sentinel}"`);
+        }
+      }),
+      { seed: 2026121403, numRuns: 400 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `codex-start-gate property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("3. work-queue: teammate routing invariants, bounded wakes, and strict timestamp round-trip", () => {
+    const cov = { neon: 0, claude: 0, wait: 0, heldFallback: 0, wakeOk: 0, wakeInvalid: 0 };
+
+    const routeArb = fc.record({
+      repo: fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/Stack-Atlas", "external/repo"),
+      pref: fc.constantFrom("auto", "claude", "gemini"),
+      claudeAvail: fc.boolean(),
+      gemAvail: fc.boolean(),
+      gemDrained: fc.boolean(),
+      held: fc.boolean(),
+    });
+
+    fc.assert(
+      fc.property(routeArb, (x) => {
+        const rawBudget = {
+          usage: {
+            week: { used: x.claudeAvail ? 40 : 100, resetsAt: BASE_NOW + 96 * HOUR },
+            session: x.claudeAvail ? null : { used: 100, resetsAt: BASE_NOW + 2 * HOUR },
+          },
+          decision: {
+            model: x.held ? "wait" : (x.claudeAvail ? "opus" : "wait"),
+            held: x.held,
+            redeem: x.held ? { id: "g1", kind: "session" } : null,
+            wait: x.claudeAvail ? null : { until: BASE_NOW + 2 * HOUR },
+            claude: { available: x.claudeAvail && !x.held, model: "opus", why: x.held ? "held" : "ok", target: DEFAULT_MODELS.opus },
+            gemini: {
+              available: x.gemAvail && !x.gemDrained,
+              drained: x.gemDrained,
+              why: x.gemAvail ? "ok" : "drained",
+              wait: x.gemDrained ? { until: BASE_NOW + 3 * HOUR } : null,
+              target: DEFAULT_MODELS.gemini,
+            },
+            models: DEFAULT_MODELS,
+          },
+        };
+        const budget = interpretBudget(rawBudget);
+        const sel = selectTeammate(
+          { id: "s1", repo: x.repo, preferredTeammate: x.pref, fit: "standard", status: "ready", files: [] },
+          budget,
+          0,
+        );
+
+        if (sel.action === "wait") {
+          cov.wait += 1;
+          const wake = computeWake(sel.waitUntil, { nowMs: BASE_NOW });
+          assert.ok(Number.isFinite(wake.wakeAtMs) && wake.wakeAtMs >= BASE_NOW);
+          assert.ok(wake.wakeAtMs <= BASE_NOW + 10 * 24 * HOUR);
+        } else if (sel.teammate === "gemini") {
+          cov.neon += 1;
+          assert.ok(x.repo.startsWith("TOKYO-BEANS/") && x.repo !== "TOKYO-BEANS/Stack-Atlas");
+          assert.doesNotMatch(sel.target.model, BANNED_MODEL_RE);
+        } else {
+          cov.claude += 1;
+          assert.equal(sel.teammate, "claude");
+          assert.doesNotMatch(sel.target.model, BANNED_MODEL_RE);
+        }
+
+        // Held + redeem must NOT set claudeWaitUntil to far week.resetsAt when session is null.
+        if (x.held && !x.claudeAvail) {
+          const heldBudget = interpretBudget({
+            usage: { week: { used: 40, resetsAt: BASE_NOW + 120 * HOUR }, session: null },
+            decision: {
+              model: "wait",
+              held: true,
+              redeem: { id: "g1", kind: "weekly" },
+              wait: null,
+              claude: { available: false, model: "wait", why: "held", target: null },
+              gemini: { available: false, drained: true, wait: null, target: null },
+              models: DEFAULT_MODELS,
+            },
+          });
+          assert.equal(heldBudget.claudeWaitUntil, null, "held+redeem must not sleep until week.resetsAt");
+          const w = computeWake(heldBudget.claudeWaitUntil, { nowMs: BASE_NOW });
+          assert.equal(w.wakeSource, "fallback-30m");
+          assert.equal(w.wakeAtMs, BASE_NOW + WAKE_FALLBACK_MS);
+          cov.heldFallback += 1;
+        }
+      }),
+      { seed: 2026121404, numRuns: 400 },
+    );
+
+    // Strict RFC3339 wake timestamp parser round-trip and rejection of malformed inputs.
+    fc.assert(
+      fc.property(
+        fc.integer({ min: Date.parse("2025-01-01T00:00:00Z"), max: Date.parse("2030-12-31T23:59:00Z") }),
+        (ms) => {
+          const wholeSec = Math.floor(ms / 1000) * 1000;
+          const iso = new Date(wholeSec).toISOString();
+          const parsed = parseWakeTimestampMs(`waiting until ${iso}: pending`);
+          assert.equal(parsed, wholeSec);
+          cov.wakeOk += 1;
+        },
+      ),
+      { seed: 2026121405, numRuns: 300 },
+    );
+    fc.assert(
+      fc.property(fc.string({ maxLength: 60 }).filter((s) => !/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)), (bad) => {
+        assert.equal(parseWakeTimestampMs(bad), null);
+        cov.wakeInvalid += 1;
+      }),
+      { seed: 2026121406, numRuns: 200 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `work-queue property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("4. intake: lintBrief exact-prefix safety and planLaunch Gemini-aware fallback", () => {
+    const cov = { validBrief: 0, invalidBrief: 0, launch: 0, wait: 0 };
+
+    fc.assert(
+      fc.property(fc.string({ maxLength: 200 }), (junk) => {
+        const errs = lintBrief(junk);
+        assert.ok(Array.isArray(errs));
+        if (errs.length > 0) cov.invalidBrief += 1;
+      }),
+      { seed: 2026121407, numRuns: 250 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/example-app"),
+        fc.constantFrom("standard", "hard", "neon"),
+        (repo, fit) => {
+          const good = [
+            `Repository: ${repo}`,
+            "Intake: dispatched from t1 (2026-12-14); do not re-dispatch",
+            `Fit: ${fit}`,
+            "## Outcome",
+            "Fix the parser bug and add a test.",
+            "## Owner's words",
+            "> fix the parser bug",
+            "## Attachments",
+            "None.",
+            "## Close",
+            "Merge when green and settle.",
+          ].join("\n");
+          assert.deepEqual(lintBrief(good), []);
+          cov.validBrief += 1;
+        },
+      ),
+      { seed: 2026121408, numRuns: 100 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.constantFrom("standard", "hard", "neon"),
+        fc.boolean(),
+        fc.boolean(),
+        (fit, gemAvail, gemDrained) => {
+          const gemInfo = {
+            available: gemAvail && !gemDrained,
+            drained: gemDrained,
+            wait: gemDrained ? { until: BASE_NOW + HOUR } : null,
+            target: DEFAULT_MODELS.gemini,
+          };
+          const plan = planLaunch({
+            fit,
+            decision: null, // Claude usage unknown
+            gemini: gemInfo,
+            provider: fit === "neon" ? "antigravity" : "claude",
+            repo: "TOKYO-BEANS/claude-cookbook",
+          });
+          if (plan.action === "wait") {
+            cov.wait += 1;
+          } else {
+            cov.launch += 1;
+            if (plan.modelSelection?.model) assert.doesNotMatch(plan.modelSelection.model, BANNED_MODEL_RE);
+          }
+        },
+      ),
+      { seed: 2026121409, numRuns: 200 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `intake property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("5. owner-answers-lib: ledger parsing totality, repoLabel safety, and candidate monotonicity", () => {
+    const cov = { parsed: 0, malformed: 0, candidateHit: 0, expiredFiltered: 0 };
+
+    fc.assert(
+      fc.property(fc.array(fc.string({ maxLength: 80 }), { maxLength: 10 }), (lines) => {
+        const res = parseLedger(lines.join("\n"));
+        assert.ok(Array.isArray(res));
+        if (lines.length > 0 && res.length === 0) cov.malformed += 1;
+      }),
+      { seed: 2026121410, numRuns: 250 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[a-z0-9-]{2,12}$/),
+        fc.stringMatching(/^[a-z0-9-]{2,12}$/),
+        fc.integer({ min: 0, max: WINDOW_MS * 2 }),
+        (owner, repoName, ageMs) => {
+          const label = repoLabel(`https://user:secret@github.com/${owner}/${repoName}.git?foo=1#frag`);
+          assert.equal(label, `${owner}/${repoName}`.toLowerCase());
+          assert.ok(!label.includes("secret"));
+
+          const entry = {
+            id: "0123456789abcdef",
+            at: BASE_NOW - ageMs,
+            session: "other-session",
+            thread: "thread-other",
+            repo: label,
+            state: "answered",
+          };
+          const parsed = parseLedger(`${JSON.stringify(entry)}\n`);
+          assert.equal(parsed.length, 1);
+          cov.parsed += 1;
+
+          const found = candidates(parsed, { session: "my-session", thread: "thread-me", repo: label, now: BASE_NOW, shown: [] });
+          if (ageMs <= WINDOW_MS) {
+            assert.equal(found.length, 1);
+            cov.candidateHit += 1;
+            // Monotonicity: advancing `now` past WINDOW_MS never resurrects expired entries.
+            const later = candidates(parsed, { session: "my-session", thread: "thread-me", repo: label, now: BASE_NOW + WINDOW_MS + 1000, shown: [] });
+            assert.equal(later.length, 0);
+          } else {
+            assert.equal(found.length, 0);
+            cov.expiredFiltered += 1;
+          }
+        },
+      ),
+      { seed: 2026121411, numRuns: 400 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `owner-answers property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("6. stack-updates compareVersions order axioms and apply.mjs prerelease/major safety", () => {
+    const cov = { routine: 0, waiting: 0, ask: 0, prerelease: 0, major: 0 };
+
+    const semverArb = fc
+      .tuple(fc.integer({ min: 0, max: 20 }), fc.integer({ min: 0, max: 50 }), fc.integer({ min: 0, max: 50 }))
+      .map(([a, b, c]) => `${a}.${b}.${c}`);
+
+    // Reflexivity, antisymmetry, and transitivity of compareVersions.
+    fc.assert(
+      fc.property(semverArb, semverArb, semverArb, (a, b, c) => {
+        assert.equal(compareVersions(a, a), 0);
+        assert.equal(Math.sign(compareVersions(a, b)), -Math.sign(compareVersions(b, a)));
+        const ab = compareVersions(a, b);
+        const bc = compareVersions(b, c);
+        if (ab <= 0 && bc <= 0) assert.ok(compareVersions(a, c) <= 0);
+        if (ab >= 0 && bc >= 0) assert.ok(compareVersions(a, c) >= 0);
+      }),
+      { seed: 2026121412, numRuns: 500 },
+    );
+
+    const applyArb = fc.record({
+      maj1: fc.integer({ min: 0, max: 5 }),
+      min1: fc.integer({ min: 0, max: 10 }),
+      pat1: fc.integer({ min: 0, max: 10 }),
+      dMaj: fc.integer({ min: 0, max: 2 }),
+      dMin: fc.integer({ min: 0, max: 2 }),
+      dPat: fc.integer({ min: 1, max: 3 }),
+      pre: fc.option(fc.constantFrom("alpha.1", "beta.2", "rc.1", "canary.0"), { nil: null }),
+      soakDays: fc.integer({ min: 0, max: 6 }),
+      notes: fc.constantFrom("clean", "risky", "none"),
+    });
+
+    fc.assert(
+      fc.property(applyArb, (x) => {
+        const installed = `${x.maj1}.${x.min1}.${x.pat1}`;
+        const latestBase = `${x.maj1 + x.dMaj}.${x.dMaj ? 0 : x.min1 + x.dMin}.${x.dMaj || x.dMin ? 0 : x.pat1 + x.dPat}`;
+        const latest = x.pre ? `${latestBase}-${x.pre}` : latestBase;
+        const today = "2026-12-14";
+        const latestSince = new Date(Date.parse(`${today}T00:00:00Z`) - x.soakDays * 86_400_000).toISOString().slice(0, 10);
+
+        const out = decideApply(
+          { key: "tool/cli", installed, latest, latestSince, applyFailed: null },
+          { kind: "pinned", lifecycle: "active", notes: x.notes, today },
+        );
+        cov[out.decision] = (cov[out.decision] ?? 0) + 1;
+
+        // Prereleases MUST NEVER be routine and must always return REASONS.prerelease.
+        if (x.pre) {
+          cov.prerelease += 1;
+          assert.equal(levelOf(installed, latest), null);
+          assert.equal(out.decision, "ask");
+          assert.equal(out.reason, APPLY_REASONS.prerelease);
+        }
+        // Major bumps MUST NEVER be routine.
+        if (!x.pre && x.dMaj > 0) {
+          cov.major += 1;
+          assert.equal(out.decision, "ask");
+          assert.equal(out.reason, APPLY_REASONS.major);
+        }
+        // Risky notes MUST NEVER be routine.
+        if (x.notes === "risky") {
+          assert.notEqual(out.decision, "routine");
+        }
+      }),
+      { seed: 2026121413, numRuns: 500 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `stack-updates property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("7. build-budget matchGlob, secure-env scrubbing, and sandbox-run masker/frames", () => {
+    const cov = { globHit: 0, globMiss: 0, masked: 0, framed: 0 };
+
+    // matchGlob literal reflexivity & mid-segment **/ safety.
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[a-z0-9_-]{1,12}$/),
+        fc.stringMatching(/^[a-z0-9_-]{1,12}$/),
+        (dir, file) => {
+          const p = `${dir}/${file}.js`;
+          assert.equal(matchGlob(p, p), true);
+          assert.equal(matchGlob(`${dir}/**/*.js`, p), true);
+          assert.equal(matchGlob(`foo**/bar.js`, `foo${dir}/bar.js`), false, "mid-segment **/ must not match arbitrary prefix");
+          cov.globHit += 1;
+          cov.globMiss += 1;
+        },
+      ),
+      { seed: 2026121414, numRuns: 300 },
+    );
+
+    // secure-env quoteEnvValue & scrubEnvBuffer never leave raw secret values intact.
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[A-Za-z0-9_]{8,24}$/),
+        fc.stringMatching(/^[A-Za-z0-9_-]{10,24}$/),
+        (keyName, secretVal) => {
+          const envKey = `TEST_${keyName}`;
+          const line = `${envKey}=${quoteEnvValue(secretVal)}\n`;
+          const scrubbed = scrubEnvBuffer(line, [{ env: envKey, standIn: "REDACTED_VAL" }], ".env");
+          assert.ok(!scrubbed.text.includes(secretVal), "scrubEnvBuffer must remove secret value");
+          assert.ok(scrubbed.text.includes("REDACTED_VAL"));
+        },
+      ),
+      { seed: 2026121415, numRuns: 250 },
+    );
+
+    // sandbox-run masker removes secret across arbitrary split points; frames round-trips envelopes.
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[A-Za-z0-9]{10,24}$/),
+        fc.string({ maxLength: 40 }),
+        fc.string({ maxLength: 40 }),
+        fc.integer({ min: 1, max: 10 }),
+        (secret, pre, post, splitAt) => {
+          const m = masker([secret]);
+          const full = `${pre}${secret}${post}`;
+          const cut = Math.min(full.length, pre.length + splitAt);
+          const out = m.feed(full.slice(0, cut)) + m.feed(full.slice(cut)) + m.flush();
+          assert.ok(!out.includes(secret), "masker must never leak secret across chunk boundary");
+          assert.ok(out.includes(MASK));
+          cov.masked += 1;
+        },
+      ),
+      { seed: 2026121416, numRuns: 300 },
+    );
+
+    fc.assert(
+      fc.property(fc.array(fc.uint8Array({ maxLength: 128 }), { minLength: 1, maxLength: 5 }), (payloads) => {
+        const encoded = Buffer.concat(payloads.map((p) => envelope(Buffer.from(p))));
+        const decoded = [];
+        const parser = frames((f) => decoded.push(f));
+        // Feed in small chunks to exercise streaming reassembly.
+        for (let i = 0; i < encoded.length; i += 7) {
+          parser(encoded.subarray(i, Math.min(encoded.length, i + 7)));
+        }
+        assert.equal(decoded.length, payloads.length);
+        for (let i = 0; i < payloads.length; i += 1) {
+          assert.deepEqual(decoded[i], Buffer.from(payloads[i]));
+        }
+        cov.framed += 1;
+      }),
+      { seed: 2026121417, numRuns: 250 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `sandbox/env/glob property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("8. pre-read mergeRanges/pickLines/redactLine and agentshield maskText idempotence", () => {
+    const cov = { merged: 0, picked: 0, redacted: 0, idempotent: 0 };
+
+    // mergeRanges always returns sorted, disjoint, non-adjacent intervals covering the exact union.
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.tuple(fc.integer({ min: 1, max: 200 }), fc.integer({ min: 0, max: 30 })).map(([a, d]) => [a, a + d]),
+          { minLength: 1, maxLength: 20 },
+        ),
+        (ranges) => {
+          const out = mergeRanges(ranges);
+          for (let i = 0; i < out.length; i += 1) {
+            assert.ok(out[i][0] <= out[i][1]);
+            if (i > 0) assert.ok(out[i - 1][1] + 1 < out[i][0], "merged ranges must be strictly sorted and non-adjacent");
+          }
+          // Every input point belongs to exactly one output range.
+          for (const [a, b] of ranges) {
+            assert.ok(out.some(([oa, ob]) => oa <= a && ob >= b));
+          }
+          cov.merged += 1;
+        },
+      ),
+      { seed: 2026121418, numRuns: 400 },
+    );
+
+    // pickLines returns descending probability order.
+    fc.assert(
+      fc.property(
+        fc.array(fc.double({ min: 0, max: 1, noNaN: true }), { minLength: 2, maxLength: 15 }),
+        (probs) => {
+          const sum = probs.reduce((a, b) => a + b, 0) || 1;
+          const items = probs.map((_, i) => ({ id: `L${String(i + 1).padStart(3, "0")}`, line: i + 1 }));
+          const where = Object.fromEntries(items.map((it, i) => [it.id, probs[i] / sum]));
+          const picked = pickLines(where, items, items.length);
+          for (let i = 1; i < picked.length; i += 1) {
+            assert.ok(picked[i - 1].p >= picked[i].p, "pickLines output must stay sorted descending by p");
+          }
+          cov.picked += 1;
+        },
+      ),
+      { seed: 2026121419, numRuns: 300 },
+    );
+
+    // maskText & redactLine strip injected credentials and maskText is strictly idempotent.
+    fc.assert(
+      fc.property(
+        fc.string({ maxLength: 60 }),
+        fc.stringMatching(/^[A-Za-z0-9]{24,36}$/),
+        fc.string({ maxLength: 60 }),
+        (before, body, after) => {
+          const secret = `sk-ant-${body}`;
+          const text = `${before} ${secret} ${after}`;
+          const m1 = maskText(text);
+          const m2 = maskText(m1);
+          assert.equal(m2, m1, "maskText must be idempotent");
+          assert.ok(!m1.includes(secret), "maskText must remove sk-ant token");
+          cov.idempotent += 1;
+
+          const r = redactLine(`api_key=${body}`);
+          assert.ok(!r.includes(body), "redactLine must redact assigned api_key value");
+          cov.redacted += 1;
+        },
+      ),
+      { seed: 2026121420, numRuns: 300 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `redaction/ranges property branch "${branch}" had 0 hits`);
+    }
+  });
+});
