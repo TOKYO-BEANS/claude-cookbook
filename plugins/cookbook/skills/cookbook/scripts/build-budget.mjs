@@ -2693,6 +2693,7 @@ export function runBuildBudget({
   const fileByRel = new Map();
   const filesByCategory = Object.fromEntries(ASSET_CATEGORIES.map((c) => [c, []]));
   const cachedBuffers = new Map();
+  const countedFiles = new Set();
   let totalReadBytes = 0;
 
   const readFileBounded = (file, maxBytes) => {
@@ -2706,7 +2707,8 @@ export function runBuildBudget({
       }
       return existing;
     }
-    if (totalReadBytes + file.bytes > MAX_TOTAL_READ_BYTES) {
+    const alreadyCounted = countedFiles.has(file.relPath);
+    if (!alreadyCounted && totalReadBytes + file.bytes > MAX_TOTAL_READ_BYTES) {
       throw new BuildBudgetError(
         `Cumulative read size exceeds ${MAX_TOTAL_READ_BYTES} byte limit at "${file.relPath}"`,
       );
@@ -2715,7 +2717,10 @@ export function runBuildBudget({
     if (!readRes.exists || !readRes.ok) {
       throw new BuildBudgetError(`Failed to read build file "${file.relPath}": ${readRes.error ?? "missing"}`);
     }
-    totalReadBytes += readRes.buffer.length;
+    if (!alreadyCounted) {
+      totalReadBytes += readRes.buffer.length;
+      countedFiles.add(file.relPath);
+    }
     file.bytes = readRes.buffer.length;
     if (readRes.buffer.length <= MAX_TEXT_SCAN_BYTES) {
       cachedBuffers.set(file.relPath, readRes.buffer);

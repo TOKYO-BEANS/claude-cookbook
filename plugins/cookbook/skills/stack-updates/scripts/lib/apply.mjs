@@ -27,6 +27,7 @@ export const REASONS = Object.freeze({
   localPort: "it is a local port with its own steps",
   skill: "a skill copy cannot be checked by the script after an install",
   unreadable: "its version change cannot be read",
+  prerelease: "it is a prerelease version",
   partial: "its notes are too long to check in full",
   unchecked: "its notes could not be checked yet",
   major: "major version",
@@ -97,6 +98,7 @@ export function decide(behind, { kind, lifecycle, selfUpdating = false, localPor
   if (kind === "skill") return ask(REASONS.skill); // nothing on disk says which commit a copy is
   if (kind === "command" && !ROUTINE_COMMAND_PARTS.includes(behind.key)) return ask(REASONS.outside);
   if (localPort) return ask(REASONS.localPort); // a plugin ported by hand: never a plain update
+  if (core(behind.latest)?.pre !== null && core(behind.latest) !== null) return ask(REASONS.prerelease);
   const level = levelOf(behind.installed, behind.latest);
   if (level === "major") return ask(REASONS.major);
   // No x.y.z step to read: only two different commit ids are an update that can be judged.

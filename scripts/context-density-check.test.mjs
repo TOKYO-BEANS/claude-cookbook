@@ -288,4 +288,6 @@ test("EOF frontmatter detection, bloat_warnings est_tokens>=400 filter, and CLI 
   });
   assert.equal(report.untracked_new, 1);
   assert.equal(report.bloat_warnings, 0);
+  // Overlapping filler phrases still count each matching pattern independently.
+  assert.equal(countFillerHits("you should always make sure that you check"), 2);
 });

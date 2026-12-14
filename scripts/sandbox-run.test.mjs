@@ -1249,13 +1249,18 @@ test("--claude: the token goes with the command only, masked on the way back; wi
   }
 });
 
-test("takeSlot treats an empty peer slot file as LIMITS.runVcpuSeconds instead of 0", () => {
+test("takeSlot treats an empty peer slot file as LIMITS.runVcpuSeconds instead of 0 and cleans orphaned .tmp-run files", () => {
   const dir = mkdtempSync(join(tmpdir(), "sandbox-slot-empty-"));
   try {
     writeFileSync(join(dir, "run-999999-empty"), "");
-    const slot = takeSlot(dir, { pid: 12345, alive: () => true, cost: 100 });
+    writeFileSync(join(dir, ".tmp-run-888888-dead"), "100");
+    writeFileSync(join(dir, ".tmp-run-999999-live"), "100");
+    const slot = takeSlot(dir, { pid: 12345, alive: (pid) => pid === 999999, cost: 100 });
     assert.ok(slot);
     assert.equal(slot.reserved, LIMITS.runVcpuSeconds);
+    const files = readdirSync(dir);
+    assert.ok(!files.includes(".tmp-run-888888-dead"), "orphaned temp file of dead pid is removed");
+    assert.ok(files.includes(".tmp-run-999999-live"), "live pid temp file is untouched");
     slot.release();
   } finally {
     rmSync(dir, { recursive: true, force: true });

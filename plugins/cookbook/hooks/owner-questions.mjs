@@ -47,7 +47,12 @@ function startBroker(pipe) {
 
 async function classify(text) {
   const deadline = Date.now() + BUDGET_MS;
-  const pipe = pipeName(stateDir);
+  let pipe;
+  try {
+    pipe = pipeName(stateDir);
+  } catch (e) {
+    return { ok: false, error: `broker socket unavailable (${e?.message ?? "unknown"})` };
+  }
   let answer = await askBroker(text, { pipe, timeoutMs: 7000 });
   if (answer.ok || answer.error !== "no broker") return answer;
   const start = startBroker(pipe);

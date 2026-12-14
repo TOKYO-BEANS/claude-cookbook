@@ -8,7 +8,7 @@
 // its own pipe; a request of another version is answered "version" (a failure, not "nothing
 // open").
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,20 +23,32 @@ const SOCKET_MS = 15_000;
 const STALE_PROBE_MS = 1000;
 const MAX_REQUEST = 64 * 1024;
 
-function privateSocketDir() {
-  const uid = process.getuid?.();
-  const dir = join(tmpdir(), `cookbook-oq-${Number.isInteger(uid) ? uid : "u"}`);
+function ensurePrivateDir(dir, uid) {
   try {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const st = lstatSync(dir);
     if (!st.isSymbolicLink() && st.isDirectory() && (!Number.isInteger(uid) || st.uid === uid)) {
-      try { chmodSync(dir, 0o700); } catch { /* ignore */ }
-      return dir;
+      chmodSync(dir, 0o700);
+      return true;
     }
   } catch {
-    // fall back to tmpdir() if private subdir cannot be created
+    // caller tries next private candidate or fails closed
   }
-  return tmpdir();
+  return false;
+}
+
+function privateSocketDir(stateDir, sockFile) {
+  const uid = process.getuid?.();
+  const candidates = [join(tmpdir(), `cookbook-oq-${Number.isInteger(uid) ? uid : "u"}`)];
+  if (stateDir) {
+    const fallback = join(stateDir, "s");
+    // POSIX sun_path is typically 104-108 bytes; use stateDir fallback only when the path fits.
+    if (Buffer.byteLength(join(fallback, sockFile), "utf8") <= 100) candidates.push(fallback);
+  }
+  for (const dir of candidates) {
+    if (ensurePrivateDir(dir, uid)) return dir;
+  }
+  throw new Error("cannot secure a private directory for the broker socket");
 }
 
 export function pipeName(stateDir, version = VERSION) {
@@ -59,7 +71,22 @@ export function pipeName(stateDir, version = VERSION) {
       writeFileSync(file, JSON.stringify({ id }), { flag: "wx", mode: 0o600 });
     } catch (e) {
       if (e?.code === "EEXIST") {
-        id = readId() ?? id;
+        const existing = readId();
+        if (existing) {
+          id = existing;
+        } else {
+          // Existing pipe.json is empty/corrupt: atomically repair via a 0o600 temp file.
+          const tmp = join(stateDir, `pipe.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+          try {
+            writeFileSync(tmp, JSON.stringify({ id }), { flag: "wx", mode: 0o600 });
+            try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
+            renameSync(tmp, file);
+            id = readId() ?? id;
+          } catch {
+            try { unlinkSync(tmp); } catch { /* ignore */ }
+            id = readId() ?? id;
+          }
+        }
       } else {
         writeFileSync(file, JSON.stringify({ id }), { mode: 0o600 });
       }
@@ -68,7 +95,8 @@ export function pipeName(stateDir, version = VERSION) {
   // Each question version has its own pipe, so sessions started before a plugin update and
   // after it each keep a broker of their own; the old one exits when it goes idle.
   const name = `cookbook-owner-questions-${id}-${createHash("sha256").update(version).digest("hex").slice(0, 8)}`;
-  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(privateSocketDir(), `${name}.sock`);
+  const sockFile = `${name}.sock`;
+  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(privateSocketDir(stateDir, sockFile), sockFile);
 }
 
 export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_MS, version = VERSION }) {

@@ -20,8 +20,6 @@ export const FILLER_PATTERNS = Object.freeze([
   /\bwhenever you are about to\b/gi,
 ]);
 
-const COMBINED_FILLER_RE = /\b(?:in order to|make sure that you|you should always make sure|it is important to note that|please note that|for the purpose of|when you need to|whenever you are about to)\b/gi;
-
 export const TYPED_ONLY_ALLOWLIST = new Set(["ctx-doctor", "ctx-stats", "ctx-upgrade", "swarm"]);
 const EXCLUDE_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "dist", "build", "worktrees"]);
 
@@ -61,8 +59,12 @@ export function checkFrontmatter(text) {
 
 export function countFillerHits(text) {
   const clean = normalizeLf(text);
-  const found = clean.match(COMBINED_FILLER_RE);
-  return found ? found.length : 0;
+  let total = 0;
+  for (const re of FILLER_PATTERNS) {
+    const found = clean.match(re);
+    if (found) total += found.length;
+  }
+  return total;
 }
 
 export function walkMd(rootDir) {

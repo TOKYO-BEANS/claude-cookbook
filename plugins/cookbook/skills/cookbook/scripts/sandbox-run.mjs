@@ -301,6 +301,13 @@ export function takeSlot(dir, { pid = process.pid, alive = isAlive, max = LIMITS
   let waiting = 0;
   let reserved = 0;
   for (const name of readdirSync(dir)) {
+    const orphanTmp = /^\.tmp-run-([1-9][0-9]*)-/.exec(name);
+    if (orphanTmp) {
+      if (name !== `.tmp-${mine}` && !alive(Number(orphanTmp[1]))) {
+        rmSync(join(dir, name), { force: true });
+      }
+      continue;
+    }
     const holder = /^run-([1-9][0-9]*)-/.exec(name);
     if (!holder || name === mine) continue;
     if (!alive(Number(holder[1]))) {
