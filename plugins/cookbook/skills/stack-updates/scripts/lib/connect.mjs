@@ -148,6 +148,31 @@ async function jevAnswered(home, now) {
   }
 }
 
+const PARALLEL_STAMP = join(".local", "share", "stack-updates", "parallel-last-ok.json");
+const PARALLEL_MAX_AGE_MS = 24 * 3_600_000;
+
+// Proof-of-life written by parallel-secure.mjs on real authenticated exit-0 calls: skips
+// at most that day's paid health probe whenever Parallel answered within 24 hours (0 credits).
+export async function parallelAnswered(home, now = Date.now()) {
+  let fh;
+  try {
+    fh = await open(join(home, PARALLEL_STAMP), "r");
+    const { size } = await fh.stat();
+    if (size <= 0 || size > 4096) return false;
+    const buf = Buffer.alloc(size);
+    await fh.read(buf, 0, size, 0);
+    const parsed = JSON.parse(buf.toString("utf8"));
+    if (parsed?.ok !== true || typeof parsed?.at !== "number" || !Number.isFinite(parsed.at)) return false;
+    const at = new Date(now).getTime();
+    if (parsed.at - at > JEV_MAX_FUTURE_MS) return false;
+    return at - parsed.at <= PARALLEL_MAX_AGE_MS;
+  } catch {
+    return false;
+  } finally {
+    await fh?.close().catch(() => {});
+  }
+}
+
 // ---- runChecks -------------------------------------------------------------
 
 // `-> { broken: { service, error }[], unchecked: string[], working: string[] }`.

@@ -45,19 +45,19 @@
 // read, stored or printed: tools that need a key run through their shims.
 // Every stage that touches the disk, the network or a process gets `{ home, fetcher,
 // gh, run }` from `main`, so tests pass a fixture profile and fakes.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
-  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync,
+  closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NOTES, decide, decideAll, warnsOf } from "./lib/apply.mjs";
 import { READ_LIMIT, compare, compareVersions, isQuiet, isRisky, loadState, saveState } from "./lib/compare.mjs";
-import { checkSkillServers, dueDates, runChecks } from "./lib/connect.mjs";
+import { checkSkillServers, dueDates, parallelAnswered, runChecks } from "./lib/connect.mjs";
 import { RESPONSE_LIMIT, readLatest, releaseNotes } from "./lib/feeds.mjs";
 import { defaultRun, findUnlisted, projectRepository, readInstalled } from "./lib/inventory.mjs";
-import { readChange } from "./lib/read.mjs";
+import { ANSWER_KEYS, READ_CACHE_VERSION, buildRequest, readChange, validateAnswers } from "./lib/read.mjs";
 import { quietLine, renderReport } from "./lib/report.mjs";
 import { markSeen, readSeen } from "./lib/notice.mjs";
 import { CONNECTION_CHECKS, DEFAULT_MACHINE, MACHINES, SELF_UPDATING_TOOLS } from "./lib/tables.mjs";
@@ -531,7 +531,7 @@ async function stageConnect(ctx) {
   const checks = await runChecks(ctx.catalog, { ...deps, checks: free });
   // The paid check: at most once per real local day; later runs that day reuse its outcome.
   const marker = readPaidMarker(ctx);
-  const ran = {}, paidNames = [];
+  const ran = {}, paidNames = [], stampedNames = [];
   const tools = (Array.isArray(ctx.catalog?.tools) ? ctx.catalog.tools : []).filter((t) => isObject(t) && (t.lifecycle === "active" || t.lifecycle === "trial"));
   for (const [id, entry] of Object.entries(CONNECTION_CHECKS).filter(([, c]) => c.paid)) {
     const tool = tools.find((t) => t.id === id);
@@ -539,6 +539,10 @@ async function stageConnect(ctx) {
     let outcome;
     if (marker) {
       outcome = storedOutcome(own(marker, id));
+    } else if (id === "parallel" && await parallelAnswered(ctx.home, ctx.now)) {
+      // Recent (<24h) real authenticated Parallel CLI success skips today's paid probe.
+      outcome = { error: null };
+      stampedNames.push(tool.name);
     } else {
       // The tool alone, with no parts, so only its table entry runs.
       const one = await runChecks({ tools: [{ id, name: tool.name, lifecycle: tool.lifecycle, parts: [] }] }, { ...deps, checks: { [id]: entry } });
@@ -573,6 +577,8 @@ async function stageConnect(ctx) {
   const sources = (Array.isArray(result.unreadableSources) ? result.unreadableSources : []).filter((x) => !/^[^:]* MCP skills: /.test(String(x)));
   result.unreadableSources = [...sources, ...skills.failed];
   result.paidChecks = paidNames;
+  if (stampedNames.length) result.stampedChecks = stampedNames;
+  else delete result.stampedChecks;
   result.quiet = isQuiet(result);
   addStage(result, "connect");
   return { file: writeJson(ctx, "result.json", result) };
@@ -663,6 +669,19 @@ async function stageRead(ctx) {
   }
   const nameOf = (c) => String(ctx.toolById.get(c.tool)?.name ?? c.tool).toLowerCase();
   changes.sort((a, b) => Number(b.risky) - Number(a.risky) || cmpText(nameOf(a), nameOf(b)) || cmpText(String(a.part), String(b.part)));
+  // Persistent content-addressed Opus read cache: re-runs or retries on identical release notes
+  // reuse cached answers at 0 Claude Opus High quota.
+  const readCacheFile = join(ctx.stateDir, "read-cache.json");
+  let readCache = {};
+  try {
+    const raw = JSON.parse(readFileSync(readCacheFile, "utf8"));
+    if (isObject(raw)) readCache = raw;
+  } catch {
+    readCache = {};
+  }
+  let cacheDirty = false;
+  const sha = (s) => createHash("sha256").update(String(s ?? ""), "utf8").digest("hex");
+
   // Reads made in this run folder so far: a second read stage adds to them.
   const prev = isObject(result.reads) ? result.reads : {};
   const n = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
@@ -675,22 +694,53 @@ async function stageRead(ctx) {
       c.notRead = c.notesError ? `release notes could not be fetched (${c.notesError})` : "no release notes found";
       continue;
     }
+    const tool = ctx.toolById.get(c.tool) ?? { id: c.tool };
+    const recipe = typeof tool.recipe === "string" ? recipeText(recipePages(ctx), tool.recipe) : "";
+    const noteText = texts.get(c);
+    // Hash the exact prompt stdin + READ_CACHE_VERSION so any change to kind, part, tool metadata,
+    // recipe, notes, model, effort, or system prompt invalidates the cache entry cleanly.
+    const req = buildRequest(c, tool, recipe, noteText);
+    const cacheKey = sha(`${READ_CACHE_VERSION}\n${req.stdin}`).slice(0, 32);
+    const hit = own(readCache, cacheKey);
+    const cleanCached = isObject(hit) && hit.v === READ_CACHE_VERSION ? validateAnswers(hit.answers) : null;
+    if (cleanCached) {
+      hit.at = Date.now();
+      cacheDirty = true;
+      const out = { ...c, answers: cleanCached, notRead: null, readCached: true };
+      delete out.readUsage;
+      changes[i] = out;
+      continue;
+    }
     if (reads.count + reads.failed >= READ_LIMIT) {
       c.answers = null;
       c.notRead = "cap";
       continue;
     }
-    const tool = ctx.toolById.get(c.tool) ?? { id: c.tool };
-    const recipe = typeof tool.recipe === "string" ? recipeText(recipePages(ctx), tool.recipe) : "";
-    const done = await readChange(c, tool, recipe, texts.get(c), { run: ctx.run, home: ctx.home });
+    const done = await readChange(c, tool, recipe, noteText, { run: ctx.run, home: ctx.home });
     if (isObject(done.answers)) {
       reads.count += 1;
       if (isObject(done.readUsage)) {
         reads.input += n(done.readUsage.input);
         reads.output += n(done.readUsage.output);
       } else reads.missingUsage += 1;
+      readCache[cacheKey] = { v: READ_CACHE_VERSION, at: Date.now(), answers: done.answers };
+      cacheDirty = true;
     } else reads.failed += 1;
     changes[i] = done;
+  }
+  if (cacheDirty) {
+    try {
+      const entries = Object.entries(readCache)
+        .filter(([, v]) => isObject(v) && v.v === READ_CACHE_VERSION && isObject(v.answers))
+        .sort((a, b) => (b[1].at ?? 0) - (a[1].at ?? 0))
+        .slice(0, 200);
+      mkdirSync(ctx.stateDir, { recursive: true });
+      const tmp = `${readCacheFile}.${process.pid}.tmp`;
+      writeFileSync(tmp, `${JSON.stringify(Object.fromEntries(entries))}\n`, { mode: 0o600 });
+      renameSync(tmp, readCacheFile);
+    } catch {
+      // cache persistence is best-effort
+    }
   }
   result.changes = changes;
   result.reads = reads;

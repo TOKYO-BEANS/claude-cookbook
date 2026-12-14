@@ -434,3 +434,48 @@ test("corrupt or empty pipe.json is atomically repaired so clients and broker sh
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("owner-questions broker caches ok verdicts by text and skips Jev on invariant/delegated turns", async () => {
+  const pipe = process.platform === "win32" ? `\\\\.\\pipe\\oq-cache-${process.pid}` : join(tmpdir(), `oqc-${process.pid}.sock`);
+  let asks = 0;
+  const server = await startBroker({
+    pipe,
+    ask: async () => {
+      asks += 1;
+      return { ok: true, answers: { owner_item: 0.1, declares_done: 0.05 } };
+    },
+    idleMs: 60_000,
+  });
+  try {
+    const a1 = await askBroker("All checks passed; continuing.", { pipe, timeoutMs: 2000 });
+    const a2 = await askBroker("All checks passed; continuing.", { pipe, timeoutMs: 2000 });
+    assert.deepEqual(a1, a2);
+    assert.equal(asks, 1, "identical closing text served from broker LRU cache");
+  } finally {
+    server.close();
+  }
+
+  // Delegated task exits before reading transcript; dialog+asked skips Jev classify().
+  let readCalls = 0;
+  let classifyCalls = 0;
+  const delegated = await run({
+    input: { hook_event_name: "Stop", transcript_path: "x", last_assistant_message: "Done." },
+    env: { CLAUDE_CODE_ENTRYPOINT: "t3-code", T3CODE_THREAD_ID: "thread:delegated-task:abc" },
+    readFile: () => { readCalls += 1; return ""; },
+    classify: async () => { classifyCalls += 1; return { ok: true, answers: { owner_item: 0, declares_done: 0 } }; },
+    log: () => {},
+  });
+  assert.equal(delegated, null);
+  assert.equal(readCalls, 0, "delegated child skipped reading transcript");
+  assert.equal(classifyCalls, 0);
+
+  const dialogAsked = await run({
+    input: { hook_event_name: "Stop", transcript_path: "x", last_assistant_message: "Which option do you want?" },
+    env: { CLAUDE_CODE_ENTRYPOINT: "cli" },
+    readFile: () => [prompt("go"), ASK(), result(), say("Which option?")].map((e) => JSON.stringify(e)).join("\n"),
+    classify: async () => { classifyCalls += 1; return { ok: true, answers: { owner_item: 0.95, declares_done: 0 } }; },
+    log: () => {},
+  });
+  assert.equal(dialogAsked, null);
+  assert.equal(classifyCalls, 0, "dialog turn that already called AskUserQuestion skipped Jev");
+});

@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
-import { maskText, shapesIn } from "../agentshield/sanitize.mjs";
+import { hasNamedSecretShape, maskText } from "../agentshield/sanitize.mjs";
 
 const SAFE_SEGMENT = /^[A-Za-z0-9._-]{1,64}$/;
 const shortHash = (s) => createHash("sha256").update(String(s)).digest("hex").slice(0, 12);
@@ -146,7 +146,7 @@ function cleanValue(value, counts, key = "") {
   if (typeof value === "string") {
     if (DROPPED_KEYS.has(key)) { bump(counts, `${key}-dropped`); return "<dropped>"; }
     // An id is kept only when no named credential shape is in it: "random-looking" alone is what ids are.
-    if (ID_KEYS.has(key) && ID_VALUE.test(value) && shapesIn(value).every((n) => n === "long-random")) return value;
+    if (ID_KEYS.has(key) && ID_VALUE.test(value) && !hasNamedSecretShape(value)) return value;
     if (IMAGE.test(value)) { bump(counts, "image-dropped"); return "<image-dropped>"; }
     const cut = value.length > MAX_STRING ? (bump(counts, "string-cut"), `${value.slice(0, MAX_STRING)}<cut ${value.length - MAX_STRING} chars>`) : value;
     return maskText(cut, counts);
@@ -199,6 +199,7 @@ function ensurePrivateDir(dir, stopAt) {
 /** Copies each new or grown transcript. Returns { copied, skipped, bytesIn, bytesOut, counts }. */
 export function archiveAll({ sources = defaultSources(), dest = defaultDest() } = {}) {
   ensurePrivateDir(dest, dest);
+  const securedDirs = new Set([resolve(dest)]);
   const indexPath = join(dest, "index.json");
   const index = existsSync(indexPath) ? JSON.parse(readFileSync(indexPath, "utf8")) : {};
   const result = { copied: 0, skipped: 0, bytesIn: 0, bytesOut: 0, counts: {} };
@@ -219,7 +220,11 @@ export function archiveAll({ sources = defaultSources(), dest = defaultDest() } 
       }
       const packed = zstdCompressSync(Buffer.from(cleanTranscript(text, result.counts)));
       const out = join(dest, `${key}.zst`);
-      ensurePrivateDir(dirname(out), dest);
+      const outDir = resolve(dirname(out));
+      if (!securedDirs.has(outDir)) {
+        ensurePrivateDir(outDir, dest);
+        securedDirs.add(outDir);
+      }
       writeFileSync(`${out}.tmp`, packed, { mode: 0o600 });
       renameSync(`${out}.tmp`, out);
       index[key] = { size, mtimeMs, archivedAt: new Date().toISOString() };

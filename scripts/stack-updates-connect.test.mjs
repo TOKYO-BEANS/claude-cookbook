@@ -5,7 +5,9 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { runChecks, dueDates, scrub, checkSkillServers, JEV_LOG, JEV_ANSWER_OUTCOMES } from "../plugins/cookbook/skills/stack-updates/scripts/lib/connect.mjs";
+import { runChecks, dueDates, parallelAnswered, scrub, checkSkillServers, JEV_LOG, JEV_ANSWER_OUTCOMES } from "../plugins/cookbook/skills/stack-updates/scripts/lib/connect.mjs";
+import { isAuthenticatedCall, run as runParallelSecure } from "../plugins/cookbook/skills/cookbook/scripts/parallel-secure.mjs";
+import { READ_CACHE_VERSION, validateAnswers } from "../plugins/cookbook/skills/stack-updates/scripts/lib/read.mjs";
 import { message, skillCount } from "../plugins/cookbook/skills/stack-updates/scripts/lib/mcp-skills.mjs";
 import { expandTokens } from "../plugins/cookbook/skills/stack-updates/scripts/lib/inventory.mjs";
 import { CONNECTION_CHECKS, MCP_SKILL_SERVERS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/tables.mjs";
@@ -418,4 +420,45 @@ test("MCP skills: in an event stream the answer to the request is found after a 
   ].join("\n");
   assert.equal(skillCount(message(stream, 2)), 3);
   assert.equal(message(stream, 2).id, 2);
+});
+
+test("parallelAnswered recognizes a fresh 24-hour parallel-last-ok.json stamp and rejects stale or future stamps", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "parallel-stamp-"));
+  try {
+    assert.equal(await parallelAnswered(dir, NOW), false);
+    const stampDir = join(dir, ".local", "share", "stack-updates");
+    mkdirSync(stampDir, { recursive: true });
+    const stampFile = join(stampDir, "parallel-last-ok.json");
+    writeFileSync(stampFile, JSON.stringify({ at: NOW.getTime() - 12 * 3_600_000, ok: true }));
+    assert.equal(await parallelAnswered(dir, NOW), true, "12-hour-old stamp proves same-day Parallel connectivity");
+    writeFileSync(stampFile, JSON.stringify({ at: NOW.getTime() - 30 * 3_600_000, ok: true }));
+    assert.equal(await parallelAnswered(dir, NOW), false, "30-hour-old stamp is stale");
+    writeFileSync(stampFile, JSON.stringify({ at: NOW.getTime() + 10 * 60_000, ok: true }));
+    assert.equal(await parallelAnswered(dir, NOW), false, "future stamp rejected");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // parallel-secure only writes parallel-last-ok.json for authenticated API subcommands, never --help/--version.
+  assert.equal(isAuthenticatedCall(["--help"]), false);
+  assert.equal(isAuthenticatedCall(["--version"]), false);
+  assert.equal(isAuthenticatedCall(["search", "--help"]), false);
+  assert.equal(isAuthenticatedCall(["search", "query"]), true);
+  assert.equal(isAuthenticatedCall(["extract", "https://example.com"]), true);
+  const pHome = mkdtempSync(join(tmpdir(), "parallel-sec-"));
+  try {
+    const fakeDeps = { home: pHome, say: () => {}, start: async () => 0, readKey: async () => ({ key: "k-test", route: "test" }) };
+    assert.equal(await runParallelSecure(["--help"], fakeDeps), 0);
+    assert.equal(await parallelAnswered(pHome, Date.now()), false, "--help wrote no stamp");
+    assert.equal(await runParallelSecure(["--version"], fakeDeps), 0);
+    assert.equal(await parallelAnswered(pHome, Date.now()), false, "--version wrote no stamp");
+    assert.equal(await runParallelSecure(["search", "hello"], fakeDeps), 0);
+    assert.equal(await parallelAnswered(pHome, Date.now()), true, "authenticated search wrote proof-of-life stamp");
+    assert.match(READ_CACHE_VERSION, /^[0-9a-f]{16}$/);
+    assert.deepEqual(validateAnswers({ changed: "a\u202eb", affects: "no", adopt: "no" }), { changed: "ab", affects: "no", adopt: "no" });
+    assert.equal(validateAnswers({ changed: "line1\nline2", affects: "no", adopt: "no" }), null, "multiline cached answer rejected");
+    assert.equal(validateAnswers({ changed: "x".repeat(301), affects: "no", adopt: "no" }), null, "overlong cached answer rejected");
+  } finally {
+    rmSync(pHome, { recursive: true, force: true });
+  }
 });

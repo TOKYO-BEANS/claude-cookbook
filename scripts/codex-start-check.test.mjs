@@ -1246,3 +1246,62 @@ test("t3_thread_launch to Antigravity is allowed ONLY on this thread's own check
   assert.equal(wtOk.out, null);
   assert.deepEqual(wtOk.check.calls, [{ repo: "claude-cookbook", checkout: wt }]);
 });
+
+test("GraphQL batch blob fetch cuts multi-file checks to 1 call, and parent symlinks without worktrees still pass", (t) => {
+  const s = scene(t);
+  put(s.checkout, "GEMINI.md", "g\n");
+  put(s.checkout, ".claude/rules/r1.md", "r1\n");
+  put(s.checkout, ".claude/rules/r2.md", "r2\n");
+  git(s.checkout, "add", ".");
+  git(s.checkout, "commit", "-q", "-m", "extra instruction files");
+  const sha = git(s.checkout, "rev-parse", "HEAD");
+  const restHub = github({ sha, origin: s.checkout });
+  const calls = [];
+  const gqlGh = (args) => {
+    calls.push(args);
+    if (args[0] === "api" && args[1] === "graphql") {
+      const q = args.find((a) => a.startsWith("query=")) ?? "";
+      const repoObj = {};
+      for (const m of q.matchAll(/b(\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
+        const idx = m[1];
+        const oid = m[2];
+        const r = restHub(["api", `repos/TOKYO-BEANS/claude-cookbook/git/blobs/${oid}`, "-H", "Accept: application/vnd.github.raw"]);
+        if (r.status === 0) {
+          const text = r.stdout.toString("utf8");
+          repoObj[`b${idx}`] = { byteSize: Buffer.byteLength(text, "utf8"), isBinary: false, isTruncated: false, text };
+        }
+      }
+      return { status: 0, stdout: Buffer.from(JSON.stringify({ data: { repository: repoObj } })) };
+    }
+    return restHub(args);
+  };
+  const out = checkStart({ repo: "claude-cookbook", checkout: s.checkout, home: s.home, gh: gqlGh });
+  assert.equal(out.start, true);
+  assert.equal(calls.filter((c) => c[1] === "graphql").length, 1, "all 6 blobs fetched in one GraphQL batch");
+  assert.equal(calls.filter((c) => String(c[1]).includes("/git/blobs/")).length, 0, "zero per-file REST blob calls");
+
+  // Truncated GraphQL blob replies MUST NOT be accepted; they fall back to REST and catch a truncated disk file.
+  const truncCalls = [];
+  const truncGh = (args) => {
+    truncCalls.push(args);
+    if (args[0] === "api" && args[1] === "graphql") {
+      const q = args.find((a) => a.startsWith("query=")) ?? "";
+      const repoObj = {};
+      for (const m of q.matchAll(/b(\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
+        repoObj[`b${m[1]}`] = { byteSize: 100, isBinary: false, isTruncated: true, text: "g\n" };
+      }
+      return { status: 0, stdout: Buffer.from(JSON.stringify({ data: { repository: repoObj } })) };
+    }
+    return restHub(args);
+  };
+  const truncOut = checkStart({ repo: "claude-cookbook", checkout: s.checkout, home: s.home, gh: truncGh });
+  assert.equal(truncOut.start, true);
+  assert.ok(truncCalls.filter((c) => String(c[1]).includes("/git/blobs/")).length >= 4, "truncated GraphQL blobs fell back to REST");
+
+  // A directory symlink pointing to `.claude` (or checkout root) when NO linked worktrees exist still passes.
+  if (process.platform !== "win32") {
+    symlinkSync(join(s.checkout, ".claude"), join(s.checkout, "claude-alias"));
+    const withAlias = checkStart({ repo: "claude-cookbook", checkout: s.checkout, home: s.home, gh: gqlGh });
+    assert.equal(withAlias.start, true, "alias to .claude passes when no registered worktree is skipped");
+  }
+});

@@ -1631,3 +1631,103 @@ test("machine scope end to end: spine checks only its tools, names itself in the
   assert.ok(!Object.keys(readJson(join(folder, "inventory.json")).installed).some((k) => k.startsWith("browserbase/")));
   assert.equal(readJson(join(folder, "inventory.json")).unlisted.items.length, UNLISTED);
 });
+
+test("stageConnect: fresh (<24h) parallel-last-ok.json skips paid Parallel probe and records stampedChecks; stale stamp runs probe", async (t) => {
+  const home = tmp(t), state = tmp(t);
+  cpSync(HOME, home, { recursive: true });
+  const stampDir = join(home, ".local", "share", "stack-updates");
+  mkdirSync(stampDir, { recursive: true });
+  const stampFile = join(stampDir, "parallel-last-ok.json");
+  const dayMs = new Date("2026-11-13T07:00:00").getTime();
+
+  // Fresh stamp (2h old): Parallel paid probe is skipped and recorded in stampedChecks.
+  writeFileSync(stampFile, JSON.stringify({ at: dayMs - 2 * 3_600_000, ok: true }));
+  const calls1 = [];
+  const d1 = fakes();
+  const run1 = await cli(["run", "--home", home, "--state", state, "--today", "2026-11-13"], {
+    ...d1,
+    run: async (argv, opts) => { calls1.push(argv); return d1.run(argv, opts); },
+  });
+  assert.equal(run1.code, 0, run1.err);
+  const res1 = readJson(join(state, "runs", "2026-11-13", "result.json"));
+  assert.deepEqual(res1.paidChecks, [], "fresh stamp skips paid Parallel probe");
+  assert.deepEqual(res1.stampedChecks, ["Parallel"], "fresh stamp records Parallel in stampedChecks");
+  assert.ok(res1.working.includes("Parallel"));
+  assert.equal(d1.run.count(/parallel-cli/), 0, "parallel CLI probe was never spawned");
+
+  // Stale stamp (30h old) on next day: paid Parallel probe runs normally.
+  const day2Ms = new Date("2026-11-14T07:00:00").getTime();
+  writeFileSync(stampFile, JSON.stringify({ at: day2Ms - 30 * 3_600_000, ok: true }));
+  const d2 = fakes();
+  const run2 = await cli(["run", "--home", home, "--state", state, "--today", "2026-11-14"], d2);
+  assert.equal(run2.code, 0, run2.err);
+  const res2 = readJson(join(state, "runs", "2026-11-14", "result.json"));
+  assert.deepEqual(res2.paidChecks, ["Parallel"], "stale stamp runs live paid Parallel probe");
+  assert.equal(res2.stampedChecks, undefined);
+  assert.equal(d2.run.count(/parallel-cli/), 1, "parallel CLI probe ran once");
+});
+
+test("stageRead: persistent read-cache.json skips repeat claude reads, clears notRead/readUsage, rejects stale/tampered entries, and caps at 200", async (t) => {
+  const home = tmp(t), state = tmp(t);
+  cpSync(HOME, home, { recursive: true });
+  const gh = {
+    "repos/firecrawl/cli/releases?per_page=30": [
+      { tag_name: "v1.32.0", draft: false, prerelease: false, body: "Added --faster flag for batch scrapes." },
+      { tag_name: "v1.31.0", draft: false, prerelease: false, body: "Added --fast flag for batch scrapes." },
+    ],
+  };
+  let claudeCalls = 0;
+  const wrapClaude = (base) => async (argv, opts) => {
+    if (argv[0] === "claude" && argv.includes("-p")) claudeCalls += 1;
+    return base(argv, opts);
+  };
+  // Day 1: establish baseline on 1.31.0.
+  const d1 = fakes({ npm: "1.31.0", gh });
+  assert.equal((await cli(["run", "--home", home, "--state", state, "--today", "2026-11-13"], { ...d1, run: wrapClaude(d1.run) })).code, 0);
+  // Seed 205 dummy entries in read-cache.json to prove the 200-entry LRU trim.
+  const cachePath = join(state, "read-cache.json");
+  const baseCache = {};
+  const { READ_CACHE_VERSION } = await import("../plugins/cookbook/skills/stack-updates/scripts/lib/read.mjs");
+  for (let i = 0; i < 205; i += 1) {
+    baseCache[`seed_${String(i).padStart(4, "0")}`] = { v: READ_CACHE_VERSION, at: 1000 + i, answers: { changed: "old", affects: "no", adopt: "no" } };
+  }
+  writeFileSync(cachePath, JSON.stringify(baseCache));
+
+  // Day 2: new release 1.32.0 triggers 1 live claude read and writes read-cache.json (trimmed to 200).
+  const d2 = fakes({ npm: "1.32.0", gh });
+  const r2 = await cli(["run", "--home", home, "--state", state, "--today", "2026-11-14"], { ...d2, run: wrapClaude(d2.run) });
+  assert.equal(r2.code, 0, r2.err);
+  assert.equal(claudeCalls, 1, "first read of 1.32.0 invoked claude once");
+  const cacheAfterWrite = readJson(cachePath);
+  assert.equal(Object.keys(cacheAfterWrite).length, 200, "read-cache.json trimmed to 200 entries");
+
+  // Re-running read stage in a fresh run folder with stale notRead/readUsage on the change hits read-cache.json (0 claude calls).
+  const out2 = join(state, "runs", "2026-11-14-retry");
+  mkdirSync(out2, { recursive: true });
+  cpSync(join(state, "runs", "2026-11-14", "next-state.json"), join(out2, "next-state.json"));
+  const origRes = readJson(join(state, "runs", "2026-11-14", "result.json"));
+  const retryChange = { ...origRes.changes[0], notRead: "cap", readUsage: { input: 999, output: 11 } };
+  delete retryChange.answers;
+  writeFileSync(join(out2, "result.json"), JSON.stringify({ ...origRes, changes: [retryChange], stages: ["inventory", "latest", "compare"] }));
+  const rRetry = await cli(["read", "--home", home, "--state", state, "--today", "2026-11-14", "--out", out2], { ...d2, run: wrapClaude(d2.run) });
+  assert.equal(rRetry.code, 0, rRetry.err);
+  assert.equal(claudeCalls, 1, "repeat read of identical release notes reused read-cache.json with 0 claude calls");
+  const retryRes = readJson(join(out2, "result.json"));
+  assert.equal(retryRes.changes[0].readCached, true);
+  assert.equal(retryRes.changes[0].notRead, null, "cache hit clears prior notRead");
+  assert.equal(retryRes.changes[0].readUsage, undefined, "cache hit clears prior readUsage");
+
+  // Tampering cached answers with multiline injection forces a cache miss and re-read.
+  const tampered = readJson(cachePath);
+  for (const k of Object.keys(tampered)) {
+    if (!k.startsWith("seed_")) tampered[k].answers.changed = "bad\ninjected";
+  }
+  writeFileSync(cachePath, JSON.stringify(tampered));
+  const out3 = join(state, "runs", "2026-11-14-tamper");
+  mkdirSync(out3, { recursive: true });
+  cpSync(join(state, "runs", "2026-11-14", "next-state.json"), join(out3, "next-state.json"));
+  writeFileSync(join(out3, "result.json"), JSON.stringify({ ...origRes, changes: [retryChange], stages: ["inventory", "latest", "compare"] }));
+  const rTamper = await cli(["read", "--home", home, "--state", state, "--today", "2026-11-14", "--out", out3], { ...d2, run: wrapClaude(d2.run) });
+  assert.equal(rTamper.code, 0, rTamper.err);
+  assert.equal(claudeCalls, 2, "tampered multiline cache entry missed and re-ran claude");
+});
