@@ -38,7 +38,7 @@ const PLUGIN_ID = /^[a-zA-Z0-9._-]{1,80}@[a-zA-Z0-9._-]{1,80}$/;
 const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const PROJECT_KEY = /^[a-z0-9-]{1,40}$/;
 const PROJECT_PATH = /^(?!.*\.\.)[A-Za-z0-9._-]{1,80}(?:\/[A-Za-z0-9._-]{1,80}){0,5}$/;
-const SCRIPT_EXT = /\.(exe|cmd|bat|com|ps1|mjs|js|sh)$/i;
+const SCRIPT_EXT = /\.(exe|cmd|bat|com|ps1|mjs|js|sh|py)$/i;
 
 const cause = (e) => String(e?.message ?? e).split("\n")[0].slice(0, 180) || "unreadable";
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

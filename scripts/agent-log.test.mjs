@@ -594,6 +594,26 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
       { provider: "codex", project: "p", session: "samepref-2222", start: "2026-12-08", errors: [{ tool: "shell", text: "Exit code: 2", sig: signature("shell", "Exit code: 2") }], owner: [] },
     ], { days: 7, now: Date.parse("2026-12-08T12:00:00Z") });
     assert.match(twoCodexMd, /2 sessions, 2 times.*shell: exit code: #/);
+
+    // Unsettled Antigravity sessions detector: flags sessions ending without closing/waiting tool call,
+    // and excludes sessions that called t3_thread_organize, ask_question, or call_mcp_tool(tool_call -> t3_thread_organize).
+    assert.match(md, /## Unsettled Antigravity sessions/);
+    assert.match(md, /2 Antigravity sessions ended without a closing or waiting tool call/);
+    assert.match(md, /`antigravity\/abc12345 agconv02` — All checks green\./);
+    const settledAg = sessionSignals([
+      agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", created_at: "2026-12-09T09:00:00Z", content: "Ship PR" }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", tool_calls: [{ name: "call_mcp_tool", args: { ToolName: "tool_call", Arguments: { name: "t3_thread_organize", arguments: { action: "settle" } } } }] }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", content: "Done and settled." }),
+    ], { provider: "antigravity", project: "antigravity", session: "agsettled-1" });
+    assert.equal(settledAg.unsettledAntigravity, undefined, "settled Antigravity session not flagged");
+    const askedAg = sessionSignals([
+      agRecord({ type: "USER_INPUT", source: "USER_EXPLICIT", created_at: "2026-12-09T09:00:00Z", content: "Check options" }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", tool_calls: [{ name: "ask_question", args: {} }] }),
+      agRecord({ type: "PLANNER_RESPONSE", source: "MODEL", content: "Waiting on your choice." }),
+    ], { provider: "antigravity", project: "antigravity", session: "agasked-1" });
+    assert.equal(askedAg.unsettledAntigravity, undefined, "waiting ask_question Antigravity session not flagged");
+    const cleanMd = buildDigest([settledAg, askedAg], { days: 7, now: Date.parse("2026-12-09T12:00:00Z") });
+    assert.match(cleanMd, /No unsettled Antigravity sessions recorded\./);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

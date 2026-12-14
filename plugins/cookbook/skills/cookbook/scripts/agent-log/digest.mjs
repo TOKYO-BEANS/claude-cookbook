@@ -123,7 +123,15 @@ function extractCodexToolError(output) {
   return code === "0" ? "" : trimmed.slice(m.index);
 }
 
-/** Signals of one session's records: { provider, project, session, start, errors, owner, replies, directives }. */
+const CLOSING_TOOL_RE = /(?:^|__)(?:t3_thread_organize|ask_question|t3_thread_update|schedule_task|watch_pull_request|t3_thread_handoff)$/;
+
+function isClosingToolCall(tc) {
+  if (!tc || typeof tc !== "object") return false;
+  const candidates = [tc.name, tc.args?.ToolName, tc.args?.name, tc.args?.Arguments?.name];
+  return candidates.some((v) => typeof v === "string" && CLOSING_TOOL_RE.test(v.trim()));
+}
+
+/** Signals of one session's records: { provider, project, session, start, errors, owner, replies, directives, unsettledAntigravity }. */
 export function sessionSignals(records, { provider = "", project = "", session = "" } = {}) {
   const tools = new Map();
   let pendingTools = [];
@@ -134,6 +142,9 @@ export function sessionSignals(records, { provider = "", project = "", session =
   const codexResponseReplies = [];
   const codexEventReplies = [];
   let inferredProvider = provider;
+  let agTurnClosed = false;
+  let agEndedWithReply = false;
+  let agLastReplyPreview = "";
   const out = { provider, project, session, start: null, errors: [], owner: [], replies: [], directives: [] };
   const handleCodexItem = (item) => {
     if (!item || typeof item !== "object") return;
@@ -203,9 +214,15 @@ export function sessionSignals(records, { provider = "", project = "", session =
       if (!inferredProvider) inferredProvider = "antigravity";
       const calls = Array.isArray(r.tool_calls) ? r.tool_calls : [];
       pendingTools = calls.map((tc) => (typeof tc?.name === "string" && tc.name.trim() ? tc.name.trim() : "unknown"));
+      if (calls.some(isClosingToolCall)) agTurnClosed = true;
       if (r.status !== "ERROR" && r.status !== "CANCELED" && calls.length === 0 && typeof r.content === "string" && r.content.trim()) {
         const text = r.content.trim();
-        out.replies.push({ chars: text.length, lines: text.split("\n").length, preview: clip(oneLine(text), 120) });
+        const preview = clip(oneLine(text), 120);
+        out.replies.push({ chars: text.length, lines: text.split("\n").length, preview });
+        agEndedWithReply = true;
+        agLastReplyPreview = preview;
+      } else if (calls.length > 0) {
+        agEndedWithReply = false;
       }
       continue;
     }
@@ -227,6 +244,8 @@ export function sessionSignals(records, { provider = "", project = "", session =
     if (r.type === "USER_INPUT") {
       if (!inferredProvider) inferredProvider = "antigravity";
       if (r.source === "SYSTEM") continue;
+      agTurnClosed = false;
+      agEndedWithReply = false;
       const typed = stripAttachmentPrefix(oneLine(extractAntigravityUserText(r.content)));
       if (!typed || HARNESS_PREFIX.test(typed)) continue;
       out.owner.push(clip(typed, 400));
@@ -287,6 +306,9 @@ export function sessionSignals(records, { provider = "", project = "", session =
   out.directives = out.owner
     .map((text) => ({ triggers: matchStandingDirectives(text), text }))
     .filter((d) => d.triggers.length > 0);
+  if (inferredProvider === "antigravity" && !out.isSubagent && agEndedWithReply && !agTurnClosed) {
+    out.unsettledAntigravity = { preview: agLastReplyPreview };
+  }
   return out;
 }
 
@@ -421,6 +443,15 @@ export function buildDigest(sessions, { days, now = Date.now(), longReplyChars =
       ...directives.map((d) => `- **${d.start || "unknown-date"}**${d.provider ? ` [${d.provider}]` : ""} \`${d.project} ${d.session}\` (${d.triggers.join(", ")}): ${d.text}`),
     ]
     : ["No candidate standing directives recorded."];
+  const unsettledAg = sessions
+    .filter((s) => s.provider === "antigravity" && !s.isSubagent && s.unsettledAntigravity)
+    .sort((a, b) => String(a.start ?? "").localeCompare(String(b.start ?? "")) || String(a.session ?? "").localeCompare(String(b.session ?? "")));
+  const unsettledAgSection = unsettledAg.length
+    ? [
+      `${unsettledAg.length} Antigravity session${unsettledAg.length === 1 ? "" : "s"} ended without a closing or waiting tool call (\`t3_thread_organize\`, \`ask_question\`, \`t3_thread_update\`, \`schedule_task\`, \`watch_pull_request\`, \`t3_thread_handoff\`):`,
+      ...unsettledAg.map((s) => `- **${String(s.start ?? "").slice(0, 10) || "unknown-date"}** \`${s.project} ${String(s.session ?? "").slice(0, 8)}\` — ${s.unsettledAntigravity.preview}`),
+    ]
+    : ["No unsettled Antigravity sessions recorded."];
   const lines = [
     `# Agent log digest: ${days} days to ${new Date(now).toISOString().slice(0, 10)}`, "",
     `${sessionSummary}, ${sessions.reduce((n, s) => n + s.errors.length, 0)} tool errors, ${sessions.reduce((n, s) => n + s.owner.length, 0)} owner messages.`, "",
@@ -430,6 +461,8 @@ export function buildDigest(sessions, { days, now = Date.now(), longReplyChars =
     ...replySection,
     "", "## Owner standing directives (never-repeat-yourself check)", "",
     ...directiveSection,
+    "", "## Unsettled Antigravity sessions", "",
+    ...unsettledAgSection,
     "", "## What the owner typed, by session", "",
   ];
   for (const s of [...sessions].filter((x) => x.owner.length).sort((a, b) => String(a.start).localeCompare(String(b.start)))) {

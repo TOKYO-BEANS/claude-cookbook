@@ -451,6 +451,7 @@ export async function fetchStage(manifest, outDir, providers, opts) {
   let before = null;
   let after = null;
   if (cloudTodo.length > 0) {
+    cloudTodo.sort((a, b) => a.i - b.i);
     before = await providers.balance(); // throws when unreadable: nothing is spent
     if (!before || typeof before.remaining !== "number") throw new Error("could not read the Firecrawl balance; refusing to spend");
     // Plan within the cap; pages past it are listed as skipped, never dropped.

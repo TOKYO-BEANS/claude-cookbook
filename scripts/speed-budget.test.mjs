@@ -641,12 +641,17 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     const cssUrlSlashStar = scanCssDocument(
       '.a { background: url(/*); background: url(https://example.com/a/*); background: url(x\n"); }\n.b { content: "\\41\n" }\n.hero { background-image: image-set("https://imgset.evil.test/1x.webp" 1x type("image/webp"), url("https://imgset2.evil.test/2x.webp") 2x); }\n@\\69 mport "https://esc-import.evil.test/a.css";\n@\\66 ont-face { font-family: X; \\73 rc: u\\72 l("https://esc-font.evil.test/f.woff2"); }\n.c { background: \\75 rl("https://esc-url.evil.test/bg.png"); }',
     );
-    assert.ok(cssUrlSlashStar.urls.includes("https://example.com/a/*"));
-    assert.ok(cssUrlSlashStar.urls.includes("https://imgset.evil.test/1x.webp"));
-    assert.ok(cssUrlSlashStar.urls.includes("https://imgset2.evil.test/2x.webp"));
-    assert.ok(cssUrlSlashStar.urls.includes("https://esc-import.evil.test/a.css"));
-    assert.ok(cssUrlSlashStar.urls.includes("https://esc-font.evil.test/f.woff2"));
-    assert.ok(cssUrlSlashStar.urls.includes("https://esc-url.evil.test/bg.png"));
+    const cssUrls = new Set(cssUrlSlashStar.urls);
+    for (const u of [
+      "https://example.com/a/*",
+      "https://imgset.evil.test/1x.webp",
+      "https://imgset2.evil.test/2x.webp",
+      "https://esc-import.evil.test/a.css",
+      "https://esc-font.evil.test/f.woff2",
+      "https://esc-url.evil.test/bg.png",
+    ]) {
+      assert.ok(cssUrls.has(u), `Expected CSS URL ${u}`);
+    }
     assert.deepEqual(cssUrlSlashStar.imports, ["https://esc-import.evil.test/a.css"]);
     assert.equal(cssUrlSlashStar.fontFaces.length, 1);
     assert.deepEqual(cssUrlSlashStar.fontFaces[0].srcUrls, ["https://esc-font.evil.test/f.woff2"]);
@@ -665,20 +670,38 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
         "https://refresh-space.evil.test/",
       ],
     );
-    assert.ok(htmlEdge.inlineScripts.some((s) => s.includes("https://fo.evil.test/a.js")));
-    assert.ok(htmlEdge.inlineScripts.some((s) => s.includes("https://breakout.evil.test/b.js")));
-    assert.ok(htmlEdge.inlineScripts.some((s) => s.includes("https://double-esc.evil.test/d.js")));
+    const htmlEdgeInlineUrls = new Set(
+      htmlEdge.inlineScripts.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    for (const u of [
+      "https://fo.evil.test/a.js",
+      "https://breakout.evil.test/b.js",
+      "https://double-esc.evil.test/d.js",
+    ]) {
+      assert.ok(htmlEdgeInlineUrls.has(u), `Expected inline script URL ${u}`);
+    }
 
     // Foreign <svg> <style>/<script> Data/XML decoding + comments/CDATA, script <!--> abrupt escape, on* handlers, a[ping], and srcdoc font links
     const foreignHtml = scanHtmlDocument(
       '<svg><style>/* ok */body{background:url("https&#58;//svg-style-ent.evil.test/bg.png")}</style><script><!-- </script> --><![CDATA[fetch("https://svg-cdata.evil.test/c.js");]]>fetch("https&#58;//svg-script-ent.evil.test/s.js")</script></svg><script>var a = "<!--><script>";</script><img src="https&#58;//after-abrupt-script.evil.test/a.png" onload="fetch(\'https://onload.evil.test/o.js\')"><a href="/ok" ping="https://ping.evil.test/p">ok</a><iframe srcdoc=\'<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Srcdoc">\'></iframe><script></script>',
     );
-    assert.ok(foreignHtml.inlineStyles.some((s) => s.includes("https://svg-style-ent.evil.test/bg.png")));
-    assert.ok(foreignHtml.inlineScripts.some((s) => s.includes("https://svg-cdata.evil.test/c.js") && s.includes("https://svg-script-ent.evil.test/s.js")));
-    assert.ok(foreignHtml.inlineScripts.some((s) => s.includes("https://onload.evil.test/o.js")));
+    const foreignStyleUrls = new Set(
+      foreignHtml.inlineStyles.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    assert.ok(foreignStyleUrls.has("https://svg-style-ent.evil.test/bg.png"));
+    assert.ok(
+      foreignHtml.inlineScripts.some((s) => {
+        const urls = new Set(extractExplicitUrlsFromText(s).map((r) => r.url));
+        return urls.has("https://svg-cdata.evil.test/c.js") && urls.has("https://svg-script-ent.evil.test/s.js");
+      }),
+    );
+    const foreignScriptUrls = new Set(
+      foreignHtml.inlineScripts.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    assert.ok(foreignScriptUrls.has("https://onload.evil.test/o.js"));
     assert.ok(foreignHtml.resourceUrls.some((r) => r.url === "https://after-abrupt-script.evil.test/a.png"));
     assert.ok(foreignHtml.resourceUrls.some((r) => r.url === "https://ping.evil.test/p"));
-    assert.ok(foreignHtml.stylesheetLinkRefs.includes("https://fonts.googleapis.com/css2?family=Srcdoc"));
+    assert.ok(new Set(foreignHtml.stylesheetLinkRefs).has("https://fonts.googleapis.com/css2?family=Srcdoc"));
 
     // Foreign <svg> literal '<' in JS, breakout tag/parent </svg> inside <style>, Data-state &quot prefix, and foreign <![CDATA[...]]>
     const foreignMore = scanHtmlDocument(
@@ -687,8 +710,15 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     assert.ok(foreignMore.resourceUrls.some((r) => r.url === "https://after-cdata.evil.test/i.png"));
     assert.ok(foreignMore.resourceUrls.some((r) => r.url === "https://breakout-in-style.evil.test/b.png"));
     assert.ok(foreignMore.resourceUrls.some((r) => r.url === "https://after-close-svg.evil.test/c.png"));
-    assert.ok(foreignMore.inlineScripts.some((s) => s.includes("https://after-lt.evil.test/x.js")));
-    assert.ok(foreignMore.inlineStyles.some((s) => s.includes('@import "https://data-quot.evil.test/a.css"')));
+    const foreignMoreScriptUrls = new Set(
+      foreignMore.inlineScripts.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    assert.ok(foreignMoreScriptUrls.has("https://after-lt.evil.test/x.js"));
+    assert.ok(
+      foreignMore.inlineStyles.some((s) =>
+        scanCssDocument(s).imports.includes("https://data-quot.evil.test/a.css"),
+      ),
+    );
 
     // End-tag quoted '>' skipping, nested elements inside foreign <style>, <font color> & </p>/</br> breakouts, and namespace-specific MathML/SVG integration points
     const htmlBreakouts = scanHtmlDocument(
@@ -818,7 +848,10 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
     ]) {
       assert.ok(mathAndImplicitHtml.resourceUrls.some((r) => r.url === u), `Expected resource URL ${u}`);
     }
-    assert.ok(mathAndImplicitHtml.inlineScripts.some((s) => s.includes("https://button-scope.evil.test/f.js")));
+    const mathInlineUrls = new Set(
+      mathAndImplicitHtml.inlineScripts.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    assert.ok(mathInlineUrls.has("https://button-scope.evil.test/f.js"));
 
     // XML mode for standalone .svg: <?xml-stylesheet?>, no HTML5 breakouts, namespace-prefixed tags and *:href
     const xmlSvg = scanHtmlDocument(
@@ -834,7 +867,7 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
       0,
       { xmlMode: true },
     );
-    assert.ok(xmlSvg.stylesheetLinkRefs.includes("https://fonts.googleapis.com/css2?family=SvgPi"));
+    assert.ok(new Set(xmlSvg.stylesheetLinkRefs).has("https://fonts.googleapis.com/css2?family=SvgPi"));
     for (const u of [
       "https://fonts.googleapis.com/css2?family=SvgPi",
       "https://svg-ns-img.evil.test/c.png",
@@ -843,8 +876,14 @@ describe("build-budget.mjs config, glob, and linear-time parser tests", () => {
       assert.ok(xmlSvg.resourceUrls.some((r) => r.url === u), `Expected XML SVG resource URL ${u}`);
     }
     assert.ok(xmlSvg.anchorUrls.some((r) => r.url === "https://svg-ns-anchor.example/link"));
-    assert.ok(xmlSvg.inlineStyles.some((s) => s.includes("svg-cdata-css.evil.test")));
-    assert.ok(xmlSvg.inlineScripts.some((s) => s.includes("svg-cdata-js.evil.test")));
+    const xmlStyleUrls = new Set(
+      xmlSvg.inlineStyles.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    const xmlScriptUrls = new Set(
+      xmlSvg.inlineScripts.flatMap((s) => extractExplicitUrlsFromText(s).map((r) => r.url)),
+    );
+    assert.ok(xmlStyleUrls.has("https://svg-cdata-css.evil.test/a.css"));
+    assert.ok(xmlScriptUrls.has("https://svg-cdata-js.evil.test/b.js"));
     const unicodeTextUrls = extractExplicitUrlsFromText('const city = "İstanbul"; fetch("https://unicode-js.evil.test/b.js");');
     assert.deepEqual(unicodeTextUrls, [{ url: "https://unicode-js.evil.test/b.js", isNamespaceContext: false }]);
     const ipv6Text = extractExplicitUrlsFromText('// comment\nfetch("https://[2001:db8::2]/exfil"); fetch("//proto-js.evil.test/p.js"); fetch("///triple-slash.evil.test/t.js");');

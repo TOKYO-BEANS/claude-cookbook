@@ -727,6 +727,30 @@ test("isPublicHttpUrl SSRF guard, isUsableLocalMarkdown, runNode timeout/output 
     assert.equal(nestedRes.ok, true);
     assert.equal(nestedRes.metadata.title, "Nested");
     assert.ok(seenArgs.every(([, a]) => a.includes("--public-only") && !a.includes("--json")));
+
+    // cloudTodo sorts by search rank p.i before credit planning even if a lower-ranked page fails local scrape first.
+    const rankMan = {
+      question: QUESTION,
+      queries: [],
+      pages: [
+        { i: 0, url: "https://a.test/rank0", status: "pending" },
+        { i: 1, url: "https://a.test/rank1", status: "pending" },
+      ],
+    };
+    const scrapedOrder = [];
+    await fetchStage(rankMan, dir, {
+      async balance() { return { remaining: 50 }; },
+      async scrapeLocal(url) {
+        if (url.endsWith("rank0")) await new Promise((r) => setTimeout(r, 35));
+        return { ok: false, error: "local fail" };
+      },
+      async scrape(url) {
+        scrapedOrder.push(url);
+        return { ok: true, markdown: body, metadata: {}, creditsUsed: 1 };
+      },
+    }, { maxCredits: 1, pdfPages: 3, scrapeConcurrency: 2 });
+    assert.deepEqual(scrapedOrder, ["https://a.test/rank0"], "credit cap keeps rank 0 despite slower local failure");
+    assert.equal(rankMan.pages[1].status, "skipped");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

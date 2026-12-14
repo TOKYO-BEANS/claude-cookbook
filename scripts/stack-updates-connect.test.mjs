@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { runChecks, dueDates, scrub, checkSkillServers, JEV_LOG, JEV_ANSWER_OUTCOMES } from "../plugins/cookbook/skills/stack-updates/scripts/lib/connect.mjs";
 import { message, skillCount } from "../plugins/cookbook/skills/stack-updates/scripts/lib/mcp-skills.mjs";
 import { expandTokens } from "../plugins/cookbook/skills/stack-updates/scripts/lib/inventory.mjs";
@@ -180,7 +180,7 @@ const entry = (ts, outcome, kind = "compact") => JSON.stringify({ ts, kind, outc
 const jevState = async () => runChecks(jevCat, { run: noRun, home, now: NOW, checks: {} });
 
 test("Jev: only a real answer counts, and only within 48 hours", async () => {
-  assert.ok(JEV_LOG.endsWith("jev-compaction-decisions.jsonl"));
+  assert.equal(basename(JEV_LOG), "jev-compaction-decisions.jsonl");
   assert.deepEqual([...JEV_ANSWER_OUTCOMES], ["jev"]);
   rmSync(join(home, ".claude"), { recursive: true, force: true });
   assert.deepEqual((await jevState()).unchecked, ["TypeSafe / Jev"], "no log");

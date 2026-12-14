@@ -116,6 +116,10 @@ test("the side-chat table uses real start_session values and enforces top models
   }
   const fable = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, "$1`claude-fable-5-2`");
   assert.deepEqual(errors({ profilesText: fable }), []);
+  for (const newer of ["claude-opus-5-6", "claude-opus-6-0", "claude-fable-5-3"]) {
+    const ok = real.profilesText.replace(/^(\| code \| )`claude-opus-5-5`/m, `$1\`${newer}\``);
+    assert.deepEqual(errors({ profilesText: ok }), [], newer);
+  }
   for (const eff of ["low", "medium"]) {
     const low = real.profilesText.replace(/^(\| code \| `claude-opus-5-5` \| )high/m, `$1${eff}`);
     assert.ok(errors({ profilesText: low }).some((e) => /side chat code: effort/.test(e)), eff);
