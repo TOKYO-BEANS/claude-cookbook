@@ -56,9 +56,19 @@ export const launchReason = (missing) =>
 // names the brief's missing parts. A launch with no message starts an idle chat: left alone.
 export function decideLaunch({ input, env = {}, intakeDir = false }) {
   // Every launch from an intake folder, a subagent's or a delegate's too: the brief is all the new chat gets.
-  if (!intakeDir || !LAUNCH.test(str(input?.tool_name))) return null;
+  const matched = LAUNCH.exec(str(input?.tool_name));
+  if (!intakeDir || !matched) return null;
+  const tool = matched[1];
   const ti = isObject(input.tool_input) ? input.tool_input : {};
-  const briefs = Array.isArray(ti.threads) ? ti.threads.map((t) => t?.prompt) : [ti.message];
+  let briefs;
+  if (tool === "create_threads") {
+    if (!Array.isArray(ti.threads) || ti.threads.length === 0) {
+      return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: launchReason(Object.keys(BRIEF_PARTS)) } };
+    }
+    briefs = ti.threads.map((t) => (isObject(t) ? t.prompt : ""));
+  } else {
+    briefs = [ti.message];
+  }
   const missing = new Set();
   for (const brief of briefs) {
     if (brief === undefined || brief === null) continue;

@@ -370,6 +370,52 @@ test("hook, launch from the Inbox: a brief without its parts is denied by name; 
   const batch = { hook_event_name: "PreToolUse", session_id: "s1", tool_name: "mcp__t3-code__create_threads", tool_input: { threads: [{ prompt: BRIEF }, { prompt: "second job" }] } };
   assert.equal(decideLaunch({ input: batch, env: T3, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
   assert.equal(decideLaunch({ input: { ...batch, tool_input: { threads: [{ prompt: BRIEF }] } }, env: T3, intakeDir: true }), null);
+
+  // Strict tool-name switching: spurious threads:[] on t3_thread_launch cannot bypass message linting,
+  // and empty/non-array threads on create_threads are denied.
+  assert.equal(decideLaunch({ input: launch("bad brief", { threads: [] }), env: T3, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(decideLaunch({ input: { ...batch, tool_input: { threads: [] } }, env: T3, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
+  assert.equal(decideLaunch({ input: { ...batch, tool_input: { threads: "not-an-array" } }, env: T3, intakeDir: true }).hookSpecificOutput.permissionDecision, "deny");
+
+  // lintBrief requires exact "Repository: " separator (matching codex-start-gate-lib.mjs).
+  assert.ok(lintBrief(BRIEF.replace("Repository: ", "Repository:\t")).includes("repository"));
+  assert.ok(lintBrief(BRIEF.replace("Repository: ", "Repository:X")).includes("repository"));
+});
+
+test("intake plan preserves fresh Gemini quota and resolved flagship slug when Claude usage is absent", async () => {
+  const customGemini = { providerInstanceId: "antigravity", model: "gemini-5-neon", label: "Gemini 5 Neon high", options: { thought_level: "high" } };
+  const models = { ...M, gemini: customGemini };
+  const resetAt = NOW + 2 * 3_600_000;
+
+  // Drained Gemini + missing Claude usage -> non-Claude intake waits until Gemini reset instead of launching into drained quota.
+  const drainedUsage = async () => ({
+    error: "no Claude sign-in found",
+    gemini: { at: NOW - 60_000, usage: { session: { used: 100, resetsAt: resetAt }, week: { used: 40, resetsAt: NOW + 5 * DAY } } },
+    models,
+  });
+  const waitRes = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO, "--provider", "other"], now: NOW, usage: drainedUsage });
+  assert.equal(waitRes.code, 1);
+  const waitPlan = JSON.parse(waitRes.out);
+  assert.equal(waitPlan.action, "wait");
+  assert.equal(waitPlan.until, resetAt);
+
+  // Fresh available Gemini + missing Claude usage -> non-Claude intake launches with resolved newest-flagship Gemini slug + startCheck.
+  const availUsage = async () => ({
+    error: "no Claude sign-in found",
+    gemini: { at: NOW - 60_000, usage: { session: { used: 10, resetsAt: resetAt }, week: { used: 15, resetsAt: NOW + 5 * DAY } } },
+    models,
+  });
+  const okRes = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO, "--provider", "other"], now: NOW, usage: availUsage });
+  assert.equal(okRes.code, 0);
+  const okPlan = JSON.parse(okRes.out);
+  assert.equal(okPlan.action, "launch");
+  assert.equal(okPlan.modelSelection.model, "gemini-5-neon");
+  assert.equal(okPlan.startCheck, true);
+
+  // Claude intake with unknown Claude usage stays unchanged (keeps its own model).
+  const claudeRes = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--provider", "claude"], now: NOW, usage: drainedUsage });
+  assert.equal(claudeRes.code, 0);
+  assert.equal(JSON.parse(claudeRes.out).modelSelection, null);
 });
 
 test("hook, one call: the state is kept per session, and an error of its own stops nothing", () => {

@@ -118,6 +118,11 @@ const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const PS_SHELLS = new Set(["powershell", "pwsh"]);
 const SCRIPT = /\.(m|c)?(j|t)s$/i;
 
+const TIMEOUT_VAL_FLAGS = new Set(["-k", "--kill-after", "-s", "--signal"]);
+const ENV_VAL_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
+const NICE_VAL_FLAGS = new Set(["-n", "--adjustment"]);
+const NPM_VAL_FLAGS = new Set(["-w", "--workspace", "--filter", "-F", "--loglevel", "--config", "--userconfig", "--cache", "--registry", "--script-shell"]);
+
 // The words of one command after the wrappers that only start another: `VAR=1`,
 // `timeout 600`, `env`, `time`. The variables are kept on `env` (sandbox-run has its own timeout).
 function unwrap(words) {
@@ -125,10 +130,31 @@ function unwrap(words) {
   const env = [];
   for (;;) {
     if (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) env.push(i++);
-    else if (i < words.length && WRAPPERS.has(program(words[i]))) i += 1;
+    else if (i < words.length && program(words[i]) === "env") {
+      i += 1;
+      while (i < words.length) {
+        if (ENV_VAL_FLAGS.has(words[i])) i += 2;
+        else if (words[i].startsWith("-") && words[i] !== "--") i += 1;
+        else {
+          if (words[i] === "--") i += 1;
+          break;
+        }
+      }
+    } else if (i < words.length && program(words[i]) === "nice") {
+      i += 1;
+      while (i < words.length) {
+        if (NICE_VAL_FLAGS.has(words[i])) i += 2;
+        else if (/^-\d+$/.test(words[i]) || words[i].startsWith("--adjustment=")) i += 1;
+        else break;
+      }
+    } else if (i < words.length && WRAPPERS.has(program(words[i]))) i += 1;
     else if (i < words.length && program(words[i]) === "timeout") {
       i += 1;
-      while (i < words.length && words[i].startsWith("-")) i += 1;
+      while (i < words.length) {
+        if (TIMEOUT_VAL_FLAGS.has(words[i])) i += 2;
+        else if (words[i].startsWith("-")) i += 1;
+        else break;
+      }
       i += 1; // the duration
     } else break;
   }
@@ -165,7 +191,17 @@ export function kind(words, typed = words) {
         i += 1;
         continue;
       }
+      const eqDir = /^(?:--prefix|-C|--dir|--cwd)=(.*)$/.exec(a);
+      if (eqDir) {
+        dir = eqDir[1] || null;
+        continue;
+      }
       own.push(i + 1);
+      if (NPM_VAL_FLAGS.has(a)) {
+        if (i + 1 < rest.length) own.push(i + 2);
+        i += 1;
+        continue;
+      }
       if (a.startsWith("-")) continue;
       if (/^(test|t|tst)(:.*)?$/.test(a) || ((a === "run" || a === "run-script") && /^test(:.*)?$/.test(rest[i + 1] ?? ""))) {
         for (let j = i + 2; j < w.length; j += 1) own.push(j);

@@ -2,9 +2,10 @@
 // this PC, outside every repository and outside ~/.claude. It holds notes that a dialog was
 // shown (ids and times), never a question or an answer.
 import { createHash, randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { writeFileAtomic } from "../skills/cookbook/scripts/lib/atomic-io.mjs";
 import { laptopLoad } from "./laptop-load-lib.mjs";
 import { CLOCK_SLACK_MS, WINDOW_MS, parseLedger, repoLabel } from "./owner-answers-lib.mjs";
 
@@ -29,6 +30,15 @@ function gitFolders(cwd) {
     try {
       fd = openSync(dot, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
     } catch (e) {
+      // On Windows, opening a directory with O_RDONLY fails with EISDIR/EPERM: verify with lstatSync.
+      if (e?.code === "EISDIR" || (process.platform === "win32" && e?.code === "EPERM")) {
+        try {
+          if (lstatSync(dot, { throwIfNoEntry: false })?.isDirectory()) return { own: dot, shared: dot };
+        } catch {
+          // unreadable
+        }
+        return null;
+      }
       // Only "not here" walks on to the parent. A ".git" that is there but cannot be opened
       // is an unreadable checkout: never fall through to an enclosing repository's ".git".
       if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") return null;
@@ -157,12 +167,89 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
       throw e;
     }
   };
-  // One file of this process's own, then one rename: a reader sees the old file or the new
-  // one, never half of either.
+  // One exclusive temp file of this process's own, fchmod 0o600 + fsync, then atomic rename.
   const replace = (path, text) => {
-    const own = `${path}.${process.pid}.tmp`;
-    writeFileSync(own, text, { mode: OWNER_FILE });
-    renameSync(own, path);
+    writeFileAtomic(path, text, OWNER_FILE, { fsync: true });
+  };
+  const inspectLock = (path) => {
+    let lfd = null;
+    try {
+      lfd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+      const st = fstatSync(lfd);
+      if (!st.isFile()) return null;
+      const len = Math.min(st.size, 256);
+      const buf = Buffer.alloc(len);
+      const n = len > 0 ? readSync(lfd, buf, 0, len, 0) : 0;
+      return { dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, mark: buf.subarray(0, n).toString("utf8") };
+    } catch {
+      return null;
+    } finally {
+      if (lfd !== null) {
+        try {
+          closeSync(lfd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  const unlinkIfOwned = (path, expectedDev, expectedIno, expectedMark) => {
+    try {
+      const seen = inspectLock(path);
+      if (seen && seen.dev === expectedDev && seen.ino === expectedIno && seen.mark === expectedMark) {
+        unlinkSync(path);
+      }
+    } catch {
+      // already gone or replaced by another chat
+    }
+  };
+  const recover = `${lock}.recover`;
+  const tryRecoverStale = () => {
+    const recMark = `${process.pid}.${randomBytes(8).toString("hex")}`;
+    let rfd = null;
+    let rDev = null;
+    let rIno = null;
+    let rCreated = false;
+    try {
+      rfd = openSync(recover, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), OWNER_FILE);
+      rCreated = true;
+      const rst = fstatSync(rfd);
+      rDev = rst.dev;
+      rIno = rst.ino;
+      writeSync(rfd, recMark);
+      closeSync(rfd);
+      rfd = null;
+    } catch (e) {
+      if (rfd !== null) {
+        try {
+          closeSync(rfd);
+        } catch {
+          // ignore
+        }
+      }
+      if (rCreated) {
+        try {
+          unlinkSync(recover);
+        } catch {
+          // ignore
+        }
+      }
+      if (e?.code === "EEXIST") {
+        const rinfo = inspectLock(recover);
+        if (rinfo && Date.now() - rinfo.mtimeMs > LOCK_STALE_MS) {
+          unlinkIfOwned(recover, rinfo.dev, rinfo.ino, rinfo.mark);
+        }
+      }
+      return;
+    }
+    try {
+      const info = inspectLock(lock);
+      if (info && Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+        unlinkIfOwned(lock, info.dev, info.ino, info.mark);
+      }
+    } finally {
+      unlinkIfOwned(recover, rDev, rIno, recMark);
+    }
   };
   return {
     dir,
@@ -175,29 +262,21 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
       // The lock holds a mark of its own, so a chat removes only the lock it took.
       const mark = `${process.pid}.${randomBytes(8).toString("hex")}`;
       let fd = null;
+      let lockDev = null;
+      let lockIno = null;
       while (fd === null) {
         try {
-          fd = openSync(lock, "wx", OWNER_FILE);
+          fd = openSync(lock, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), OWNER_FILE);
+          const st = fstatSync(fd);
+          lockDev = st.dev;
+          lockIno = st.ino;
         } catch (e) {
           if (e?.code !== "EEXIST") break;
-          try {
-            // A lock left by a hook that died is moved aside under a name of this chat's own,
-            // then removed: of two chats that see it, one moves it and the other finds it gone.
-            // Its age comes from the open lock itself, never from a second look by name.
-            let age = 0;
-            const seen = openSync(lock, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
-            try {
-              age = Date.now() - fstatSync(seen).mtimeMs;
-            } finally {
-              closeSync(seen);
-            }
-            if (age > LOCK_STALE_MS) {
-              const aside = `${lock}.${mark}.stale`;
-              renameSync(lock, aside);
-              unlinkSync(aside);
-            }
-          } catch {
-            // gone in the meantime: try again
+          // Stale-lock cleanup is serialized under an exclusive recover lock and verifies
+          // (dev, ino, mark) before unlinking so a fresh lock taken by another chat is never stolen.
+          const seen = inspectLock(lock);
+          if (seen && Date.now() - seen.mtimeMs > LOCK_STALE_MS) {
+            tryRecoverStale();
           }
           if (Date.now() >= until) break;
           pause(25);
@@ -233,11 +312,7 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
         if (fd !== null) {
           held = false;
           close();
-          try {
-            if (readFileSync(lock, "utf8") === mark) unlinkSync(lock);
-          } catch {
-            // taken away as stale: the lock there now is another chat's
-          }
+          unlinkIfOwned(lock, lockDev, lockIno, mark);
         }
       }
     },
@@ -273,13 +348,21 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
       ownFolder(folder);
       replace(stateFile(session), JSON.stringify(state));
       // A chat's state is of no use once its chat is long over: files untouched for a week go.
+      let entries;
       try {
-        for (const name of readdirSync(folder).slice(0, 5000)) {
-          const file = join(folder, name);
-          if (Date.now() - statSync(file).mtimeMs > STATE_KEEP_MS) unlinkSync(file);
-        }
+        entries = readdirSync(folder).slice(0, 5000);
       } catch {
-        // another chat removed it first, or it cannot be read: nothing depends on this
+        return;
+      }
+      const cutoff = Date.now() - STATE_KEEP_MS;
+      for (const name of entries) {
+        if (name.endsWith(".tmp") || name.includes(".tmp.")) continue;
+        try {
+          const file = join(folder, name);
+          if (statSync(file).mtimeMs < cutoff) unlinkSync(file);
+        } catch {
+          // another chat removed it first, or it cannot be read: keep pruning the rest
+        }
       }
     },
     // The repository a chat works in, from its checkout's remote; "" when there is none.

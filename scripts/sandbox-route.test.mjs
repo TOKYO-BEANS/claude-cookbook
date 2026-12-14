@@ -63,8 +63,24 @@ test("the folder: cd before it, npm --prefix, Git Bash drive paths and ~", () =>
   assert.deepEqual(dir("cd /c/Users/me/repo && npm test"), ["C:/Users/me/repo"]);
   assert.deepEqual(dir("cd ~/repo && npm test"), ["C:/Users/me/repo"]);
   assert.deepEqual(dir("npm --prefix sub test"), ["C:/start/sub"]);
+  assert.deepEqual(dir("npm --prefix=sub test"), ["C:/start/sub"]);
+  assert.deepEqual(dir("pnpm --dir=apps/web test"), ["C:/start/apps/web"]);
+  assert.deepEqual(dir("yarn --cwd=pkg test"), ["C:/start/pkg"]);
   assert.deepEqual(dir("npm test"), ["C:/start"]);
   assert.equal(place("/a", "../b", { windows: false }), "/b");
+});
+
+test("monorepo value-taking flags and wrapper options still route test commands", () => {
+  for (const text of [
+    "npm -w web test",
+    "npm --workspace pkg test",
+    "pnpm --filter app test",
+    "npm --loglevel verbose test",
+    "timeout -k 10 600 npm test",
+    "timeout -s TERM 600 npm test",
+    "env -u FOO npm test",
+    "nice -n 10 npm test",
+  ]) assert.deepEqual(kinds(text), ["npm"], text);
 });
 
 test("kind reads only the command word", () => {

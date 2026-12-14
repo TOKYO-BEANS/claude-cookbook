@@ -372,16 +372,20 @@ function onDisk(top, inTime, canSkipWorktrees = () => false) {
   const seen = new Set();
   const todo = [{ dir: top, rel: "", settings: false }];
   let folders = 0;
+  const gitDir = join(top, ".git");
+  const worktreesDir = join(top, ".claude", "worktrees");
+  const worktreesRelFold = fold(".claude/worktrees");
   while (todo.length > 0) {
     const { dir, rel, settings } = todo.pop();
     folders += 1;
     if (folders > MAX_FOLDERS) return null;
     if (folders % 500 === 0) inTime();
+    const isWorktreesParent = rel !== null && fold(rel) === worktreesRelFold;
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       if (rel === "" && entry.name === ".git") continue;
       const path = rel === null ? null : rel === "" ? entry.name : `${rel}/${entry.name}`;
       const name = entry.name.toLowerCase();
-      if (rel !== null && fold(rel) === fold(".claude/worktrees") && entry.isDirectory() && registeredWorktree(top, join(dir, entry.name)) && canSkipWorktrees()) continue;
+      if (isWorktreesParent && entry.isDirectory() && registeredWorktree(top, join(dir, entry.name)) && canSkipWorktrees()) continue;
       const inSettings = settings || SETTINGS_FOLDERS.has(name);
       if (INSTRUCTION_FILES.has(name) || (inSettings && !entry.isDirectory())) {
         if (path === null) outside = true;
@@ -399,7 +403,10 @@ function onDisk(top, inTime, canSkipWorktrees = () => false) {
           todo.push({ dir: target, rel: path, settings: inSettings }); // a folder that only looks like a link
           continue;
         }
-        if (within(target, top) && !within(target, join(top, ".git"))) continue;
+        // Do not skip directory symlinks that lead into `.git` or `.claude/worktrees`:
+        // registered worktrees under `.claude/worktrees` may be skipped under their real path,
+        // so a symlink into them must still be walked as outside (`rel: null`).
+        if (within(target, top) && !within(target, gitDir) && !within(target, worktreesDir)) continue;
         if (seen.has(fold(target))) continue;
         seen.add(fold(target));
         todo.push({ dir: target, rel: null, settings: false });
@@ -531,11 +538,12 @@ function inner({ repo: given, checkout, home, gh, path, now, maxMs }) {
   for (const path of disk.found) {
     const oid = atHead.get(path);
     if (!oid) return no("differs");
-    const stat = lstatSync(join(top, path));
-    if (!stat.isFile() || stat.size > MAX_BYTES) return no("differs");
+    // Single O_NOFOLLOW descriptor read bounded to MAX_BYTES avoids lstat/readFile TOCTOU across the gh api call.
+    const got = safeReadRegularFileNoFollow(join(top, path), MAX_BYTES);
+    if (!got.exists || !got.ok) return no("differs");
     const blob = api(`${repo}/git/blobs/${oid}`, RAW);
     if (blob.status !== 0) return no("compare-failed");
-    if (!sameText(readFileSync(join(top, path)), blob.stdout)) return no("differs");
+    if (!sameText(got.buffer, blob.stdout)) return no("differs");
   }
 
   let clone = null;
