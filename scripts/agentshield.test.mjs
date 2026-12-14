@@ -519,7 +519,7 @@ test("scan.sh stops a run that hangs, and removes the copy the run could not rem
   writePin(s.folders);
   s.rules("STUB-HANG\n");
   const started = Date.now();
-  const r = spawnSync("bash", [path.join(FOLDER, "scan.sh")], { encoding: "utf8", env: { ...process.env, ...s.env, AGENTSHIELD_NODE: process.execPath, AGENTSHIELD_TIMEOUT: "1" } });
+  const r = spawnSync("bash", [path.join(FOLDER, "scan.sh")], { encoding: "utf8", env: { ...process.env, ...s.env, AGENTSHIELD_NODE: process.execPath, AGENTSHIELD_TIMEOUT: "3" } });
   assert.equal(r.status, 124, r.stdout + r.stderr);
   assert.ok(Date.now() - started < 30_000, "the scanner outlived the limit");
   assert.match(r.stderr, /its copy of the configuration was removed/);

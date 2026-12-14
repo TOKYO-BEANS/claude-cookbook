@@ -81,6 +81,9 @@ const spawnNodeAsync = (args, { cwd, input, env } = {}) =>
     child.stderr.on("data", (d) => { stderr += d; });
     child.on("error", reject);
     child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.stdin.on("error", (err) => {
+      if (err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") reject(err);
+    });
     if (input !== undefined) child.stdin.end(input);
     else child.stdin.end();
   });

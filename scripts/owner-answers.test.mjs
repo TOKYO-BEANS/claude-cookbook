@@ -490,6 +490,9 @@ function spawnNodeAsync(args, { input, env } = {}) {
     child.stderr.on("data", (d) => { stderr += d; });
     child.on("error", reject);
     child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.stdin.on("error", (err) => {
+      if (err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") reject(err);
+    });
     if (input !== undefined) child.stdin.end(input);
     else child.stdin.end();
   });
@@ -516,15 +519,20 @@ test("the hook file, end to end on a folder of its own", async () => {
   assert.equal((await looked({ ...ask("a"), cwd }, CHAT.a)).stdout, "");
   assert.equal((await fire({ ...answered("a", { [Q]: `Merge once ${SECRET_WORDS}` }), cwd }, CHAT.a)).stdout, "");
   const prompt = { hook_event_name: "UserPromptSubmit", session_id: "p", cwd, prompt: SECRET_WORDS };
-  const [otherRes, outsideRes, deniedRes, noteRes, broken] = await Promise.all([
+  // Keep same-chat (CHAT.me) and shared-ledger operations ordered; only run independent chats/inputs in parallel.
+  const [otherRes, outsideRes, broken] = await Promise.all([
     looked({ ...ask("c"), cwd: other }, CHAT.other),
     looked({ ...ask("d"), cwd: outside }, CHAT.me),
-    fire({ ...ask("b"), cwd }, CHAT.b),
-    fire(prompt, CHAT.me),
     spawnNodeAsync([hook], { input: "not json", env }),
   ]);
   assert.equal(otherRes.stdout, "", "a chat in another repository is told nothing");
   assert.equal(outsideRes.stdout, "", "a chat outside a repository is told nothing");
+  assert.equal(broken.status, 0);
+  assert.equal(broken.stdout, "");
+  const [deniedRes, noteRes] = await Promise.all([
+    fire({ ...ask("b"), cwd }, CHAT.b),
+    fire(prompt, CHAT.me),
+  ]);
   const denied = JSON.parse(deniedRes.stdout);
   assert.match(reason(denied), /Board check/, "the other chats and the board look come in one stop");
   const rows = reason(denied).split("\n").filter((l) => l.startsWith("- "));
@@ -533,8 +541,6 @@ test("the hook file, end to end on a folder of its own", async () => {
   assert.ok(rows[0].startsWith(`- chat ${CHAT.a}: 1 answered; last `));
   const note = JSON.parse(noteRes.stdout);
   assert.match(note.hookSpecificOutput.additionalContext, /before investigating/);
-  assert.equal(broken.status, 0);
-  assert.equal(broken.stdout, "");
   const [secondB, secondNote] = await Promise.all([
     fire({ ...ask("b"), cwd }, CHAT.b),
     fire(prompt, CHAT.me),

@@ -251,9 +251,10 @@ test("firecrawl launcher: the pinned CLI's self-update is off on both paths, wha
   const dir = firecrawlHome();
   try {
     // Another spelling of a name is the same variable on Windows, and another one elsewhere.
+    // Keep real child spawns here so Windows CI tests OS case-insensitive environment merging end to end.
     for (const extra of [{ FIRECRAWL_NO_AUTO_UPDATE: "0", FIRECRAWL_NO_UPDATE_CHECK: "false" }, { firecrawl_no_auto_update: "0", Firecrawl_No_Update_Check: "" }]) {
       for (const args of [["scrape", "x"], ["--status"], ["env"], ["update"], ["--version"], []]) {
-        const got = await firecrawl(dir, extra, args);
+        const got = await firecrawl(dir, extra, args, null, { realSpawn: true });
         assert.equal(got.status, 4, got.stderr);
         assert.deepEqual(JSON.parse(got.stdout).updates, OFF, `${Object.keys(extra)[0]}: ${args.join(" ")}`);
       }

@@ -714,6 +714,9 @@ const spawnAsync = (cmd, args, { input, env } = {}) =>
     child.stderr.on("data", (d) => { stderr += d; });
     child.on("error", reject);
     child.on("close", (status) => resolve({ status, stdout, stderr }));
+    child.stdin.on("error", (err) => {
+      if (err.code !== "EPIPE" && err.code !== "ERR_STREAM_DESTROYED") reject(err);
+    });
     if (input !== undefined) child.stdin.end(input);
     else child.stdin.end();
   });
@@ -821,11 +824,18 @@ test("hook: an unknown reading is said at session start and is never a change", 
 
 test("hook: bad input ends in silence and exit code 0, and writes nothing outside its folder", async (t) => {
   const home = tmp(t);
-  const badInputs = [{}, { hook_event_name: "SessionStart", session_id: "../../evil" }, { hook_event_name: "Nope", session_id: "s-5" }];
-  const results = await Promise.all([
-    ...badInputs.map((input) => runHook(home, input)),
-    spawnAsync(process.execPath, [HOOK], { input: "not json", env: { ...process.env, USERPROFILE: home, HOME: home } }),
-  ]);
+  const stateDir = join(home, ".local", "share", "model-budget");
+  mkdirSync(stateDir, { recursive: true });
+  seedHome(home, { token: "tok-secret-1", expiresAt: Date.now() + HOUR });
+  writeFileSync(join(stateDir, "usage.json"), sealCache("tok-secret-1", { at: Date.now(), tried: Date.now(), usage: parseUsage(live()) }));
+  const env = { ...process.env, USERPROFILE: home, HOME: home };
+  const badInputs = [
+    JSON.stringify({}),
+    JSON.stringify({ hook_event_name: "SessionStart", session_id: "../../evil" }),
+    JSON.stringify({ hook_event_name: "Nope", session_id: "s-5" }),
+    "not json",
+  ];
+  const results = await Promise.all(badInputs.map((input) => spawnAsync(process.execPath, [HOOK], { input, env })));
   for (const r of results) {
     assert.equal(r.status, 0);
     assert.equal(r.stdout, "");
@@ -1464,10 +1474,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
 
   // Fresh antigravity.json + drained Claude -> CLI --json and hook both recommend Gemini 5 Neon high
   const env = { ...process.env, USERPROFILE: home, HOME: home };
-  const [cli, hook] = await Promise.all([
-    spawnAsync(process.execPath, [SCRIPT, "--json"], { env }),
-    runHook(home, { hook_event_name: "SessionStart", session_id: "s-failover" }, { cache: null }),
-  ]);
+  const cli = await spawnAsync(process.execPath, [SCRIPT, "--json"], { env });
   assert.equal(cli.status, 0);
   const parsed = JSON.parse(cli.stdout);
   assert.equal(parsed.decision.model, "gemini");
@@ -1476,6 +1483,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
   assert.equal(parsed.models.opus.model, "claude-opus-5-6");
 
   // Hook emits failover advice with no figures/times and saves nothing extra in stateDir
+  const hook = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-failover" }, { cache: null });
   assert.match(hook.context.additionalContext, /^Model budget: Claude is spent; fail over to Gemini 5 Neon high on TOKYO-BEANS\/\* repos via t3_thread_launch/);
   assert.doesNotMatch(hook.context.additionalContext, /\d+%|\d{1,2}:\d{2}|week|share|pace|Banked|expires|T3/);
   assert.deepEqual(readdirSync(stateDir).sort(), ["sessions", "usage-tried.json"]);
