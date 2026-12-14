@@ -367,7 +367,7 @@ export async function fetchStage(manifest, outDir, providers, opts) {
     }
   }
 
-  const savePage = (p, md, meta, used, source, originalCredits = used) => {
+  const savePage = (p, md, meta, used, source, originalCredits = used, pdfPagesCap = undefined) => {
     p.file = `pages/${p.i}.md`;
     writeFileSync(join(outDir, p.file), md);
     const isPdf = /pdf/i.test(meta.contentType ?? "") || isPdfUrl(p.url);
@@ -376,7 +376,10 @@ export async function fetchStage(manifest, outDir, providers, opts) {
     p.title = meta.title ?? p.searchTitle ?? null;
     p.contentType = meta.contentType ?? null;
     p.creditsUsed = used;
-    if (isPdf) p.pdfCreditsUsed = originalCredits;
+    if (isPdf) {
+      p.pdfCreditsUsed = originalCredits;
+      if (typeof pdfPagesCap === "number") p.pdfPagesCap = pdfPagesCap;
+    }
     p.pdf = isPdf;
     if (source) p.source = source;
   };
@@ -393,13 +396,14 @@ export async function fetchStage(manifest, outDir, providers, opts) {
           const cached = readJson(cacheFile);
           const cachedIsPdf = Boolean(cached?.pdf) || isPdfUrl(p.url);
           const pdfPagesOk = !cachedIsPdf || (typeof cached?.pdfPages === "number" && cached.pdfPages >= pdfPages);
-          if (typeof cached?.at === "number" && nowMs - cached.at < scrapeCacheTtlMs && typeof cached.markdown === "string" && pdfPagesOk) {
+          const ageMs = typeof cached?.at === "number" ? nowMs - cached.at : NaN;
+          if (ageMs >= 0 && ageMs < scrapeCacheTtlMs && typeof cached.markdown === "string" && pdfPagesOk) {
             const origCredits = typeof cached.originalCreditsUsed === "number" ? cached.originalCreditsUsed : (cachedIsPdf ? cached.pdfPages : 0);
-            savePage(p, cached.markdown, cached.metadata ?? {}, 0, "cache", origCredits);
+            savePage(p, cached.markdown, cached.metadata ?? {}, 0, "cache", origCredits, cachedIsPdf ? cached.pdfPages : undefined);
             cachedHits += 1;
             continue;
           }
-          if (typeof cached?.at === "number" && nowMs - cached.at >= scrapeCacheTtlMs) {
+          if (ageMs >= scrapeCacheTtlMs) {
             try { rmSync(cacheFile, { force: true }); } catch { /* ignore */ }
           }
         } catch {
@@ -522,9 +526,10 @@ export async function judgeStage(manifest, outDir, providers, opts) {
     if (p.status !== "ok" || p.chars < MIN_TEXT_CHARS) continue;
     const text = readFileSync(join(outDir, p.file), "utf8");
     const { chunks, truncated, total } = chunkText(text);
+    const pdfCap = p.pdfPagesCap ?? opts.pdfPages;
     if (truncated) p.cut = `only the first ${chunks.length} of ${total} parts (lines 1-${chunks.at(-1).endLine}) were judged`;
     else if (p.pdf && !isPdfUrl(p.url)) p.cut = "it is a PDF and only its first page was parsed";
-    else if (p.pdf && (p.pdfCreditsUsed ?? p.creditsUsed ?? 0) >= opts.pdfPages) p.cut = `it is a PDF and at most ${opts.pdfPages} pages were parsed`;
+    else if (p.pdf && (p.pdfCreditsUsed ?? p.creditsUsed ?? 0) >= pdfCap) p.cut = `it is a PDF and at most ${pdfCap} pages were parsed`;
     p.chunks = chunks.length;
     const ranked = chunks.length > WAVE1_CHUNKS ? rankChunksForQuery(chunks, manifest.question, manifest.queries) : chunks.map((chunk, idx) => ({ chunk, idx }));
     const pageJobs = ranked.map(({ chunk, idx }) => {
@@ -562,7 +567,6 @@ export async function judgeStage(manifest, outDir, providers, opts) {
         }
       }
       if (!misses.some((m) => m.key === job.key)) misses.push(job);
-      else usage.cached += 1;
     }
     if (!misses.length) return;
     let fresh;
