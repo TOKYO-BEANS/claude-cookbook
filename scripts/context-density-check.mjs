@@ -105,10 +105,23 @@ export function parseManifest(manifestText) {
   };
 }
 
-export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = false, today = new Date().toISOString().slice(0, 10) }) {
+// updateEntries: refresh only these manifest entries (rel paths) and keep every other entry
+// byte-identical; a named path no longer scanned loses its entry. initManifest restamps all.
+export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = false, updateEntries = [], today = new Date().toISOString().slice(0, 10) }) {
   const exemptSet = new Set([...Object.keys(manifest.exempt ?? {}), ...cliExempt]);
+  const updateSet = new Set(updateEntries);
+  const partial = updateSet.size > 0;
+  if (partial && initManifest) throw new Error("use --init-manifest or --update-entry, not both");
+  const scanned = new Set(files.map((f) => f.rel));
+  for (const rel of updateSet) {
+    if (exemptSet.has(rel)) throw new Error(`--update-entry ${rel}: the file is exempt and has no entry`);
+    if (!scanned.has(rel) && !Object.hasOwn(manifest.entries, rel)) {
+      throw new Error(`--update-entry ${rel}: neither a scanned file nor a manifest entry (paths are relative to the base)`);
+    }
+  }
   const findings = [];
-  const nextEntries = {};
+  const nextEntries = partial ? { ...manifest.entries } : {};
+  for (const rel of updateSet) if (!scanned.has(rel)) delete nextEntries[rel];
   let totalBytes = 0;
 
   for (const { rel, text } of files) {
@@ -122,6 +135,7 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
     const fillerHits = isExempt ? 0 : countFillerHits(clean);
 
     let status = "OK";
+    const refreshed = !isExempt && (initManifest || updateSet.has(rel));
     if (isExempt) {
       status = "EXEMPT";
     } else {
@@ -130,7 +144,7 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
       else if (rec.compressed_sha !== hash) status = "MODIFIED_OR_UPSTREAM_DRIFT";
       else if (!rec.audited) status = "NEEDS_AUDIT";
 
-      if (initManifest) {
+      if (refreshed) {
         nextEntries[rel] = {
           compressed_sha: hash,
           bytes,
@@ -142,10 +156,10 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
     }
 
     const bloat = !isExempt && estTok >= 400 && fillerHits >= 3;
-    if (fmErrors.length || (!initManifest && !isExempt && status !== "OK") || bloat) {
+    if (fmErrors.length || (partial && refreshed) || (!initManifest && !isExempt && status !== "OK") || bloat) {
       findings.push({
         rel,
-        status: initManifest && !isExempt ? "INITIALIZED" : status,
+        status: refreshed ? "INITIALIZED" : status,
         bytes,
         est_tokens: estTok,
         filler_hits: fillerHits,
@@ -169,7 +183,7 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
     findings,
   };
 
-  const updatedManifest = initManifest
+  const updatedManifest = initManifest || partial
     ? {
         version: manifest.version ?? 1,
         spec: SPEC_VERSION,
@@ -212,7 +226,7 @@ function collectInputFiles({ roots, extraFiles, baseDir }) {
 }
 
 function parseArgs(argv) {
-  const opts = { roots: [], files: [], baseDir: null, manifestPath: null, cliExempt: [], initManifest: false, strict: false, asJson: false };
+  const opts = { roots: [], files: [], baseDir: null, manifestPath: null, cliExempt: [], initManifest: false, updateEntries: [], strict: false, asJson: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--root") opts.roots.push(argv[++i]);
@@ -221,11 +235,17 @@ function parseArgs(argv) {
     else if (arg === "--manifest") opts.manifestPath = argv[++i];
     else if (arg === "--exempt") opts.cliExempt.push(argv[++i]);
     else if (arg === "--init-manifest") opts.initManifest = true;
+    else if (arg === "--update-entry") {
+      const rel = argv[++i];
+      if (!rel || rel.startsWith("--")) throw new Error("--update-entry needs a path");
+      opts.updateEntries.push(rel);
+    }
     else if (arg === "--strict") opts.strict = true;
     else if (arg === "--json") opts.asJson = true;
     else throw new Error(`unknown argument: ${arg}`);
   }
   if (!opts.roots.length && !opts.files.length) opts.roots.push(".");
+  if (opts.updateEntries.length && !opts.manifestPath) throw new Error("--update-entry needs --manifest");
   return opts;
 }
 
@@ -259,14 +279,23 @@ function main() {
     return;
   }
 
-  const { report, updatedManifest } = evaluateFiles({
-    files: inputFiles,
-    manifest,
-    cliExempt: opts.cliExempt,
-    initManifest: opts.initManifest,
-  });
+  let evaluated;
+  try {
+    evaluated = evaluateFiles({
+      files: inputFiles,
+      manifest,
+      cliExempt: opts.cliExempt,
+      initManifest: opts.initManifest,
+      updateEntries: opts.updateEntries,
+    });
+  } catch (err) {
+    console.error(`Context-density check error: ${err.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const { report, updatedManifest } = evaluated;
 
-  if (opts.initManifest && opts.manifestPath && updatedManifest) {
+  if (opts.manifestPath && updatedManifest) {
     writeFileSync(opts.manifestPath, JSON.stringify(updatedManifest, null, 2) + "\n", "utf8");
   }
 

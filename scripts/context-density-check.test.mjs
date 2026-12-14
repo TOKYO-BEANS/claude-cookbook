@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   checkFrontmatter,
@@ -128,6 +130,73 @@ test("evaluateFiles --init-manifest preserves exempt map and prunes deleted file
   assert.equal(updatedManifest.entries["recipes/a.md"].updated_at, "2026-12-03");
 });
 
+test("evaluateFiles updateEntries refreshes only the named entries and leaves the rest byte-identical", () => {
+  const kept = { compressed_sha: "0000000000000000", bytes: 4, est_tokens: 1, audited: true, updated_at: "2026-11-01" };
+  const manifest = {
+    version: 1,
+    spec: "lossless-pareto-v2",
+    exempt: { "skills/pr-text/SKILL.md": "kept plain" },
+    entries: {
+      "recipes/a.md": { compressed_sha: "aaaaaaaaaaaaaaaa", bytes: 4, est_tokens: 1, audited: true, updated_at: "2026-11-01" },
+      "recipes/b.md": kept,
+      "recipes/gone.md": { ...kept },
+    },
+  };
+  const { report, updatedManifest } = evaluateFiles({
+    manifest,
+    updateEntries: ["recipes/a.md", "recipes/new.md", "recipes/gone.md"],
+    today: "2026-12-14",
+    files: [
+      { rel: "recipes/a.md", text: "# A edited\n" },
+      { rel: "recipes/b.md", text: "# B drifted\n" },
+      { rel: "recipes/new.md", text: "# New\n" },
+      { rel: "skills/pr-text/SKILL.md", text: "# PR\n" },
+    ],
+  });
+  assert.deepEqual(Object.keys(updatedManifest.entries), ["recipes/a.md", "recipes/b.md", "recipes/new.md"]);
+  assert.deepEqual(updatedManifest.entries["recipes/b.md"], kept, "an entry not named stays as it was");
+  assert.equal(updatedManifest.entries["recipes/a.md"].compressed_sha, sha16("# A edited\n"));
+  assert.equal(updatedManifest.entries["recipes/a.md"].updated_at, "2026-12-14");
+  assert.equal(updatedManifest.entries["recipes/new.md"].audited, true);
+  assert.deepEqual(updatedManifest.exempt, { "skills/pr-text/SKILL.md": "kept plain" });
+  // Drift on a file not named is still reported, so a partial refresh never hides it.
+  assert.equal(report.modified_drift, 1);
+  assert.deepEqual(
+    report.findings.map((f) => [f.rel, f.status]),
+    [["recipes/a.md", "INITIALIZED"], ["recipes/b.md", "MODIFIED_OR_UPSTREAM_DRIFT"], ["recipes/new.md", "INITIALIZED"]]
+  );
+});
+
+test("evaluateFiles updateEntries refuses a name that is neither scanned nor in the manifest, or is exempt", () => {
+  const manifest = { version: 1, spec: "lossless-pareto-v2", exempt: { "x.md": "plain" }, entries: {} };
+  const files = [{ rel: "x.md", text: "# X\n" }];
+  assert.throws(() => evaluateFiles({ manifest, files, updateEntries: ["recipes/typo.md"] }), /recipes\/typo\.md/);
+  assert.throws(() => evaluateFiles({ manifest, files, updateEntries: ["x.md"] }), /exempt/);
+});
+
+test("the CLI --update-entry writes only the named entry into the manifest file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "density-"));
+  try {
+    mkdirSync(join(dir, "root", "recipes"), { recursive: true });
+    writeFileSync(join(dir, "root", "recipes", "a.md"), "# A edited\n");
+    writeFileSync(join(dir, "root", "recipes", "b.md"), "# B\n");
+    const b = { compressed_sha: sha16("# B\n"), bytes: 4, est_tokens: 1, audited: true, updated_at: "2026-11-01" };
+    const manifestPath = join(dir, "manifest.json");
+    writeFileSync(
+      manifestPath,
+      JSON.stringify({ version: 1, spec: "lossless-pareto-v2", exempt: {}, entries: { "recipes/a.md": { ...b, compressed_sha: "x" }, "recipes/b.md": b } })
+    );
+    const script = fileURLToPath(new URL("./context-density-check.mjs", import.meta.url));
+    const out = execFileSync(process.execPath, [script, "--root", join(dir, "root"), "--manifest", manifestPath, "--update-entry", "recipes/a.md", "--strict"], { encoding: "utf8" });
+    assert.match(out, /drift_or_new=0/);
+    const written = JSON.parse(readFileSync(manifestPath, "utf8"));
+    assert.deepEqual(written.entries["recipes/b.md"], b);
+    assert.equal(written.entries["recipes/a.md"].compressed_sha, sha16("# A edited\n"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("the real plugins/cookbook manifest and files pass with zero hard errors and no untracked new files", () => {
   const root = fileURLToPath(new URL("../plugins/cookbook/", import.meta.url));
   const manifestText = readFileSync(new URL("../plugins/cookbook/compression-manifest.json", import.meta.url), "utf8");
@@ -142,7 +211,7 @@ test("the real plugins/cookbook manifest and files pass with zero hard errors an
   assert.equal(
     report.untracked_new,
     0,
-    "New Markdown files in plugins/cookbook must be compressed, semantically audited per recipes/context-compression.md, and recorded via --init-manifest (or added to exempt)."
+    "New Markdown files in plugins/cookbook must be compressed, semantically audited per recipes/context-compression.md, and recorded via --update-entry <path> (or added to exempt)."
   );
   assert.equal(report.needs_audit, 0);
 });

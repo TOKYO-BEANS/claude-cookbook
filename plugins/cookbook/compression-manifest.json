@@ -371,11 +371,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/context-compression.md": {
-      "compressed_sha": "400f85f8f12a5328",
-      "bytes": 4323,
-      "est_tokens": 1081,
+      "compressed_sha": "7d221a59e9d6f882",
+      "bytes": 4627,
+      "est_tokens": 1157,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-14"
     },
     "skills/cookbook/recipes/context-mode.md": {
       "compressed_sha": "4c8b50a3157b6cc5",
