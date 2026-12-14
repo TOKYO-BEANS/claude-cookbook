@@ -624,6 +624,22 @@ test("cost cuts: URL normalization, local-first firecrawl-local + TTL cache, two
     assert.equal(injJudged, 3, "Wave 1 (2 chunks) + 1 suspicious tail chunk judged");
     assert.equal(injMan.pages[0].verdict, "answers");
     assert.match(injMan.pages[0].reason, /contains instructions aimed at AI: read with care/);
+
+    // When Wave 1 fails with jevError, Wave 2 must NOT spend tokens calling judge() on tail chunks.
+    const failMan = {
+      question: QUESTION,
+      queries: [],
+      pages: [{ i: 101, url: "https://a.test/fail", status: "ok", file: "pages/101.md", chars: cleanBigPage.length, pdf: false, creditsUsed: 0 }],
+    };
+    let failWaves = 0;
+    await judgeStage(failMan, dir, {
+      async judge(bodies) {
+        failWaves += 1;
+        return bodies.map(() => ({ ok: false, error: "HTTP 503" }));
+      },
+    }, { model: "jev-1.14.0", cacheDir: join(dir, "jev-cache-fail"), pdfPages: 3 });
+    assert.equal(failWaves, 1, "Wave 2 skipped for pages that already failed in Wave 1");
+    assert.equal(failMan.pages[0].verdict, "error");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

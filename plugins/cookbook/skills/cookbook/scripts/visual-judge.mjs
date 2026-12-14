@@ -620,6 +620,7 @@ export function planVisualJudgeModels({
   const geminiRepoAllowed =
     tokyoBeansRepo === false ? false : repo !== undefined ? isTokyoBeansRepo(repo) : tokyoBeansRepo === true;
   const geminiGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("gemini");
+  const explicitGeminiRecorded = Boolean(allowedProviders && allowedProviders.has("gemini"));
   const claudeGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("claude");
 
   if (preferredModel !== undefined) {
@@ -651,7 +652,7 @@ export function planVisualJudgeModels({
     }
   } else if (
     (parsedBudget.claudeAvailable === false && parsedBudget.geminiAvailable === true) ||
-    (preferredModel === undefined && geminiRepoAllowed && geminiGateAllowed && parsedBudget.geminiAvailable === true && builderFamily !== "gemini")
+    (preferredModel === undefined && geminiRepoAllowed && explicitGeminiRecorded && parsedBudget.geminiAvailable === true && builderFamily !== "gemini")
   ) {
     // Neon-first policy on authorized TOKYO-BEANS/* repos (and failover when Claude is spent):
     // lead with Gemini Neon ($0 Claude quota) when policy & non-author independence allow.

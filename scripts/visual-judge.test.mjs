@@ -1831,6 +1831,27 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
     assert.equal(explicitGuardedFailover.primaryModel, DEFAULT_MODELS.gemini.model);
     assert.equal(explicitGuardedFailover.failoverModel, null, "explicit Fable failover blocked by guardrail");
 
+    // When recordedJudgeProviders is omitted and both Claude and Gemini have capacity, Claude remains primary
+    // so sites whose live gate is Claude-only never get an unusable default Gemini verdict.
+    const bothOk = {
+      models: DEFAULT_MODELS,
+      decision: {
+        model: "opus",
+        held: false,
+        why: "normal",
+        claude: { available: true, model: "opus", why: "normal", target: DEFAULT_MODELS.opus },
+        fable: { available: true, why: "normal", target: DEFAULT_MODELS.fable },
+        gemini: { available: true, drained: false, why: "Gemini has capacity", wait: null, target: DEFAULT_MODELS.gemini },
+      },
+    };
+    const omittedGate = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: bothOk,
+      repo: "TOKYO-BEANS/example-site",
+    });
+    assert.equal(omittedGate.ok, true);
+    assert.equal(omittedGate.primaryModel, DEFAULT_MODELS.fable.model, "Claude stays primary when recordedJudgeProviders is omitted");
+
     // 2. When recorded gate is Claude-only and Fable guardrail is active with Opus builder -> refuses instead of burning guarded Fable.
     const claudeOnlyGuarded = planVisualJudgeModels({
       builderModel: "claude-opus-5-5",

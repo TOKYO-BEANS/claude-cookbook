@@ -590,7 +590,8 @@ export async function judgeStage(manifest, outDir, providers, opts) {
   //   chunk matching INJECTION_CUE_RE to Jev).
   const wave2 = [];
   for (const [p, tailJobs] of wave2ByPage.entries()) {
-    if (!p.jevError && p.jev && p.jev.answers >= EARLY_STOP_ANSWERS) {
+    if (p.jevError) continue;
+    if (p.jev && p.jev.answers >= EARLY_STOP_ANSWERS) {
       for (const job of tailJobs) {
         if (opts.earlyStop && !INJECTION_CUE_RE.test(job.chunk.text)) {
           usage.earlyStoppedChunks += 1;
