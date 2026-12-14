@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runChecks, dueDates, scrub, checkSkillServers, JEV_LOG, JEV_ANSWER_OUTCOMES } from "../plugins/cookbook/skills/stack-updates/scripts/lib/connect.mjs";
+import { runChecks, dueDates, parallelAnswered, scrub, checkSkillServers, JEV_LOG, JEV_ANSWER_OUTCOMES } from "../plugins/cookbook/skills/stack-updates/scripts/lib/connect.mjs";
 import { message, skillCount } from "../plugins/cookbook/skills/stack-updates/scripts/lib/mcp-skills.mjs";
 import { expandTokens } from "../plugins/cookbook/skills/stack-updates/scripts/lib/inventory.mjs";
 import { CONNECTION_CHECKS, MCP_SKILL_SERVERS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/tables.mjs";
@@ -418,4 +418,22 @@ test("MCP skills: in an event stream the answer to the request is found after a 
   ].join("\n");
   assert.equal(skillCount(message(stream, 2)), 3);
   assert.equal(message(stream, 2).id, 2);
+});
+
+test("parallelAnswered recognizes a fresh 7-day parallel-last-ok.json stamp and rejects stale or future stamps", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "parallel-stamp-"));
+  try {
+    assert.equal(await parallelAnswered(dir, NOW), false);
+    const stampDir = join(dir, ".local", "share", "stack-updates");
+    mkdirSync(stampDir, { recursive: true });
+    const stampFile = join(stampDir, "parallel-last-ok.json");
+    writeFileSync(stampFile, JSON.stringify({ at: NOW.getTime() - 2 * 86_400_000, ok: true }));
+    assert.equal(await parallelAnswered(dir, NOW), true, "2-day-old stamp proves Parallel connectivity");
+    writeFileSync(stampFile, JSON.stringify({ at: NOW.getTime() - 8 * 86_400_000, ok: true }));
+    assert.equal(await parallelAnswered(dir, NOW), false, "8-day-old stamp is stale");
+    writeFileSync(stampFile, JSON.stringify({ at: NOW.getTime() + 10 * 60_000, ok: true }));
+    assert.equal(await parallelAnswered(dir, NOW), false, "future stamp rejected");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

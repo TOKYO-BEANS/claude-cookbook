@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_MODELS, FITS, RULES, advice, decide, geminiStatus, line, parseAntigravity, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { runNote } from "../plugins/cookbook/hooks/model-budget-note.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/model-budget-note.mjs", import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL("../plugins/cookbook/hooks/hooks.json", import.meta.url));
@@ -721,21 +722,25 @@ const spawnAsync = (cmd, args, { input, env } = {}) =>
     else child.stdin.end();
   });
 const live = (opts) => raw({ ...opts, reset: Date.now() + 70 * HOUR });
-const runHook = async (home, input, { cache = live(), cachedAt = Date.now(), signedIn = true, token = "tok-secret-1" } = {}) => {
+const runHook = async (home, input, { cache = live(), cachedAt = Date.now(), signedIn = true, token = "tok-secret-1", subprocess = false } = {}) => {
   const stateDir = join(home, ".local", "share", "model-budget");
   mkdirSync(stateDir, { recursive: true });
   if (signedIn) seedHome(home, { token, expiresAt: Date.now() + HOUR });
   else rmSync(join(home, ".claude"), { recursive: true, force: true });
   if (cache) writeFileSync(join(stateDir, "usage.json"), sealCache("tok-secret-1", { at: cachedAt, tried: cachedAt, usage: parseUsage(cache) }));
-  const run = await spawnAsync(process.execPath, [HOOK], { input: JSON.stringify(input), env: { ...process.env, USERPROFILE: home, HOME: home } });
-  return { ...run, context: run.stdout.trim() ? JSON.parse(run.stdout).hookSpecificOutput : null };
+  if (subprocess) {
+    const run = await spawnAsync(process.execPath, [HOOK], { input: JSON.stringify(input), env: { ...process.env, USERPROFILE: home, HOME: home } });
+    return { ...run, context: run.stdout.trim() ? JSON.parse(run.stdout).hookSpecificOutput : null };
+  }
+  const stdout = await runNote({ rawInput: JSON.stringify(input), home });
+  return { status: 0, stdout, stderr: "", context: stdout.trim() ? JSON.parse(stdout).hookSpecificOutput : null };
 };
 
 describe("hook, gate, and CLI subprocesses", { concurrency: 4 }, () => {
 test("hook: a session start gets the advice and no usage figures, times or counts", async (t) => {
   const home = tmp(t);
   const far = new Date(Date.now() + 20 * 24 * HOUR).toISOString();
-  const r = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-1" }, { cache: live({ grants: [grant({ id: "g9", ends_at: far })] }) });
+  const r = await runHook(home, { hook_event_name: "SessionStart", session_id: "s-1" }, { cache: live({ grants: [grant({ id: "g9", ends_at: far })] }), subprocess: true });
   assert.equal(r.status, 0);
   assert.equal(r.context.hookEventName, "SessionStart");
   const text = r.context.additionalContext;

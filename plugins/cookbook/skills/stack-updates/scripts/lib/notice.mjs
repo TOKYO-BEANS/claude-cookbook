@@ -59,19 +59,15 @@ export function markSeen(stateDir, day) {
   }
 }
 
-// Run days in the state folder up to `today`, oldest first, each with its result.json.
-function runsOf(stateDir, today) {
+// Valid run-day directory names up to `today`, oldest first (zero JSON reads yet).
+function runDaysOf(stateDir, today) {
   let names;
   try {
     names = readdirSync(join(stateDir, "runs"));
   } catch {
     return [];
   }
-  return names
-    .filter((n) => isDay(n) && n <= today)
-    .sort()
-    .map((day) => ({ day, result: readJson(join(stateDir, "runs", day, "result.json")) }))
-    .filter((r) => isObject(r.result));
+  return names.filter((n) => isDay(n) && n <= today).sort();
 }
 
 function headOf(stateDir, day) {
@@ -91,14 +87,31 @@ function headOf(stateDir, day) {
  */
 export function noticeText({ stateDir, today, script }) {
   if (!isDay(today)) return "";
-  const runs = runsOf(stateDir, today);
+  const days = runDaysOf(stateDir, today);
   const seen = new Set(readSeen(stateDir));
   const parts = [];
 
+  // Cache parsed result.json per day so we never read seen or >NOTICE_DAYS old reports unless needed for `last`.
+  const parsedCache = new Map();
+  const readResult = (day) => {
+    if (parsedCache.has(day)) return parsedCache.get(day);
+    const r = readJson(join(stateDir, "runs", day, "result.json"));
+    const valid = isObject(r) ? r : null;
+    parsedCache.set(day, valid);
+    return valid;
+  };
+
   // A report exists once the report stage finished and report.md is there: a run that
   // stopped earlier has a result.json but nothing to print, and is never announced.
-  const finished = (r) => Array.isArray(r.result.stages) && r.result.stages.includes("report") && existsSync(join(stateDir, "runs", r.day, "report.md"));
-  const unseen = runs.filter((r) => r.result.quiet === false && finished(r) && !seen.has(r.day) && daysBetween(r.day, today) <= NOTICE_DAYS);
+  const unseen = [];
+  for (const day of days) {
+    if (seen.has(day) || daysBetween(day, today) > NOTICE_DAYS) continue;
+    if (!existsSync(join(stateDir, "runs", day, "report.md"))) continue;
+    const result = readResult(day);
+    if (result && result.quiet === false && Array.isArray(result.stages) && result.stages.includes("report")) {
+      unseen.push({ day, result });
+    }
+  }
   if (unseen.length) {
     const listed = unseen.slice(-MAX_LISTED);
     const more = unseen.length - listed.length;
@@ -123,7 +136,13 @@ export function noticeText({ stateDir, today, script }) {
   // failed: both are measured from daily.json, which only the timer's launcher writes.
   const daily = readJson(join(stateDir, DAILY_FILE));
   if (isObject(daily) && isDay(daily.day) && daily.day <= today) {
-    const last = runs.length ? runs[runs.length - 1].day : null;
+    let last = null;
+    for (let i = days.length - 1; i >= 0; i -= 1) {
+      if (readResult(days[i])) {
+        last = days[i];
+        break;
+      }
+    }
     if (Number.isInteger(daily.exit) && daily.exit !== 0 && daysBetween(daily.day, today) <= NOTICE_DAYS && (!last || last <= daily.day)) {
       parts.push(`Daily update check: the scheduled run of ${daily.day} failed (exit ${daily.exit}). Its error lines are in ${join(stateDir, "daily.log")}. Tell the owner in an interactive session.`);
     } else if (daysBetween(daily.day, today) >= STALE_DAYS) {

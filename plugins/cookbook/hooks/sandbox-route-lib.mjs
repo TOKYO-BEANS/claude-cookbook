@@ -382,6 +382,32 @@ export const sh = (w) => (/^[A-Za-z0-9_\/.:=@%+,-]+$/.test(w) ? w : /^[^$`"\\!]*
 const REDIRECT = /^[\d*]?(>>?|<|&>|>&)/;
 const BARE_REDIRECT = /^[\d*]?(>>?|<|&>)$/;
 
+// Targeted single-file `node --test <file>` and `pytest <file.py>` runs (without globs or
+// parallel xdist `-n`) need only a 2-vCPU `small` sandbox (50% cheaper, 75% lower reservation).
+function isTargetedSingleFileTest(run) {
+  const args = run.words.slice(1);
+  if (run.kind === "node") {
+    const files = args.filter((a) => !a.startsWith("-") && SCRIPT.test(a) && !/[*?[\]]/.test(a));
+    return files.length === 1 && !args.some((a) => /[*?[\]]/.test(a));
+  }
+  if (run.kind === "pytest") {
+    if (args.some((a) => a === "-n" || a.startsWith("-n") && a.length > 2 && /^-n(?:\d+|auto|logical)$/.test(a) || a.startsWith("--numprocesses"))) return false;
+    const targets = [];
+    for (let i = 0; i < args.length; i += 1) {
+      const a = args[i];
+      if (["-k", "-m", "-c", "-o", "--rootdir", "--confcutdir", "--junitxml", "--basetemp"].includes(a)) {
+        i += 1;
+        continue;
+      }
+      if (a.startsWith("-")) continue;
+      if (["run", "pytest", "py.test"].includes(program(a))) continue;
+      targets.push(a);
+    }
+    return targets.length === 1 && /\.py(?:::.+)?$/i.test(targets[0]) && !/[*?[\]]/.test(targets[0]);
+  }
+  return false;
+}
+
 export function instead(run, repo, { script, shell = "bash" }) {
   const cd = repo.prefix ? `cd ${sh(repo.prefix.replace(/\/$/, ""))} && ` : "";
   const asTyped = run.asTyped !== false && Array.isArray(run.typed) && run.typed.length === run.words.length;
@@ -400,7 +426,7 @@ export function instead(run, repo, { script, shell = "bash" }) {
   }
   const p = program(run.words[0]);
   words[0] = ["python", "py"].includes(p) ? "python3" : p;
-  let size = "--type default --timeout 1200";
+  let size = isTargetedSingleFileTest(run) ? "--type small --timeout 600" : "--type default --timeout 1200";
   let install = "";
   if (run.kind === "npm" || run.kind === "node") {
     if (repo.deps) install = `${repo.lock ? "npm ci" : "npm install"} --ignore-scripts && `;

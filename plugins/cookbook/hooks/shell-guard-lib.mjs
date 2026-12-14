@@ -367,7 +367,12 @@ export function guard(input) {
       lines.push(`- \`${words.join(" ")}\`: \`rm -rf\` is denied on this machine. A scratch folder you mean to fill again: use a fresh one, \`D=$(mktemp -d -p "$S")\`. A folder that should go: \`mv <folder> ~/.local/share/backups/$(date +%F)-<name>\`. Never get round the rule with another command or shell.`);
     }
     if (isUnvettedNpx(words)) {
-      lines.push(`- \`${w.join(" ")}\`: \`npx\` / \`npm exec\` without \`--no\` / \`--no-install\` can download and execute an unvetted <24h npm release. Pass \`--no\` (or \`--no-install\`) to run an already-installed binary, or install a vetted >24h release via \`npm install --before=<now minus 24h>\`.`);
+      const prog = program(w[0] ?? "");
+      if (prog === "pnpm" || prog === "yarn") {
+        lines.push(`- \`${w.join(" ")}\`: \`${prog} dlx\` always downloads and executes a package, which can pull an unvetted <24h release. Install a vetted >24h release via \`npm install --before=<now minus 24h>\` and run it with \`${prog} exec\` or \`npx --no\`.`);
+      } else {
+        lines.push(`- \`${w.join(" ")}\`: \`npx\` / \`npm exec\` without \`--no\` / \`--no-install\` can download and execute an unvetted <24h npm release. Pass \`--no\` (or \`--no-install\`) to run an already-installed binary, or install a vetted >24h release via \`npm install --before=<now minus 24h>\`.`);
+      }
     }
   }
   if (!lines.length) return null;

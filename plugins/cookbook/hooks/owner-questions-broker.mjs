@@ -103,9 +103,12 @@ export function pipeName(stateDir, version = VERSION) {
   return join(privateSocketDir(stateDir, id, sockFile), sockFile);
 }
 
+const MAX_CACHE_ENTRIES = 256;
+
 export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_MS, version = VERSION }) {
   return new Promise((resolve, reject) => {
     const sockets = new Set();
+    const cache = new Map();
     let idle;
     let life;
     const stop = () => {
@@ -140,8 +143,26 @@ export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_
           socket.end(`${JSON.stringify({ ok: false, error: "version" })}\n`);
           return;
         }
+        const rawText = String(req.text ?? "");
+        const trimmed = rawText.length > MAX_CHARS ? rawText.slice(-MAX_CHARS) : rawText;
+        const cacheKey = createHash("sha256").update(trimmed).digest("hex");
+        const cached = cache.get(cacheKey);
+        if (cached) {
+          // LRU refresh: move hit to the end.
+          cache.delete(cacheKey);
+          cache.set(cacheKey, cached);
+          socket.end(`${JSON.stringify(cached)}\n`);
+          return;
+        }
         try {
-          answer = await ask(String(req.text ?? ""));
+          answer = await ask(trimmed);
+          if (answer?.ok) {
+            if (cache.size >= MAX_CACHE_ENTRIES) {
+              const oldest = cache.keys().next().value;
+              if (oldest !== undefined) cache.delete(oldest);
+            }
+            cache.set(cacheKey, answer);
+          }
         } catch {
           answer = { ok: false, error: "broker error" };
         }

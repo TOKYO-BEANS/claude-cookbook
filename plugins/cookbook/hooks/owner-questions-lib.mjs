@@ -155,10 +155,16 @@ export async function run({ input, env, readFile, classify, log, now = () => Dat
   const started = now();
   try {
     if (input?.hook_event_name !== "Stop" || input.stop_hook_active) return null;
+    // Delegated child threads never block on Stop: skip reading multi-MB transcripts altogether.
+    if (String(env?.T3CODE_THREAD_ID ?? "").startsWith("thread:delegated-task:")) return null;
     const transcript = readTranscript(readFile(input.transcript_path), { threadId: env.T3CODE_THREAD_ID });
     const mode = sessionMode({ env, transcript });
     if (mode === "skip") return null;
     const text = String(input.last_assistant_message ?? "");
+    // Skip the Jev call whenever decide() is mathematically invariant (no problem can fire).
+    const noOwnerCheck = transcript.asked && !transcript.marked;
+    const noDoneCheck = mode !== "full" || transcript.settled;
+    if ((noOwnerCheck && noDoneCheck) || (!transcript.marked && text.trim() === "")) return null;
     const verdict = verdictFrom(await classify(text), text);
     const { problems, reason } = decide({ mode, turn: transcript, verdict });
     log({

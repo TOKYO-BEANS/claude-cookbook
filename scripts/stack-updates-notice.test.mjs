@@ -274,7 +274,7 @@ test("runChild: keeps only stderr, and at the time limit stops the process and w
   const code = `const c=${spawnGrandchild};console.error('grandchild '+c.pid);setTimeout(()=>{},60000)`;
   const [ok, hung] = await Promise.all([
     runChild(process.execPath, ["-e", "console.log('report text'); console.error('an error line'); process.exitCode = 3"], { cwd: tmpdir(), timeoutMs: 20_000 }),
-    runChild(process.execPath, ["-e", code], { cwd: tmpdir(), timeoutMs: 1500 }),
+    runChild(process.execPath, ["-e", code], { cwd: tmpdir(), timeoutMs: process.platform === "win32" ? 1500 : 350 }),
   ]);
   assert.equal(ok.status, 3);
   assert.equal(ok.timedOut, false);

@@ -93,7 +93,7 @@ test("npx and npm exec without --no/--no-install are denied; --no/--no-install a
     "env FOO=1 npx eslint .",
   ]) {
     assert.ok(denied(c), c);
-    assert.match(reason(c), /--no-install/, c);
+    assert.match(reason(c), /--no-install|\b(?:pnpm|yarn) exec\b/, c);
   }
   for (const c of [
     "npx --no eslint .",
@@ -151,4 +151,8 @@ test("review edge cases: npx -c/--call, env -S, pkill escapes and mixed alternat
   // Fully bracketed alternatives and `--no` on `npx -c` are allowed.
   assert.ok(!denied("pkill -f '[a]bc|[s]leep 99'"));
   assert.ok(!denied('npx --no -c "eslint ."'));
+  // `pnpm dlx` / `yarn dlx` denial advises `pnpm exec` / `yarn exec` rather than `--no`.
+  assert.match(reason("pnpm dlx cowsay hi"), /pnpm exec/);
+  assert.doesNotMatch(reason("pnpm dlx cowsay hi"), /Pass `--no`/);
+  assert.match(reason("yarn dlx cowsay hi"), /yarn exec/);
 });
