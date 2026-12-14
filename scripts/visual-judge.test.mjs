@@ -1795,4 +1795,53 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
       }
     });
   });
+
+  it("cost cuts: respects Fable guardrail, defaults to Neon-first on authorized TOKYO-BEANS/* sites, enables Claude prompt caching, and instructs single-batch Gemini tile reads", () => {
+    // 1. Fable guardrail active + Gemini available on TOKYO-BEANS/* -> picks Gemini Neon ($0 Claude quota) instead of Fable.
+    const fableBlockedGeminiOk = {
+      models: DEFAULT_MODELS,
+      decision: {
+        model: "opus",
+        held: false,
+        why: "the Fable share is nearly spent",
+        claude: { available: true, model: "opus", why: "the Fable share is nearly spent", target: DEFAULT_MODELS.opus },
+        fable: { available: false, why: "the Fable share is nearly spent", target: null },
+        gemini: { available: true, drained: false, why: "Gemini has capacity", wait: null, target: DEFAULT_MODELS.gemini },
+      },
+    };
+    const neonFirst = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: fableBlockedGeminiOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude", "gemini"],
+    });
+    assert.equal(neonFirst.ok, true);
+    assert.equal(neonFirst.primaryModel, DEFAULT_MODELS.gemini.model);
+    assert.equal(neonFirst.failoverModel, null, "Fable skipped when decision.fable.available === false");
+
+    // 2. When recorded gate is Claude-only and Fable guardrail is active with Opus builder -> refuses instead of burning guarded Fable.
+    const claudeOnlyGuarded = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: fableBlockedGeminiOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude"],
+    });
+    assert.equal(claudeOnlyGuarded.ok, false);
+    assert.match(claudeOnlyGuarded.reason, /Fable guardrail active/);
+
+    // 3. Claude runner env no longer disables prompt caching.
+    const env = buildVisualJudgeClaudeEnv({ PATH: "/usr/bin" }, "/tmp/home", "tok-123");
+    assert.equal("DISABLE_PROMPT_CACHING" in env, false);
+
+    // 4. Gemini prompt explicitly requires ONE parallel batch of read_file calls.
+    const fakePng = encodePngRgba(2, 2, new Uint8Array(16).fill(255));
+    const userContent = buildVisualJudgeUserContent({
+      route: "/",
+      intent: "Check layout",
+      profile: TEST_PROFILE,
+      screens: [{ label: "desktop", before: [{ label: "b0", data: fakePng, width: 2, height: 2 }], after: [{ label: "a0", data: fakePng, width: 2, height: 2 }], notes: [] }],
+    });
+    const tilePaths = new Map(userContent.stagedTiles.map((t) => [t.fileName, `/tmp/staged/${t.fileName}`]));
+    assert.match(userContent.buildGeminiTextPrompt(tilePaths), /ONE single parallel tool-call batch/i);
+  });
 });

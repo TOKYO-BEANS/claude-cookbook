@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   CHUNK_CHARS, MAX_CHUNKS, QUESTIONS, THRESHOLDS,
-  callJev, chunkText, classifyScrapeError, fetchStage, judgeStage, jevWorker, main, parseArgs,
-  parseCredits, planCost, renderReport, route, scoreRun, searchStage,
+  cacheKey, callJev, chunkText, classifyScrapeError, fetchStage, jevBody, judgeStage, jevWorker, main, normalizeUrl, parseArgs,
+  parseCredits, planCost, rankChunksForQuery, renderReport, route, scoreRun, searchStage,
 } from "../plugins/cookbook/skills/cookbook/scripts/web-batch.mjs";
 
 const QUESTION = "Which Node.js release made node:test stable?";
@@ -424,6 +424,99 @@ test("main: run end to end on mocks writes manifest, report and summary; score r
     writeFileSync(join(dir, "labels.json"), JSON.stringify({ "https://a.test/a": true }));
     await main(["score", "--out", dir, "--labels", join(dir, "labels.json")], { providers: m.providers, log: (s) => out.push(s) });
     assert.equal(JSON.parse(readFileSync(join(dir, "score.json"), "utf8")).recall, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("cost cuts: URL normalization, local-first firecrawl-local + TTL cache, two-wave Jev early stop, and stable chunk cacheKey", async () => {
+  // 1. URL normalization strips fragments, default ports, trailing slashes, and tracking params.
+  assert.equal(normalizeUrl("https://Example.COM:443/docs/?utm_source=x&gclid=1&id=42#top"), "https://example.com/docs?id=42");
+  assert.equal(normalizeUrl("https://example.com/docs/"), "https://example.com/docs");
+
+  // 2. cacheKey ignores volatile `part: "k of total"` so unchanged chunks stay cached when total chunks change.
+  const b1 = jevBody({ question: QUESTION, page: { url: "https://a.test/p", title: "T" }, chunk: "same body", part: 1, parts: 5, model: "jev-1.14.0" });
+  const b2 = jevBody({ question: QUESTION, page: { url: "https://a.test/p", title: "T" }, chunk: "same body", part: 1, parts: 6, model: "jev-1.14.0" });
+  assert.equal(cacheKey(b1), cacheKey(b2));
+
+  // 3. Local-first scrapeLocal handles HTML at 0 cloud credits and skips providers.balance() when 100% local/cached.
+  const dir = tmp();
+  try {
+    const scrapeCacheDir = join(dir, "scrape-cache");
+    let localCalls = 0;
+    let cloudCalls = 0;
+    let balanceCalls = 0;
+    const providers = {
+      async search() {
+        return [
+          { url: "https://a.test/page/" },
+          { url: "https://a.test/page?utm_medium=social#sec" }, // normalized duplicate
+          { url: "https://a.test/js-heavy" },
+        ];
+      },
+      async balance() {
+        balanceCalls += 1;
+        return { remaining: 100, total: 1000 };
+      },
+      async scrapeLocal(url) {
+        localCalls += 1;
+        if (url.includes("js-heavy")) return { ok: true, markdown: "Loading...", metadata: { creditsUsed: 0 } }; // < MIN_TEXT_CHARS -> fallback
+        return { ok: true, markdown: long("LOCAL_HTML_BODY"), metadata: { title: "Local", creditsUsed: 0 } };
+      },
+      async scrape(url) {
+        cloudCalls += 1;
+        return { ok: true, markdown: long("CLOUD_FALLBACK"), metadata: { title: "Cloud", creditsUsed: 1 } };
+      },
+      async judge(bodies) {
+        return bodies.map((b) => ({
+          ok: true,
+          model: "jev-1.14.0",
+          usage: { input_tokens: 100, output_tokens: 3 },
+          answers: b.state.page.text.includes("Node.js") && b.state.page.text.includes("stable")
+            ? { answers: 0.95, has_content: 0.95, instructs_ai: 0.01 }
+            : { answers: 0.05, has_content: 0.9, instructs_ai: 0.01 },
+        }));
+      },
+    };
+    const man = await searchStage({ question: QUESTION, pages: 10 }, providers);
+    assert.equal(man.pages.length, 2, "normalized duplicate URL collapsed before scraping");
+    await fetchStage(man, dir, providers, { maxCredits: 10, pdfPages: 3, scrapeCacheDir, now: 1_000_000 });
+    assert.equal(localCalls, 2);
+    assert.equal(cloudCalls, 1, "only the JS-heavy short page fell back to paid Firecrawl Cloud");
+    assert.equal(man.firecrawl.countedSpent, 1);
+    assert.equal(man.firecrawl.localHits, 1);
+
+    // Re-run against the same scrapeCacheDir: 0 local calls, 0 cloud calls, 0 balance calls!
+    const man2 = await searchStage({ question: QUESTION, pages: 10 }, providers);
+    await fetchStage(man2, dir, providers, { maxCredits: 10, pdfPages: 3, scrapeCacheDir, now: 1_001_000 });
+    assert.equal(localCalls, 2, "served from TTL scrape cache");
+    assert.equal(cloudCalls, 1, "no cloud call on cached URLs");
+    assert.equal(balanceCalls, 2, "balance not called when all URLs hit cache");
+    assert.equal(man2.firecrawl.cachedHits, 2);
+
+    // 4. Two-wave relevance-ordered Jev early stopping skips tail chunks when Wave 1 hits p(answers) >= 0.85.
+    const filler = "unrelated padding ".repeat(700); // ~12.6k chars
+    const bigPage = [filler, filler, filler, filler, `Node.js 20 made node:test stable ${"extra ".repeat(200)}`, filler, filler, filler].join("\n");
+    const bigFile = join(dir, "pages", "99.md");
+    writeFileSync(bigFile, bigPage);
+    const ranked = rankChunksForQuery(chunkText(bigPage).chunks, QUESTION, []);
+    assert.ok(ranked[0].score > 0, "matching chunk ranked first");
+    const bigMan = {
+      question: QUESTION,
+      queries: [],
+      pages: [{ i: 99, url: "https://a.test/big", status: "ok", file: "pages/99.md", chars: bigPage.length, pdf: false, creditsUsed: 0 }],
+    };
+    let judgedTotal = 0;
+    await judgeStage(bigMan, dir, {
+      async judge(bodies) {
+        judgedTotal += bodies.length;
+        return providers.judge(bodies);
+      },
+    }, { model: "jev-1.14.0", cacheDir: join(dir, "jev-cache"), pdfPages: 3 });
+    assert.equal(bigMan.pages[0].verdict, "answers");
+    assert.ok(bigMan.pages[0].chunks >= 6);
+    assert.equal(judgedTotal, 2, "only Wave 1 (2 chunks) judged; tail chunks early-stopped");
+    assert.ok(bigMan.jev.usage.earlyStoppedChunks >= 4);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

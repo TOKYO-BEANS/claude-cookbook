@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -47,6 +48,49 @@ export const THRESHOLDS = { yes: 0.7, no: 0.3 };
 export const CHUNK_CHARS = 12_000;
 export const MAX_CHUNKS = 25; // parts past this are not judged; the row says so
 export const MIN_TEXT_CHARS = 200; // shorter scraped text is junk by rule, without a Jev call
+export const SCRAPE_CACHE_TTL_MS = 24 * 3_600_000;
+export const WAVE1_CHUNKS = 2;
+export const EARLY_STOP_ANSWERS = 0.85;
+const MAX_NODE_OUTPUT_BYTES = 16 * 1024 * 1024;
+const TRACKING_PARAMS = new Set(["gclid", "fbclid", "ref", "mc_cid", "mc_eid", "igshid", "msclkid"]);
+
+export function normalizeUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return String(rawUrl);
+    u.hash = "";
+    u.hostname = u.hostname.toLowerCase();
+    if ((u.protocol === "http:" && u.port === "80") || (u.protocol === "https:" && u.port === "443")) u.port = "";
+    for (const k of [...u.searchParams.keys()]) {
+      const lower = k.toLowerCase();
+      if (lower.startsWith("utm_") || TRACKING_PARAMS.has(lower)) u.searchParams.delete(k);
+    }
+    if (u.pathname.length > 1 && u.pathname.endsWith("/")) u.pathname = u.pathname.replace(/\/+$/, "");
+    return u.toString();
+  } catch {
+    return String(rawUrl);
+  }
+}
+
+export function rankChunksForQuery(chunks, question, queries = []) {
+  const terms = [...new Set(
+    `${String(question ?? "")} ${(Array.isArray(queries) ? queries : []).join(" ")}`
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 3),
+  )];
+  if (!terms.length || chunks.length <= 1) return chunks.map((chunk, idx) => ({ chunk, idx, score: 0 }));
+  return chunks
+    .map((chunk, idx) => {
+      const low = chunk.text.toLowerCase();
+      let score = 0;
+      for (const term of terms) {
+        if (low.includes(term)) score += 1;
+      }
+      return { chunk, idx, score };
+    })
+    .sort((a, b) => b.score - a.score || a.idx - b.idx);
+}
 
 // The question wording, in one place. QUESTION_VERSION changes with it and keys the cache.
 export const QUESTIONS = {
@@ -168,7 +212,15 @@ export function jevBody({ question, page, chunk, part, parts, model }) {
 }
 
 export function cacheKey(body) {
-  return sha256(JSON.stringify({ v: QUESTION_VERSION, model: body.model, state: body.state }));
+  // Exclude volatile `part: "k of total"` so unchanged chunks remain cached across minor page edits.
+  const page = body.state?.page;
+  const stableState = page && typeof page === "object"
+    ? {
+        ...body.state,
+        page: { url: page.url, title: page.title ?? "", text: page.text },
+      }
+    : body.state;
+  return sha256(JSON.stringify({ v: QUESTION_VERSION, model: body.model, state: stableState }));
 }
 
 // Validates one Jev response: every question (`ids`) answered with a Noul in [0, 1].
@@ -223,8 +275,10 @@ export async function searchStage({ question, queries = [], pages, urls }, provi
   const seen = new Set();
   const list = [];
   for (const r of found) {
-    if (!r?.url || seen.has(r.url)) continue;
-    seen.add(r.url);
+    if (!r?.url) continue;
+    const norm = normalizeUrl(r.url);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
     list.push({ i: list.length, url: r.url, searchTitle: r.title ?? null, status: "pending" });
     if (list.length >= pages) break;
   }
@@ -235,53 +289,19 @@ export async function searchStage({ question, queries = [], pages, urls }, provi
 export async function fetchStage(manifest, outDir, providers, opts) {
   const { maxCredits, pdfPages } = opts;
   const sleep = opts.sleep ?? sleepReal;
-  const before = await providers.balance(); // throws when unreadable: nothing is spent
-  if (!before || typeof before.remaining !== "number") throw new Error("could not read the Firecrawl balance; refusing to spend");
+  const scrapeCacheDir = opts.scrapeCacheDir ?? null;
+  const scrapeCacheTtlMs = opts.scrapeCacheTtlMs ?? SCRAPE_CACHE_TTL_MS;
+  const nowMs = opts.now ?? Date.now();
   const todo = manifest.pages.filter((p) => p.status !== "ok");
   const settle = (p, status, error) => {
     p.status = status;
     p.error = error;
     return p;
   };
-  // Plan within the cap; pages past it are listed as skipped, never dropped.
-  let planned = 0;
-  for (const p of todo) {
-    p.plannedCost = planCost(p.url, pdfPages);
-    if (planned + p.plannedCost > maxCredits) {
-      settle(p, "skipped", `skipped: credit cap ${maxCredits} reached`);
-    } else planned += p.plannedCost;
-  }
-  if (planned > before.remaining) {
-    throw new Error(`plan needs up to ${planned} credits but Firecrawl has ${before.remaining} left; refusing to start`);
-  }
   mkdirSync(join(outDir, "pages"), { recursive: true });
-  let spent = 0;
-  let outOfCredits = false;
-  const go = todo.filter((p) => p.status !== "skipped");
-  await pool(go, opts.scrapeConcurrency ?? DEFAULTS.scrapeConcurrency, async (p) => {
-    if (outOfCredits) return settle(p, "error", "not fetched: Firecrawl reported no credits (402)");
-    if (spent + p.plannedCost > maxCredits) return settle(p, "skipped", `skipped: credit cap ${maxCredits} reached`);
-    spent += p.plannedCost; // reserve before the call so parallel scrapes cannot pass the cap
-    let res;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        res = await providers.scrape(p.url, { maxPages: isPdfUrl(p.url) ? pdfPages : 1 });
-      } catch (e) {
-        res = { ok: false, kind: classifyScrapeError(e.message), error: e.message };
-      }
-      if (res.ok || res.kind !== "rate" || attempt >= (opts.rateRetries ?? DEFAULTS.rateRetries)) break;
-      await sleep(5000 * (attempt + 1));
-    }
-    if (!res.ok) {
-      spent -= p.plannedCost; // a failed scrape is not billed; the after-balance checks this
-      if (res.kind === "credits") outOfCredits = true;
-      const label = res.kind === "credits" ? "Firecrawl: no credits (402)" : res.kind === "rate" ? "Firecrawl: rate limited, retries used up" : "Firecrawl";
-      return settle(p, "error", `${label}: ${short(res.error, 140)}`);
-    }
-    const md = res.markdown ?? "";
-    const meta = res.metadata ?? {};
-    const used = typeof meta.creditsUsed === "number" ? meta.creditsUsed : p.plannedCost;
-    spent += used - p.plannedCost; // later pages see the real spend and skip past the cap
+  if (scrapeCacheDir) mkdirSync(scrapeCacheDir, { recursive: true });
+
+  const savePage = (p, md, meta, used, source) => {
     p.file = `pages/${p.i}.md`;
     writeFileSync(join(outDir, p.file), md);
     const isPdf = /pdf/i.test(meta.contentType ?? "") || isPdfUrl(p.url);
@@ -291,19 +311,127 @@ export async function fetchStage(manifest, outDir, providers, opts) {
     p.contentType = meta.contentType ?? null;
     p.creditsUsed = used;
     p.pdf = isPdf;
-  });
-  for (const p of manifest.pages) if (p.status === "pending") settle(p, "error", "not fetched");
-  let after = null;
-  try {
-    after = await providers.balance();
-  } catch {
-    after = null;
+    if (source) p.source = source;
+  };
+
+  let cachedHits = 0;
+  let localHits = 0;
+  const remaining = [];
+  // 1. Check optional TTL disk scrape cache first (0 credits).
+  for (const p of todo) {
+    if (scrapeCacheDir) {
+      const cacheFile = join(scrapeCacheDir, `${sha256(normalizeUrl(p.url)).slice(0, 24)}.json`);
+      if (existsSync(cacheFile)) {
+        try {
+          const cached = readJson(cacheFile);
+          if (typeof cached?.at === "number" && nowMs - cached.at < scrapeCacheTtlMs && typeof cached.markdown === "string") {
+            savePage(p, cached.markdown, cached.metadata ?? {}, 0, "cache");
+            cachedHits += 1;
+            continue;
+          }
+        } catch {
+          // broken cache entry: re-scrape
+        }
+      }
+    }
+    remaining.push(p);
   }
+
+  // 2. Try zero-credit local-first scraper (`firecrawl-local`) on non-PDF HTML URLs before touching cloud credits.
+  const cloudTodo = [];
+  if (typeof providers.scrapeLocal === "function") {
+    const localCandidates = [];
+    for (const p of remaining) {
+      if (isPdfUrl(p.url)) cloudTodo.push(p);
+      else localCandidates.push(p);
+    }
+    await pool(localCandidates, opts.scrapeConcurrency ?? DEFAULTS.scrapeConcurrency, async (p) => {
+      let res = null;
+      try {
+        res = await providers.scrapeLocal(p.url);
+      } catch {
+        res = null;
+      }
+      if (res?.ok && typeof res.markdown === "string" && res.markdown.length >= MIN_TEXT_CHARS) {
+        const meta = res.metadata ?? {};
+        savePage(p, res.markdown, meta, 0, "local");
+        localHits += 1;
+        if (scrapeCacheDir) {
+          const cacheFile = join(scrapeCacheDir, `${sha256(normalizeUrl(p.url)).slice(0, 24)}.json`);
+          try { writeJson(cacheFile, { at: nowMs, url: normalizeUrl(p.url), markdown: res.markdown, metadata: meta }); } catch { /* ignore */ }
+        }
+      } else {
+        cloudTodo.push(p);
+      }
+    });
+  } else {
+    cloudTodo.push(...remaining);
+  }
+
+  // 3. Only check Firecrawl Cloud balance and spend credits for URLs not satisfied by cache or firecrawl-local.
+  let planned = 0;
+  let spent = 0;
+  let before = null;
+  let after = null;
+  if (cloudTodo.length > 0) {
+    before = await providers.balance(); // throws when unreadable: nothing is spent
+    if (!before || typeof before.remaining !== "number") throw new Error("could not read the Firecrawl balance; refusing to spend");
+    // Plan within the cap; pages past it are listed as skipped, never dropped.
+    for (const p of cloudTodo) {
+      p.plannedCost = planCost(p.url, pdfPages);
+      if (planned + p.plannedCost > maxCredits) {
+        settle(p, "skipped", `skipped: credit cap ${maxCredits} reached`);
+      } else planned += p.plannedCost;
+    }
+    if (planned > before.remaining) {
+      throw new Error(`plan needs up to ${planned} credits but Firecrawl has ${before.remaining} left; refusing to start`);
+    }
+    let outOfCredits = false;
+    const go = cloudTodo.filter((p) => p.status !== "skipped");
+    await pool(go, opts.scrapeConcurrency ?? DEFAULTS.scrapeConcurrency, async (p) => {
+      if (outOfCredits) return settle(p, "error", "not fetched: Firecrawl reported no credits (402)");
+      if (spent + p.plannedCost > maxCredits) return settle(p, "skipped", `skipped: credit cap ${maxCredits} reached`);
+      spent += p.plannedCost; // reserve before the call so parallel scrapes cannot pass the cap
+      let res;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          res = await providers.scrape(p.url, { maxPages: isPdfUrl(p.url) ? pdfPages : 1 });
+        } catch (e) {
+          res = { ok: false, kind: classifyScrapeError(e.message), error: e.message };
+        }
+        if (res.ok || res.kind !== "rate" || attempt >= (opts.rateRetries ?? DEFAULTS.rateRetries)) break;
+        await sleep(5000 * (attempt + 1));
+      }
+      if (!res.ok) {
+        spent -= p.plannedCost; // a failed scrape is not billed; the after-balance checks this
+        if (res.kind === "credits") outOfCredits = true;
+        const label = res.kind === "credits" ? "Firecrawl: no credits (402)" : res.kind === "rate" ? "Firecrawl: rate limited, retries used up" : "Firecrawl";
+        return settle(p, "error", `${label}: ${short(res.error, 140)}`);
+      }
+      const md = res.markdown ?? "";
+      const meta = res.metadata ?? {};
+      const used = typeof meta.creditsUsed === "number" ? meta.creditsUsed : p.plannedCost;
+      spent += used - p.plannedCost; // later pages see the real spend and skip past the cap
+      savePage(p, md, meta, used, "cloud");
+      if (scrapeCacheDir && md.length >= MIN_TEXT_CHARS) {
+        const cacheFile = join(scrapeCacheDir, `${sha256(normalizeUrl(p.url)).slice(0, 24)}.json`);
+        try { writeJson(cacheFile, { at: nowMs, url: normalizeUrl(p.url), markdown: md, metadata: meta }); } catch { /* ignore */ }
+      }
+    });
+    try {
+      after = await providers.balance();
+    } catch {
+      after = null;
+    }
+  }
+  for (const p of manifest.pages) if (p.status === "pending") settle(p, "error", "not fetched");
   manifest.firecrawl = {
     cap: maxCredits,
     planned,
     countedSpent: spent,
-    balanceBefore: before.remaining,
+    localHits,
+    cachedHits,
+    balanceBefore: before?.remaining ?? null,
     balanceAfter: after?.remaining ?? null, // null: unknown, not zero
   };
   return manifest;
@@ -312,7 +440,8 @@ export async function fetchStage(manifest, outDir, providers, opts) {
 export async function judgeStage(manifest, outDir, providers, opts) {
   const cacheDir = opts.cacheDir;
   mkdirSync(cacheDir, { recursive: true });
-  const jobs = []; // { key, body, page }
+  const wave1 = [];
+  const wave2ByPage = new Map(); // page -> job[]
   for (const p of manifest.pages) {
     delete p.jev;
     delete p.jevError;
@@ -324,67 +453,103 @@ export async function judgeStage(manifest, outDir, providers, opts) {
     else if (p.pdf && !isPdfUrl(p.url)) p.cut = "it is a PDF and only its first page was parsed";
     else if (p.pdf && p.creditsUsed >= opts.pdfPages) p.cut = `it is a PDF and at most ${opts.pdfPages} pages were parsed`;
     p.chunks = chunks.length;
-    chunks.forEach((chunk, k) => {
-      const body = jevBody({ question: manifest.question, page: p, chunk: chunk.text, part: k + 1, parts: total, model: opts.model });
-      jobs.push({ key: cacheKey(body), body, page: p, chunk });
+    const ranked = chunks.length > WAVE1_CHUNKS ? rankChunksForQuery(chunks, manifest.question, manifest.queries) : chunks.map((chunk, idx) => ({ chunk, idx }));
+    const pageJobs = ranked.map(({ chunk, idx }) => {
+      const body = jevBody({ question: manifest.question, page: p, chunk: chunk.text, part: idx + 1, parts: total, model: opts.model });
+      return { key: cacheKey(body), body, page: p, chunk };
     });
+    const firstBatch = pageJobs.slice(0, WAVE1_CHUNKS);
+    const tailBatch = pageJobs.slice(WAVE1_CHUNKS);
+    wave1.push(...firstBatch);
+    if (tailBatch.length) wave2ByPage.set(p, tailBatch);
   }
+
   const results = new Map();
-  const misses = [];
-  for (const job of jobs) {
-    const f = join(cacheDir, `${job.key}.json`);
-    if (existsSync(f)) {
-      try {
-        const c = readJson(f);
-        const valid = Object.keys(QUESTIONS).every((id) => typeof c.answers?.[id] === "number" && c.answers[id] >= 0 && c.answers[id] <= 1);
-        if (!valid) throw new Error("broken cache entry");
-        results.set(job.key, { ok: true, answers: c.answers, model: c.model, usage: null, cached: true });
+  const usage = { input_tokens: 0, output_tokens: 0, requests: 0, cached: 0, earlyStoppedChunks: 0 };
+
+  const runWave = async (waveJobs) => {
+    const misses = [];
+    for (const job of waveJobs) {
+      if (results.has(job.key)) {
+        usage.cached += 1;
         continue;
-      } catch {
-        /* a broken cache entry is re-asked */
       }
+      const f = join(cacheDir, `${job.key}.json`);
+      if (existsSync(f)) {
+        try {
+          const c = readJson(f);
+          const valid = Object.keys(QUESTIONS).every((id) => typeof c.answers?.[id] === "number" && c.answers[id] >= 0 && c.answers[id] <= 1);
+          if (!valid) throw new Error("broken cache entry");
+          results.set(job.key, { ok: true, answers: c.answers, model: c.model, usage: null, cached: true });
+          usage.cached += 1;
+          continue;
+        } catch {
+          /* a broken cache entry is re-asked */
+        }
+      }
+      if (!misses.some((m) => m.key === job.key)) misses.push(job);
+      else usage.cached += 1;
     }
-    if (!misses.some((m) => m.key === job.key)) misses.push(job);
-  }
-  let fresh = [];
-  if (misses.length) {
+    if (!misses.length) return;
+    let fresh;
     try {
       fresh = await providers.judge(misses.map((m) => m.body));
       if (!Array.isArray(fresh) || fresh.length !== misses.length) throw new Error("Jev worker returned the wrong number of results");
     } catch (e) {
       fresh = misses.map(() => ({ ok: false, error: e.message }));
     }
-  }
-  const usage = { input_tokens: 0, output_tokens: 0, requests: misses.length, cached: jobs.length - misses.length };
-  misses.forEach((m, k) => {
-    const r = fresh[k] ?? { ok: false, error: "no result" };
-    results.set(m.key, r);
-    if (r.ok) {
-      writeJson(join(cacheDir, `${m.key}.json`), { model: r.model, answers: r.answers, questionVersion: QUESTION_VERSION });
-      usage.input_tokens += r.usage?.input_tokens ?? 0;
-      usage.output_tokens += r.usage?.output_tokens ?? 0;
-    }
-  });
+    usage.requests += misses.length;
+    misses.forEach((m, k) => {
+      const r = fresh[k] ?? { ok: false, error: "no result" };
+      results.set(m.key, r);
+      if (r.ok) {
+        writeJson(join(cacheDir, `${m.key}.json`), { model: r.model, answers: r.answers, questionVersion: QUESTION_VERSION });
+        usage.input_tokens += r.usage?.input_tokens ?? 0;
+        usage.output_tokens += r.usage?.output_tokens ?? 0;
+      }
+    });
+  };
+
+  await runWave(wave1);
+
   const models = new Set();
-  for (const job of jobs) {
-    const r = results.get(job.key);
-    const p = job.page;
-    if (!r.ok) {
-      p.jevError = p.jevError ?? short(r.error, 160);
-      continue;
+  const applyJobs = (list) => {
+    for (const job of list) {
+      const r = results.get(job.key);
+      const p = job.page;
+      if (!r?.ok) {
+        p.jevError = p.jevError ?? short(r?.error ?? "no result", 160);
+        continue;
+      }
+      if (r.model) models.add(r.model);
+      const prev = p.jev ?? { answers: -1, has_content: 0, instructs_ai: 0, partsAnswering: 0 };
+      const better = r.answers.answers > prev.answers;
+      p.jev = {
+        answers: Math.max(prev.answers, r.answers.answers),
+        has_content: Math.max(prev.has_content, r.answers.has_content),
+        instructs_ai: Math.max(prev.instructs_ai, r.answers.instructs_ai),
+        partsAnswering: prev.partsAnswering + (r.answers.answers >= THRESHOLDS.yes ? 1 : 0),
+        // the part with the highest p(answers): the slice Claude reads first
+        best: better ? { startLine: job.chunk.startLine, endLine: job.chunk.endLine, chars: job.chunk.text.length } : prev.best,
+      };
     }
-    if (r.model) models.add(r.model);
-    const prev = p.jev ?? { answers: -1, has_content: 0, instructs_ai: 0, partsAnswering: 0 };
-    const better = r.answers.answers > prev.answers;
-    p.jev = {
-      answers: Math.max(prev.answers, r.answers.answers),
-      has_content: Math.max(prev.has_content, r.answers.has_content),
-      instructs_ai: Math.max(prev.instructs_ai, r.answers.instructs_ai),
-      partsAnswering: prev.partsAnswering + (r.answers.answers >= THRESHOLDS.yes ? 1 : 0),
-      // the part with the highest p(answers): the slice Claude reads first
-      best: better ? { startLine: job.chunk.startLine, endLine: job.chunk.endLine, chars: job.chunk.text.length } : prev.best,
-    };
+  };
+  applyJobs(wave1);
+
+  // Wave 2: only judge tail chunks for multi-chunk pages that did NOT already hit high-confidence answers in Wave 1.
+  const wave2 = [];
+  for (const [p, tailJobs] of wave2ByPage.entries()) {
+    if (!p.jevError && p.jev && p.jev.answers >= EARLY_STOP_ANSWERS) {
+      usage.earlyStoppedChunks += tailJobs.length;
+    } else {
+      wave2.push(...tailJobs);
+    }
   }
+  if (wave2.length) {
+    await runWave(wave2);
+    applyJobs(wave2);
+  }
+
   for (const p of manifest.pages) {
     if (p.jevError) delete p.jev; // a page with any failed chunk is an error row
     const { verdict, reason } = route(p);
@@ -524,23 +689,58 @@ export async function jevWorker(jobsFile, resultsFile, { env = process.env, fetc
 
 // ---------- real providers (CLI shims) ----------
 
-// Runs a Node script (a ~/.local/bin shim or this file) with an argument list; never a shell.
-export function runNode(args, { timeoutMs = 120_000, env } = {}) {
+// Runs a program with an argument list (never a shell), bounded UTF-8 capture, and SIGTERM -> SIGKILL escalation.
+function runExec(program, args, { timeoutMs = 120_000, env } = {}) {
   return new Promise((done) => {
-    const child = spawn(process.execPath, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: env ?? process.env });
+    const detached = process.platform !== "win32";
+    const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached, env: env ?? process.env });
+    const outDec = new StringDecoder("utf8");
+    const errDec = new StringDecoder("utf8");
     let stdout = "", stderr = "";
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
-    const timer = setTimeout(() => child.kill(), timeoutMs);
-    child.on("error", (e) => {
-      clearTimeout(timer);
-      done({ code: -1, stdout, stderr: stderr + e.message });
+    let outBytes = 0, errBytes = 0;
+    let killTimer = null;
+    const killTree = (sig) => {
+      try {
+        if (detached && child.pid) process.kill(-child.pid, sig);
+        else child.kill(sig);
+      } catch {
+        try { child.kill(sig); } catch { /* ignore */ }
+      }
+    };
+    child.stdout.on("data", (d) => {
+      if (outBytes < MAX_NODE_OUTPUT_BYTES) {
+        const take = d.subarray(0, MAX_NODE_OUTPUT_BYTES - outBytes);
+        stdout += outDec.write(take);
+      }
+      outBytes += d.length;
     });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      done({ code: code ?? -1, stdout, stderr });
+    child.stderr.on("data", (d) => {
+      if (errBytes < MAX_NODE_OUTPUT_BYTES) {
+        const take = d.subarray(0, MAX_NODE_OUTPUT_BYTES - errBytes);
+        stderr += errDec.write(take);
+      }
+      errBytes += d.length;
     });
+    const timer = setTimeout(() => {
+      killTree("SIGTERM");
+      killTimer = setTimeout(() => killTree("SIGKILL"), 2000);
+      killTimer.unref?.();
+    }, timeoutMs);
+    const finish = (code, extraErr = "") => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      stdout += outDec.end();
+      stderr += errDec.end() + extraErr;
+      done({ code, stdout, stderr });
+    };
+    child.on("error", (e) => finish(-1, e.message));
+    child.on("close", (code) => finish(code ?? -1));
   });
+}
+
+// Runs a Node script (a ~/.local/bin shim or this file) with an argument list; never a shell.
+export function runNode(args, opts = {}) {
+  return runExec(process.execPath, args, opts);
 }
 
 export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevKey, workDir }) {
@@ -549,6 +749,7 @@ export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevK
     if (!existsSync(f)) throw new Error(`${f} not found (the key-store launchers live in ~/.local/bin)`);
     return f;
   };
+  const localBin = join(binDir, "firecrawl-local");
   const utf8 = { ...process.env, PYTHONUTF8: "1", PYTHONIOENCODING: "utf-8" };
   return {
     async search({ objective, queries, max }) {
@@ -566,29 +767,57 @@ export function realProviders({ binDir = DEFAULTS.binDir, jevKey = DEFAULTS.jevK
       const r = await runNode([shim("firecrawl-secure.mjs"), "--status"]);
       return parseCredits(r.stdout + r.stderr);
     },
+    ...(existsSync(localBin)
+      ? {
+          async scrapeLocal(url) {
+            // Standalone AGPL-3.0 process boundary, offline-first (0 credits, SSRF-protected).
+            const r = await runExec(
+              localBin,
+              ["scrape", url, "--public-only", "--browser", "never", "--format", "markdown", "--json"],
+              { timeoutMs: 30_000, env: { ...process.env, FIRECRAWL_CLOUD: "off" } },
+            );
+            if (r.code !== 0) return { ok: false, kind: "failed", error: short(r.stderr || r.stdout || `exit ${r.code}`, 200) };
+            try {
+              const j = JSON.parse(r.stdout);
+              const md = j?.markdown ?? j?.data?.markdown ?? "";
+              const meta = j?.metadata ?? j?.data?.metadata ?? {};
+              return { ok: true, markdown: md, metadata: { ...meta, creditsUsed: 0 } };
+            } catch {
+              return { ok: false, kind: "failed", error: "unreadable firecrawl-local JSON" };
+            }
+          },
+        }
+      : {}),
     async scrape(url, { maxPages }) {
       const tmp = join(workDir, "raw", `${sha256(url).slice(0, 16)}.json`);
       mkdirSync(dirname(tmp), { recursive: true });
-      const r = await runNode([shim("firecrawl-secure.mjs"), "scrape", url, "--format", "markdown", "--only-main-content",
-        "--proxy", "basic", "--max-pages", String(maxPages), "--json", "-o", tmp], { timeoutMs: 180_000 });
-      if (r.code !== 0 || !existsSync(tmp)) {
-        const msg = short(r.stderr || r.stdout || `exit ${r.code}`, 300);
-        return { ok: false, kind: classifyScrapeError(msg), error: msg };
-      }
-      const j = readJson(tmp);
       rmSync(tmp, { force: true });
-      return { ok: true, markdown: j.markdown ?? "", metadata: j.metadata ?? {} };
+      try {
+        const r = await runNode([shim("firecrawl-secure.mjs"), "scrape", url, "--format", "markdown", "--only-main-content",
+          "--proxy", "basic", "--max-pages", String(maxPages), "--json", "-o", tmp], { timeoutMs: 180_000 });
+        if (r.code !== 0 || !existsSync(tmp)) {
+          const msg = short(r.stderr || r.stdout || `exit ${r.code}`, 300);
+          return { ok: false, kind: classifyScrapeError(msg), error: msg };
+        }
+        const j = readJson(tmp);
+        return { ok: true, markdown: j.markdown ?? "", metadata: j.metadata ?? {} };
+      } finally {
+        rmSync(tmp, { force: true });
+      }
     },
     async judge(bodies) {
       const jobs = join(workDir, "jev-jobs.json");
       const results = join(workDir, "jev-results.json");
       writeJson(jobs, bodies);
       rmSync(results, { force: true });
-      const r = await runNode([shim("with-key.mjs"), jevKey, "TYPESAFE_API_KEY", process.execPath, SELF, "judge-worker", jobs, results], { timeoutMs: 15 * 60_000 });
-      if (!existsSync(results)) throw new Error(`Jev worker failed (exit ${r.code}): ${short(r.stderr)}`);
-      const out = readJson(results);
-      rmSync(jobs, { force: true });
-      return out;
+      try {
+        const r = await runNode([shim("with-key.mjs"), jevKey, "TYPESAFE_API_KEY", process.execPath, SELF, "judge-worker", jobs, results], { timeoutMs: 15 * 60_000 });
+        if (!existsSync(results)) throw new Error(`Jev worker failed (exit ${r.code}): ${short(r.stderr)}`);
+        return readJson(results);
+      } finally {
+        rmSync(jobs, { force: true });
+        rmSync(results, { force: true });
+      }
     },
   };
 }
@@ -654,7 +883,13 @@ export async function main(argv, { providers, log = console.log } = {}) {
   mkdirSync(outDir, { recursive: true });
   const manifestFile = join(outDir, "manifest.json");
   const p = providers ?? realProviders({ jevKey: o.jevKey, workDir: outDir });
-  const opts = { maxCredits: o.maxCredits, pdfPages: o.pdfPages, model: o.model, cacheDir: o.cacheDir ?? join(DEFAULTS.home, "cache") };
+  const opts = {
+    maxCredits: o.maxCredits,
+    pdfPages: o.pdfPages,
+    model: o.model,
+    cacheDir: o.cacheDir ?? join(DEFAULTS.home, "cache"),
+    scrapeCacheDir: join(DEFAULTS.home, "scrape-cache"),
+  };
   let m = existsSync(manifestFile) && !stages.includes("search") ? readJson(manifestFile) : null;
   for (const stage of stages) {
     if (stage === "search") {

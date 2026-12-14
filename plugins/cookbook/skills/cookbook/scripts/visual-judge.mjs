@@ -484,6 +484,8 @@ export function interpretModelBudget(rawBudget) {
       claudeAvailable: null,
       claudePreferredKey: null,
       claudeWaitUntil: null,
+      fableAvailable: null,
+      fableWhy: null,
       geminiAvailable: null,
       geminiDrained: null,
       geminiWaitUntil: null,
@@ -494,10 +496,13 @@ export function interpretModelBudget(rawBudget) {
   const models = sanitizeModelsMap(decision?.models ?? rawBudget.models ?? DEFAULT_MODELS);
   if (decision) {
     const claudeInfo = decision.claude && typeof decision.claude === "object" ? decision.claude : null;
+    const fableInfo = decision.fable && typeof decision.fable === "object" ? decision.fable : null;
     const gemInfo = decision.gemini && typeof decision.gemini === "object" ? decision.gemini : null;
     const claudeHeld = decision.held === true || decision.model === "wait" || decision.model === "gemini";
     const claudeAvailable =
       typeof claudeInfo?.available === "boolean" ? claudeInfo.available : !claudeHeld;
+    const fableAvailable = typeof fableInfo?.available === "boolean" ? fableInfo.available : null;
+    const fableWhy = typeof fableInfo?.why === "string" ? fableInfo.why : null;
     const claudeTargetModel = claudeInfo?.target?.model ?? decision.target?.model ?? null;
     const claudePreferredKey =
       claudeAvailable && typeof claudeTargetModel === "string" && isClaudeVisualJudgeModel(claudeTargetModel)
@@ -528,6 +533,8 @@ export function interpretModelBudget(rawBudget) {
       claudeAvailable,
       claudePreferredKey,
       claudeWaitUntil,
+      fableAvailable,
+      fableWhy,
       geminiAvailable,
       geminiDrained,
       geminiWaitUntil,
@@ -541,6 +548,8 @@ export function interpretModelBudget(rawBudget) {
     claudeAvailable: false,
     claudePreferredKey: null,
     claudeWaitUntil: null,
+    fableAvailable: false,
+    fableWhy: "Claude budget unknown",
     geminiAvailable: typeof gs?.available === "boolean" ? gs.available : null,
     geminiDrained: typeof gs?.drained === "boolean" ? gs.drained : null,
     geminiWaitUntil: typeof gs?.wait?.until === "number" ? gs.wait.until : null,
@@ -640,8 +649,12 @@ export function planVisualJudgeModels({
       assertAllowedVisualJudgeModel(m, models);
       if (!defaultOrder.includes(m)) defaultOrder.push(m);
     }
-  } else if (parsedBudget.claudeAvailable === false && parsedBudget.geminiAvailable === true) {
-    // Claude is spent and Gemini has capacity -> lead with Gemini when policy & independence allow.
+  } else if (
+    (parsedBudget.claudeAvailable === false && parsedBudget.geminiAvailable === true) ||
+    (preferredModel === undefined && geminiRepoAllowed && geminiGateAllowed && parsedBudget.geminiAvailable === true && builderFamily !== "gemini")
+  ) {
+    // Neon-first policy on authorized TOKYO-BEANS/* repos (and failover when Claude is spent):
+    // lead with Gemini Neon ($0 Claude quota) when policy & non-author independence allow.
     for (const m of [models.gemini.model, ...claudeOrder]) {
       if (!defaultOrder.includes(m)) defaultOrder.push(m);
     }
@@ -666,6 +679,10 @@ export function planVisualJudgeModels({
       }
       if (parsedBudget.claudeAvailable === false) {
         skippedReasons.push(`${candidate}: Claude budget unavailable (${parsedBudget.why})`);
+        continue;
+      }
+      if (modelFamilyOf(candidate) === "fable" && parsedBudget.fableAvailable === false && preferredModel !== candidate) {
+        skippedReasons.push(`${candidate}: Fable guardrail active (${parsedBudget.fableWhy ?? "unavailable"})`);
         continue;
       }
     } else {
@@ -2476,7 +2493,7 @@ export function buildVisualJudgeUserContent(input) {
       return `[Staged image file to inspect with read_file: ${absPath}]`;
     });
     return [
-      `INSPECTION REQUIREMENT: You MUST call read_file on EVERY ONE of these ${tilePathsList.length} staged screenshot file(s) before producing your verdict (do NOT attempt to read any other path):`,
+      `INSPECTION REQUIREMENT: You MUST call read_file on EVERY ONE of these ${tilePathsList.length} staged screenshot file(s) in ONE single parallel tool-call batch (one turn, never one-by-one) before producing your verdict (do NOT attempt to read any other path):`,
       ...tilePathsList.map((p) => `- ${p}`),
       "",
       ...body,
@@ -2618,7 +2635,6 @@ export function buildVisualJudgeClaudeEnv(baseEnv, homeDir, tokenValue, claudeBi
     CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1",
     CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
     DISABLE_AUTOUPDATER: "1",
-    DISABLE_PROMPT_CACHING: "1",
     DISABLE_TELEMETRY: "1",
     DISABLE_ERROR_REPORTING: "1",
   };
@@ -3087,7 +3103,7 @@ export function writeGeminiVisualJudgeAgent(workDir, systemPrompt, schemaJson) {
     "",
     "SANDBOX & OUTPUT FORMAT REQUIREMENTS:",
     "- You are running in an isolated headless sandbox. Do NOT read any file other than the exact staged screenshot paths listed in the prompt (all other paths and tools are forbidden and will abort the run).",
-    "- Call read_file on EVERY staged screenshot file listed in the prompt before answering.",
+    "- Call read_file on EVERY staged screenshot file listed in the prompt in ONE single parallel batch (one tool turn) before answering — never read tiles sequentially one-by-one.",
     "- After inspecting every screenshot, respond with ONLY one raw JSON object (no markdown fences, no extra prose) strictly conforming to this JSON Schema:",
     schemaJson.trim(),
     "",
