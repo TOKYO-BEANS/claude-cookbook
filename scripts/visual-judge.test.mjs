@@ -1819,6 +1819,18 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
     assert.equal(neonFirst.primaryModel, DEFAULT_MODELS.gemini.model);
     assert.equal(neonFirst.failoverModel, null, "Fable skipped when decision.fable.available === false");
 
+    // Explicit Fable failover must also be skipped while Fable guardrail is active.
+    const explicitGuardedFailover = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      failoverModel: DEFAULT_MODELS.fable.model,
+      budget: fableBlockedGeminiOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude", "gemini"],
+    });
+    assert.equal(explicitGuardedFailover.ok, true);
+    assert.equal(explicitGuardedFailover.primaryModel, DEFAULT_MODELS.gemini.model);
+    assert.equal(explicitGuardedFailover.failoverModel, null, "explicit Fable failover blocked by guardrail");
+
     // 2. When recorded gate is Claude-only and Fable guardrail is active with Opus builder -> refuses instead of burning guarded Fable.
     const claudeOnlyGuarded = planVisualJudgeModels({
       builderModel: "claude-opus-5-5",

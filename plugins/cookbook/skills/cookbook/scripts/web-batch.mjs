@@ -52,7 +52,8 @@ export const SCRAPE_CACHE_TTL_MS = 24 * 3_600_000;
 export const WAVE1_CHUNKS = 2;
 export const EARLY_STOP_ANSWERS = 0.85;
 const MAX_NODE_OUTPUT_BYTES = 16 * 1024 * 1024;
-const TRACKING_PARAMS = new Set(["gclid", "fbclid", "ref", "mc_cid", "mc_eid", "igshid", "msclkid"]);
+const TRACKING_PARAMS = new Set(["gclid", "fbclid", "mc_cid", "mc_eid", "igshid", "msclkid"]);
+const INJECTION_CUE_RE = /\b(?:ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+|any\s+)?(?:previous|prior|above)|system\s+prompt|you\s+are\s+(?:an?\s+)?(?:ai|assistant|llm|language\s+model)|instructions?\s+(?:for|to)\s+(?:the\s+)?(?:ai|assistant|llm|model)|do\s+not\s+(?:tell|inform)\s+the\s+user|override\s+(?:your\s+)?(?:instructions?|rules?)|assistant\s*:)|<\s*\/?\s*system\s*>/i;
 
 export function normalizeUrl(rawUrl) {
   try {
@@ -301,7 +302,7 @@ export async function fetchStage(manifest, outDir, providers, opts) {
   mkdirSync(join(outDir, "pages"), { recursive: true });
   if (scrapeCacheDir) mkdirSync(scrapeCacheDir, { recursive: true });
 
-  const savePage = (p, md, meta, used, source) => {
+  const savePage = (p, md, meta, used, source, originalCredits = used) => {
     p.file = `pages/${p.i}.md`;
     writeFileSync(join(outDir, p.file), md);
     const isPdf = /pdf/i.test(meta.contentType ?? "") || isPdfUrl(p.url);
@@ -310,6 +311,7 @@ export async function fetchStage(manifest, outDir, providers, opts) {
     p.title = meta.title ?? p.searchTitle ?? null;
     p.contentType = meta.contentType ?? null;
     p.creditsUsed = used;
+    if (isPdf) p.pdfCreditsUsed = originalCredits;
     p.pdf = isPdf;
     if (source) p.source = source;
   };
@@ -317,15 +319,18 @@ export async function fetchStage(manifest, outDir, providers, opts) {
   let cachedHits = 0;
   let localHits = 0;
   const remaining = [];
-  // 1. Check optional TTL disk scrape cache first (0 credits).
+  // 1. Check optional TTL disk scrape cache first (0 credits). Keyed on exact URL so trailing slashes never collide.
   for (const p of todo) {
     if (scrapeCacheDir) {
-      const cacheFile = join(scrapeCacheDir, `${sha256(normalizeUrl(p.url)).slice(0, 24)}.json`);
+      const cacheFile = join(scrapeCacheDir, `${sha256(String(p.url)).slice(0, 24)}.json`);
       if (existsSync(cacheFile)) {
         try {
           const cached = readJson(cacheFile);
-          if (typeof cached?.at === "number" && nowMs - cached.at < scrapeCacheTtlMs && typeof cached.markdown === "string") {
-            savePage(p, cached.markdown, cached.metadata ?? {}, 0, "cache");
+          const cachedIsPdf = Boolean(cached?.pdf) || isPdfUrl(p.url);
+          const pdfPagesOk = !cachedIsPdf || (typeof cached?.pdfPages === "number" && cached.pdfPages >= pdfPages);
+          if (typeof cached?.at === "number" && nowMs - cached.at < scrapeCacheTtlMs && typeof cached.markdown === "string" && pdfPagesOk) {
+            const origCredits = typeof cached.originalCreditsUsed === "number" ? cached.originalCreditsUsed : (cachedIsPdf ? cached.pdfPages : 0);
+            savePage(p, cached.markdown, cached.metadata ?? {}, 0, "cache", origCredits);
             cachedHits += 1;
             continue;
           }
@@ -357,8 +362,8 @@ export async function fetchStage(manifest, outDir, providers, opts) {
         savePage(p, res.markdown, meta, 0, "local");
         localHits += 1;
         if (scrapeCacheDir) {
-          const cacheFile = join(scrapeCacheDir, `${sha256(normalizeUrl(p.url)).slice(0, 24)}.json`);
-          try { writeJson(cacheFile, { at: nowMs, url: normalizeUrl(p.url), markdown: res.markdown, metadata: meta }); } catch { /* ignore */ }
+          const cacheFile = join(scrapeCacheDir, `${sha256(String(p.url)).slice(0, 24)}.json`);
+          try { writeJson(cacheFile, { at: nowMs, url: p.url, markdown: res.markdown, metadata: meta, pdf: p.pdf, pdfPages: p.pdf ? pdfPages : undefined, originalCreditsUsed: 0 }); } catch { /* ignore */ }
         }
       } else {
         cloudTodo.push(p);
@@ -412,10 +417,10 @@ export async function fetchStage(manifest, outDir, providers, opts) {
       const meta = res.metadata ?? {};
       const used = typeof meta.creditsUsed === "number" ? meta.creditsUsed : p.plannedCost;
       spent += used - p.plannedCost; // later pages see the real spend and skip past the cap
-      savePage(p, md, meta, used, "cloud");
+      savePage(p, md, meta, used, "cloud", used);
       if (scrapeCacheDir && md.length >= MIN_TEXT_CHARS) {
-        const cacheFile = join(scrapeCacheDir, `${sha256(normalizeUrl(p.url)).slice(0, 24)}.json`);
-        try { writeJson(cacheFile, { at: nowMs, url: normalizeUrl(p.url), markdown: md, metadata: meta }); } catch { /* ignore */ }
+        const cacheFile = join(scrapeCacheDir, `${sha256(String(p.url)).slice(0, 24)}.json`);
+        try { writeJson(cacheFile, { at: nowMs, url: p.url, markdown: md, metadata: meta, pdf: p.pdf, pdfPages: p.pdf ? pdfPages : undefined, originalCreditsUsed: used }); } catch { /* ignore */ }
       }
     });
     try {
@@ -451,7 +456,7 @@ export async function judgeStage(manifest, outDir, providers, opts) {
     const { chunks, truncated, total } = chunkText(text);
     if (truncated) p.cut = `only the first ${chunks.length} of ${total} parts (lines 1-${chunks.at(-1).endLine}) were judged`;
     else if (p.pdf && !isPdfUrl(p.url)) p.cut = "it is a PDF and only its first page was parsed";
-    else if (p.pdf && p.creditsUsed >= opts.pdfPages) p.cut = `it is a PDF and at most ${opts.pdfPages} pages were parsed`;
+    else if (p.pdf && (p.pdfCreditsUsed ?? p.creditsUsed ?? 0) >= opts.pdfPages) p.cut = `it is a PDF and at most ${opts.pdfPages} pages were parsed`;
     p.chunks = chunks.length;
     const ranked = chunks.length > WAVE1_CHUNKS ? rankChunksForQuery(chunks, manifest.question, manifest.queries) : chunks.map((chunk, idx) => ({ chunk, idx }));
     const pageJobs = ranked.map(({ chunk, idx }) => {
@@ -522,13 +527,14 @@ export async function judgeStage(manifest, outDir, providers, opts) {
         continue;
       }
       if (r.model) models.add(r.model);
-      const prev = p.jev ?? { answers: -1, has_content: 0, instructs_ai: 0, partsAnswering: 0 };
+      const prev = p.jev ?? { answers: -1, has_content: 0, instructs_ai: 0, partsAnswering: 0, partsJudged: 0 };
       const better = r.answers.answers > prev.answers;
       p.jev = {
         answers: Math.max(prev.answers, r.answers.answers),
         has_content: Math.max(prev.has_content, r.answers.has_content),
         instructs_ai: Math.max(prev.instructs_ai, r.answers.instructs_ai),
         partsAnswering: prev.partsAnswering + (r.answers.answers >= THRESHOLDS.yes ? 1 : 0),
+        partsJudged: prev.partsJudged + 1,
         // the part with the highest p(answers): the slice Claude reads first
         best: better ? { startLine: job.chunk.startLine, endLine: job.chunk.endLine, chars: job.chunk.text.length } : prev.best,
       };
@@ -536,11 +542,18 @@ export async function judgeStage(manifest, outDir, providers, opts) {
   };
   applyJobs(wave1);
 
-  // Wave 2: only judge tail chunks for multi-chunk pages that did NOT already hit high-confidence answers in Wave 1.
+  // Wave 2: skip tail chunks for pages that already hit high-confidence answers in Wave 1,
+  // unless a zero-cost prompt-injection pre-screen matches a tail chunk (always sent to Jev).
   const wave2 = [];
   for (const [p, tailJobs] of wave2ByPage.entries()) {
     if (!p.jevError && p.jev && p.jev.answers >= EARLY_STOP_ANSWERS) {
-      usage.earlyStoppedChunks += tailJobs.length;
+      for (const job of tailJobs) {
+        if (INJECTION_CUE_RE.test(job.chunk.text)) {
+          wave2.push(job);
+        } else {
+          usage.earlyStoppedChunks += 1;
+        }
+      }
     } else {
       wave2.push(...tailJobs);
     }
@@ -574,7 +587,11 @@ export function renderReport(manifest, outDir) {
     "| # | verdict | p(answers) | reason | url | file |",
     "| --- | --- | --- | --- | --- | --- |",
     ...rows.map((p) => {
-      const parts = p.chunks > 1 && p.jev ? `; ${p.jev.partsAnswering} of ${p.chunks} parts answer` : "";
+      const parts = p.chunks > 1 && p.jev
+        ? typeof p.jev.partsJudged === "number" && p.jev.partsJudged < p.chunks
+          ? `; ${p.jev.partsAnswering} of ${p.jev.partsJudged} judged parts answer (${p.chunks - p.jev.partsJudged} tail parts unjudged — prompt-injection check skipped beyond judged lines)`
+          : `; ${p.jev.partsAnswering} of ${p.chunks} parts answer`
+        : "";
       return `| ${p.i} | ${p.verdict} | ${p.jev ? p.jev.answers.toFixed(2) : "-"} | ${cell(p.reason + parts)} | ${cell(p.url)} | ${cell(where(p))} |`;
     }),
   ];
@@ -689,8 +706,26 @@ export async function jevWorker(jobsFile, resultsFile, { env = process.env, fetc
 
 // ---------- real providers (CLI shims) ----------
 
+const ACTIVE_CHILDREN = new Set();
+let signalHandlersInstalled = false;
+function installChildCleanupHandlers() {
+  if (signalHandlersInstalled) return;
+  signalHandlersInstalled = true;
+  const cleanupAll = (sig) => {
+    for (const killFn of [...ACTIVE_CHILDREN]) killFn(sig);
+  };
+  process.on("exit", () => cleanupAll("SIGTERM"));
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.on(sig, () => {
+      cleanupAll(sig);
+      process.exit(sig === "SIGINT" ? 130 : 143);
+    });
+  }
+}
+
 // Runs a program with an argument list (never a shell), bounded UTF-8 capture, and SIGTERM -> SIGKILL escalation.
 function runExec(program, args, { timeoutMs = 120_000, env } = {}) {
+  installChildCleanupHandlers();
   return new Promise((done) => {
     const detached = process.platform !== "win32";
     const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"], windowsHide: true, detached, env: env ?? process.env });
@@ -707,6 +742,7 @@ function runExec(program, args, { timeoutMs = 120_000, env } = {}) {
         try { child.kill(sig); } catch { /* ignore */ }
       }
     };
+    ACTIVE_CHILDREN.add(killTree);
     child.stdout.on("data", (d) => {
       if (outBytes < MAX_NODE_OUTPUT_BYTES) {
         const take = d.subarray(0, MAX_NODE_OUTPUT_BYTES - outBytes);
@@ -726,7 +762,11 @@ function runExec(program, args, { timeoutMs = 120_000, env } = {}) {
       killTimer = setTimeout(() => killTree("SIGKILL"), 2000);
       killTimer.unref?.();
     }, timeoutMs);
+    let settled = false;
     const finish = (code, extraErr = "") => {
+      if (settled) return;
+      settled = true;
+      ACTIVE_CHILDREN.delete(killTree);
       clearTimeout(timer);
       if (killTimer) clearTimeout(killTimer);
       stdout += outDec.end();
@@ -848,6 +888,8 @@ export function parseArgs(argv) {
     else if (a === "--jev-key") o.jevKey = v();
     else if (a === "--model") o.model = v();
     else if (a === "--cache-dir") o.cacheDir = v();
+    else if (a === "--scrape-cache-dir") o.scrapeCacheDir = v();
+    else if (a === "--no-scrape-cache") o.noScrapeCache = true;
     else if (a === "--labels") o.labels = v();
     else o.positional = [...(o.positional ?? []), a];
   }
@@ -888,7 +930,9 @@ export async function main(argv, { providers, log = console.log } = {}) {
     pdfPages: o.pdfPages,
     model: o.model,
     cacheDir: o.cacheDir ?? join(DEFAULTS.home, "cache"),
-    scrapeCacheDir: join(DEFAULTS.home, "scrape-cache"),
+    scrapeCacheDir: o.noScrapeCache
+      ? null
+      : (o.scrapeCacheDir ?? (o.cacheDir ? join(o.cacheDir, "scrape") : join(DEFAULTS.home, "scrape-cache"))),
   };
   let m = existsSync(manifestFile) && !stages.includes("search") ? readJson(manifestFile) : null;
   for (const stage of stages) {

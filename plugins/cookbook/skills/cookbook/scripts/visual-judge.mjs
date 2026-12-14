@@ -737,7 +737,9 @@ export function planVisualJudgeModels({
         const prov = providerForVisualJudgeModel(cand, models);
         const okProv =
           prov === "claude"
-            ? claudeGateAllowed && parsedBudget.claudeAvailable !== false
+            ? claudeGateAllowed &&
+              parsedBudget.claudeAvailable !== false &&
+              !(modelFamilyOf(cand) === "fable" && parsedBudget.fableAvailable === false)
             : geminiRepoAllowed && geminiGateAllowed && parsedBudget.geminiDrained !== true && parsedBudget.geminiAvailable !== false;
         if (okProv) chosenFailover = cand;
       }
