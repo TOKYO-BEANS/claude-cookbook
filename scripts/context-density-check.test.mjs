@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -244,6 +244,13 @@ test("writeManifestIfUnchanged refuses to overwrite a manifest another run chang
     assert.equal(readFileSync(path, "utf8"), "mine\n");
     writeFileSync(path, "other run\n");
     assert.throws(() => writeManifestIfUnchanged(path, "mine\n", "stale\n"), /changed during this run/);
+    assert.equal(readFileSync(path, "utf8"), "other run\n");
+    // A failed rename leaves no temp file behind and the manifest as it was.
+    assert.throws(
+      () => writeManifestIfUnchanged(path, "other run\n", "new\n", () => { throw new Error("rename failed"); }),
+      /rename failed/
+    );
+    assert.deepEqual(readdirSync(dir), ["manifest.json"]);
     assert.equal(readFileSync(path, "utf8"), "other run\n");
   } finally {
     rmSync(dir, { recursive: true, force: true });

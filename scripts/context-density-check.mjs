@@ -2,8 +2,8 @@
 // Zero-dependency context-density and compression-drift checker (Node >=24).
 // Verifies YAML frontmatter safety, typed-only skill flags, prose-bloat warnings,
 // and manifest hash tracking for owned instruction/recipe/skill Markdown files.
-import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -209,12 +209,17 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
 
 // Writes the manifest only if the file still holds the text this run read (null: it did not exist),
 // so a second run that wrote meanwhile is never overwritten; the write goes through a rename.
-export function writeManifestIfUnchanged(path, readText, nextText) {
+export function writeManifestIfUnchanged(path, readText, nextText, rename = renameSync) {
   const now = existsSync(path) ? readFileSync(path, "utf8") : null;
   if (now !== readText) throw new Error(`${path} changed during this run: run the command again`);
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, nextText, { encoding: "utf8", flag: "wx" });
-  renameSync(tmp, path);
+  const tmp = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    writeFileSync(tmp, nextText, { encoding: "utf8", flag: "wx" });
+    rename(tmp, path);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 function resolveBase({ roots, extraFiles, baseDir }) {

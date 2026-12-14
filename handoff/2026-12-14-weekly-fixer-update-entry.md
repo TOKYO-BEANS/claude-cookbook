@@ -6,7 +6,8 @@ Weekly fixer run (owner yes 18 November 2026, chat "Improve AI Coding Workflow a
 
 **What changed.**
 - `scripts/context-density-check.mjs`: two new flags, each repeatable and needing `--manifest`. `--update-entry <path>` refreshes the entry of a scanned file. `--drop-entry <path>` removes the entry of a file that is gone; it refuses when the file is still scanned or on disk under the base. Every other entry stays byte-identical. Both stop when a scanned file has no entry and is not named, because that means a new file was left out, or a wrong `--root`/`--base` makes every file look new. `--update-entry` refuses exempt and unscanned paths. Neither combines with `--init-manifest`. Drift in files that were not named is still reported, so `--strict` still fails on it.
-- `scripts/context-density-check.test.mjs`: three tests (partial refresh keeps the other entries and reports their drift; refusals, including a wrong base and a file outside the scan; the CLI writes only the named entry and refuses a file outside the scan).
+- AI review of the second head (180b85d), low finding: a failed write or rename could leave `manifest.json.<pid>.tmp` behind and block the next run. The temp name now has a random suffix and is removed on failure (new assertion in the `writeManifestIfUnchanged` test).
+- `scripts/context-density-check.test.mjs`: four tests (partial refresh keeps the other entries and reports their drift; refusals, including a wrong base and a file outside the scan; the CLI writes only the named entry and refuses a file outside the scan; `writeManifestIfUnchanged` refuses a manifest another run changed and leaves no temp file when the rename fails).
 - `recipes/context-compression.md` step 3: says to add `--update-entry <path>` per audited file and `--drop-entry <path>` per deleted file, with the path base (`plugins/cookbook`) and an example. `--init-manifest` is only for rebuilding the whole manifest. Its own manifest entry was refreshed with the new flag after independent audits by non-author agents.
 - AI review of the first head (8a87f69), low finding: a named path that was in the manifest but not scanned was dropped, even when the file still existed outside a narrower `--root`. Fixed by splitting off `--drop-entry`, with its on-disk refusal, and by adding the stray-file stop.
 
@@ -22,5 +23,5 @@ Weekly fixer run (owner yes 18 November 2026, chat "Improve AI Coding Workflow a
 - The first try at the review fix refused only names that exist on disk outside the scan. A wrong `--root` with no `--base` resolves a name to a path that does not exist, so the entry was still dropped. Replaced by the split into two flags plus the stray-file stop.
 
 **Evidence.**
-- `~/.local/share/claude-cookbook/evidence/2026-12-14-weekly-fixer-update-entry/` on the laptop: `manifest-before.json`, `trial-copy.json`, `trial.txt` (the three runs above), `trial-review-fix.txt` and `trial-copy-2.json` (the review fix), `sandbox.log` and `sandbox-2.log`.
+- `~/.local/share/claude-cookbook/evidence/2026-12-14-weekly-fixer-update-entry/` on the laptop: `manifest-before.json`, `trial-copy.json`, `trial.txt` (the three runs above), `trial-review-fix.txt` and `trial-copy-2.json` (the review fix), `sandbox.log`, `sandbox-2.log` and `sandbox-3.log` (one per head).
 - Release check: the `sa-release` run after merge.
