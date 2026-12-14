@@ -3,7 +3,7 @@
 // Verifies YAML frontmatter safety, typed-only skill flags, prose-bloat warnings,
 // and manifest hash tracking for owned instruction/recipe/skill Markdown files.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -24,7 +24,8 @@ export const TYPED_ONLY_ALLOWLIST = new Set(["ctx-doctor", "ctx-stats", "ctx-upg
 const EXCLUDE_DIRS = new Set([".git", "node_modules", "__pycache__", ".venv", "dist", "build", "worktrees"]);
 
 export function normalizeLf(text) {
-  return String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  const s = String(text);
+  return s.includes("\r") ? s.replace(/\r\n/g, "\n").replace(/\r/g, "\n") : s;
 }
 
 export function sha16(text) {
@@ -38,7 +39,7 @@ export function approxTokens(text) {
 export function checkFrontmatter(text) {
   const errors = [];
   const clean = normalizeLf(text);
-  const match = /^---\n([\s\S]*?)\n---\n/.exec(clean);
+  const match = /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(clean);
   if (!match) return errors;
   const fm = match[1];
   const nameMatch = /^name:\s*(.*)$/m.exec(fm);
@@ -58,12 +59,12 @@ export function checkFrontmatter(text) {
 
 export function countFillerHits(text) {
   const clean = normalizeLf(text);
-  let hits = 0;
+  let total = 0;
   for (const re of FILLER_PATTERNS) {
     const found = clean.match(re);
-    if (found) hits += found.length;
+    if (found) total += found.length;
   }
-  return hits;
+  return total;
 }
 
 export function walkMd(rootDir) {
@@ -72,8 +73,15 @@ export function walkMd(rootDir) {
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       if (EXCLUDE_DIRS.has(ent.name)) continue;
       const full = join(dir, ent.name);
-      if (ent.isDirectory()) walk(full);
-      else if (ent.isFile() && (ent.name.endsWith(".md") || ent.name.endsWith(".mdc"))) out.push(full);
+      let isDir = ent.isDirectory();
+      let isFile = ent.isFile();
+      if (!isDir && !isFile && !ent.isSymbolicLink()) {
+        const st = lstatSync(full);
+        isDir = st.isDirectory();
+        isFile = st.isFile();
+      }
+      if (isDir) walk(full);
+      else if (isFile && (ent.name.endsWith(".md") || ent.name.endsWith(".mdc"))) out.push(full);
     }
   }
   walk(rootDir);
@@ -191,7 +199,7 @@ export function evaluateFiles({ files, manifest, cliExempt = [], initManifest = 
     modified_drift: modifiedDrift,
     drift_or_new: untrackedNew + modifiedDrift,
     needs_audit: findings.filter((f) => f.status === "NEEDS_AUDIT").length,
-    bloat_warnings: findings.filter((f) => f.filler_hits >= 3).length,
+    bloat_warnings: findings.filter((f) => f.est_tokens >= 400 && f.filler_hits >= 3).length,
     findings,
   };
 
@@ -258,13 +266,17 @@ function collectInputFiles({ roots, extraFiles, baseDir }) {
 
 function parseArgs(argv) {
   const opts = { roots: [], files: [], baseDir: null, manifestPath: null, cliExempt: [], initManifest: false, updateEntries: [], dropEntries: [], strict: false, asJson: false };
+  const nextArg = (flag, i) => {
+    if (i + 1 >= argv.length) throw new Error(`${flag} needs a value`);
+    return argv[i + 1];
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--root") opts.roots.push(argv[++i]);
-    else if (arg === "--file") opts.files.push(argv[++i]);
-    else if (arg === "--base") opts.baseDir = argv[++i];
-    else if (arg === "--manifest") opts.manifestPath = argv[++i];
-    else if (arg === "--exempt") opts.cliExempt.push(argv[++i]);
+    if (arg === "--root") { opts.roots.push(nextArg(arg, i)); i += 1; }
+    else if (arg === "--file") { opts.files.push(nextArg(arg, i)); i += 1; }
+    else if (arg === "--base") { opts.baseDir = nextArg(arg, i); i += 1; }
+    else if (arg === "--manifest") { opts.manifestPath = nextArg(arg, i); i += 1; }
+    else if (arg === "--exempt") { opts.cliExempt.push(nextArg(arg, i)); i += 1; }
     else if (arg === "--init-manifest") opts.initManifest = true;
     else if (arg === "--update-entry" || arg === "--drop-entry") {
       const rel = argv[++i];

@@ -167,3 +167,11 @@ test("a command part outside the routine list asks, and names the Linux install 
     assert.deepEqual(decide(part({ key }), facts({ kind: "command" })), ask(REASONS.outside), key);
   }
 });
+
+test("prerelease targets (-alpha, -beta, -rc, -canary) are never routine updates", () => {
+  for (const latest of ["1.2.4-rc.1", "1.3.0-beta.2", "1.2.4-alpha.0", "1.2.4-canary.5"]) {
+    assert.equal(levelOf("1.2.3", latest), null, latest);
+    assert.deepEqual(decide(part({ installed: "1.2.3", latest }), facts({ notes: "clean" })), ask(REASONS.prerelease), latest);
+    assert.deepEqual(decide(part({ installed: "1.2.3", latest }), facts({ notes: "none" })), ask(REASONS.prerelease), latest);
+  }
+});

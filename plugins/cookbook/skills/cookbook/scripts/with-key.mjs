@@ -127,19 +127,20 @@ function readSystemdCred(name, { credDir, run, env, uid = process.getuid?.(), st
     throw new KeyError("the encrypted credstore directory could not be checked");
   }
 
+  // Refuse symlinked or non-directory credDir BEFORE opening any file inside it.
+  if (dirStat.isSymbolicLink?.() || !dirStat.isDirectory?.()) {
+    throw new KeyError("the encrypted credstore directory must be a real directory");
+  }
   const cName = credName(name);
   const credPath = join(credDir, cName);
   let loaded;
   try { loaded = readCredFile(credPath); } catch (e) {
     if (e?.code === "ENOENT" || e?.code === "ENOTDIR") {
-      const storeOk = !dirStat.isSymbolicLink?.() && Boolean(dirStat.isDirectory?.()) && Number.isInteger(uid) && uid >= 0 && dirStat.uid === uid && (dirStat.mode & 0o7777) === 0o700;
+      const storeOk = Number.isInteger(uid) && uid >= 0 && dirStat.uid === uid && (dirStat.mode & 0o7777) === 0o700;
       return { present: false, storeExists: storeOk };
     }
     if (e?.code === "ELOOP") throw new KeyError(`the encrypted credential "${name}" must be a regular file`);
     throw new KeyError(`the encrypted credential "${name}" could not be checked`);
-  }
-  if (dirStat.isSymbolicLink?.() || !dirStat.isDirectory?.()) {
-    throw new KeyError("the encrypted credstore directory must be a real directory");
   }
   if (!Number.isInteger(uid) || uid < 0 || dirStat.uid !== uid) {
     throw new KeyError("the encrypted credstore directory must be owned by this user");
@@ -245,12 +246,19 @@ export function startProgram(program, args, env, say = (line) => process.stderr.
   // nosemgrep: javascript.lang.security.detect-child-process.detect-child-process
   try { child = spawn(program, args, { env, stdio: "inherit", windowsHide: true }); } catch (e) { return failed(e); }
   const stop = () => { if (child.exitCode === null) child.kill(); };
+  const onSigint = () => { stop(); process.exit(130); };
+  const onSigterm = () => { stop(); process.exit(143); };
+  const cleanup = () => {
+    process.off("exit", stop);
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigterm);
+  };
   process.on("exit", stop);
-  process.on("SIGINT", () => process.exit(130));
-  process.on("SIGTERM", () => process.exit(143));
+  process.on("SIGINT", onSigint);
+  process.on("SIGTERM", onSigterm);
   return new Promise((done) => {
-    child.on("error", (e) => done(failed(e)));
-    child.on("exit", (code, signal) => done(exitCode(code, signal)));
+    child.on("error", (e) => { cleanup(); done(failed(e)); });
+    child.on("exit", (code, signal) => { cleanup(); done(exitCode(code, signal)); });
   });
 }
 

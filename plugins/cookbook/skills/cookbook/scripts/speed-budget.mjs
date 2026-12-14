@@ -1244,14 +1244,21 @@ function readLhrDirFiles(dirPath) {
   const entries = readdirSync(resolvedDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
   const files = [];
   for (const entry of entries) {
-    if (entry.isSymbolicLink()) {
-      throw new SpeedBudgetError(`Refusing symbolic link inside --lhr-dir: ${path.join(resolvedDir, entry.name)}`);
+    const abs = path.join(resolvedDir, entry.name);
+    let isSymlink = entry.isSymbolicLink();
+    let isFile = entry.isFile();
+    if (!isSymlink && !isFile && !entry.isDirectory()) {
+      const st = lstatSync(abs);
+      isSymlink = st.isSymbolicLink();
+      isFile = st.isFile();
     }
-    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".json")) continue;
+    if (isSymlink) {
+      throw new SpeedBudgetError(`Refusing symbolic link inside --lhr-dir: ${abs}`);
+    }
+    if (!isFile || !entry.name.toLowerCase().endsWith(".json")) continue;
     if (files.length >= MAX_LHR_FILES) {
       throw new SpeedBudgetError(`--lhr-dir exceeds ${MAX_LHR_FILES} JSON file limit`);
     }
-    const abs = path.join(resolvedDir, entry.name);
     const lhr = readJsonFileStrict(abs, { maxBytes: MAX_LHR_BYTES, label: `LHR file ${entry.name}`, anchorDir: resolvedDir });
     files.push({ name: entry.name, path: abs, lhr });
   }

@@ -18,7 +18,7 @@ import {
   sessionMode,
 } from "../plugins/cookbook/hooks/owner-questions-lib.mjs";
 import { askJev } from "../plugins/cookbook/hooks/owner-questions-jev.mjs";
-import { askBroker, startBroker } from "../plugins/cookbook/hooks/owner-questions-broker.mjs";
+import { askBroker, pipeName, startBroker } from "../plugins/cookbook/hooks/owner-questions-broker.mjs";
 
 const closings = JSON.parse(readFileSync(new URL("./fixtures/owner-questions/closings.json", import.meta.url), "utf8"));
 const cases = Object.entries(closings).filter(([k]) => !k.startsWith("_"));
@@ -363,4 +363,35 @@ test("hooks.json runs the Stop hook with absolute paths and a time limit", () =>
   assert.equal(stop.command, 'node "${CLAUDE_PLUGIN_ROOT}/hooks/owner-questions.mjs"');
   assert.ok(stop.timeout > 0 && stop.timeout <= 20);
   assert.equal(hooks.SubagentStop, undefined, "never for subagents");
+});
+
+test("CHOICE_PHRASES stays linear-time on many newlines and readTranscript handles spaced JSON user lines", () => {
+  const t0 = performance.now();
+  assert.equal(phraseCheck("\n".repeat(30_000)).choice, false);
+  assert.ok(performance.now() - t0 < 100, "CHOICE_PHRASES must not backtrack quadratically on newlines");
+
+  const spacedTranscript = [
+    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "AskUserQuestion", input: {} }] } }),
+    '{ "type": "user", "message": { "content": "next turn prompt" } }',
+  ].join("\n");
+  const parsed = readTranscript(spacedTranscript);
+  assert.deepEqual(parsed.turnCalls, [], "spaced user prompt JSON resets turnCalls");
+});
+
+test("corrupt or empty pipe.json is atomically repaired so clients and broker share one pipe name", () => {
+  const dir = mkdtempSync(join(tmpdir(), "oq-corrupt-pipe-"));
+  try {
+    writeFileSync(join(dir, "pipe.json"), "{broken json");
+    const first = pipeName(dir);
+    const second = pipeName(dir);
+    assert.equal(first, second, "subsequent pipeName calls reuse the repaired pipe ID");
+    const saved = JSON.parse(readFileSync(join(dir, "pipe.json"), "utf8"));
+    assert.match(saved.id, /^[0-9a-f]{32}$/);
+    if (process.platform !== "win32") {
+      assert.ok(first.includes(`-${saved.id.slice(0, 8)}/`), "POSIX socket directory is scoped by the secret pipe ID");
+      assert.ok(Buffer.byteLength(first, "utf8") <= 100, "POSIX socket path fits safely under sun_path limit");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

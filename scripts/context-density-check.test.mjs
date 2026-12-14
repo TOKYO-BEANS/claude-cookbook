@@ -275,3 +275,19 @@ test("the real plugins/cookbook manifest and files pass with zero hard errors an
   );
   assert.equal(report.needs_audit, 0);
 });
+
+test("EOF frontmatter detection, bloat_warnings est_tokens>=400 filter, and CLI flag bounds", () => {
+  const eofFrontmatter = "---\nname: bad-skill\ndisable-model-invocation: true\n---";
+  assert.ok(checkFrontmatter(eofFrontmatter).some((e) => /disable-model-invocation/.test(e)));
+
+  // A short (<400 token) file with >=3 filler hits must not inflate bloat_warnings even if untracked.
+  const shortFiller = "in order to please note that for the purpose of";
+  const { report } = evaluateFiles({
+    files: [{ rel: "short.md", text: shortFiller }],
+    manifest: { version: 1, spec: "lossless-pareto-v2", exempt: {}, entries: {} },
+  });
+  assert.equal(report.untracked_new, 1);
+  assert.equal(report.bloat_warnings, 0);
+  // Overlapping filler phrases still count each matching pattern independently.
+  assert.equal(countFillerHits("you should always make sure that you check"), 2);
+});

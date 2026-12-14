@@ -8,7 +8,7 @@
 // its own pipe; a request of another version is answered "version" (a failure, not "nothing
 // open").
 import { createHash, randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -20,25 +20,87 @@ export const IDLE_MS = 3 * 60 * 60_000;
 export const MAX_LIFE_MS = 20 * 60 * 60_000;
 export const NO_KEY_LIFE_MS = 10 * 60_000;
 const SOCKET_MS = 15_000;
+const STALE_PROBE_MS = 1000;
 const MAX_REQUEST = 64 * 1024;
+
+function ensurePrivateDir(dir, uid) {
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const st = lstatSync(dir);
+    if (!st.isSymbolicLink() && st.isDirectory() && (!Number.isInteger(uid) || st.uid === uid)) {
+      chmodSync(dir, 0o700);
+      return true;
+    }
+  } catch {
+    // caller tries next private candidate or fails closed
+  }
+  return false;
+}
+
+function privateSocketDir(stateDir, id, sockFile) {
+  const uid = process.getuid?.();
+  // Include a secret ID prefix from pipe.json so another local account cannot predict or squat on the dir name,
+  // while keeping the full POSIX socket path comfortably under the 104-byte sun_path limit.
+  const candidates = [join(tmpdir(), `oq-${Number.isInteger(uid) ? uid : "u"}-${id.slice(0, 8)}`)];
+  if (stateDir) {
+    const fallback = join(stateDir, "s");
+    // POSIX sun_path is typically 104-108 bytes; use stateDir fallback only when the path fits.
+    if (Buffer.byteLength(join(fallback, sockFile), "utf8") <= 100) candidates.push(fallback);
+  }
+  for (const dir of candidates) {
+    if (ensurePrivateDir(dir, uid)) return dir;
+  }
+  throw new Error("cannot secure a private directory for the broker socket");
+}
 
 export function pipeName(stateDir, version = VERSION) {
   const file = join(stateDir, "pipe.json");
-  let id = null;
-  try {
-    id = JSON.parse(readFileSync(file, "utf8")).id;
-  } catch {
-    id = null;
-  }
-  if (!/^[0-9a-f]{32}$/.test(String(id))) {
+  const readId = () => {
+    try {
+      const id = JSON.parse(readFileSync(file, "utf8")).id;
+      return /^[0-9a-f]{32}$/.test(String(id)) ? id : null;
+    } catch {
+      return null;
+    }
+  };
+  let id = readId();
+  if (!id) {
     id = randomBytes(16).toString("hex");
-    mkdirSync(stateDir, { recursive: true });
-    writeFileSync(file, JSON.stringify({ id }));
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    try { chmodSync(stateDir, 0o700); } catch { /* ignore */ }
+    try {
+      // Atomic O_EXCL write (mode 0o600): if a concurrent hook won the race, re-read its ID.
+      writeFileSync(file, JSON.stringify({ id }), { flag: "wx", mode: 0o600 });
+    } catch (e) {
+      if (e?.code === "EEXIST") {
+        const existing = readId();
+        if (existing) {
+          id = existing;
+        } else {
+          // Existing pipe.json is empty/corrupt: atomically repair via a 0o600 temp file.
+          const tmp = join(stateDir, `pipe.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+          try {
+            writeFileSync(tmp, JSON.stringify({ id }), { flag: "wx", mode: 0o600 });
+            try { chmodSync(tmp, 0o600); } catch { /* ignore */ }
+            renameSync(tmp, file);
+            id = readId() ?? id;
+          } catch {
+            try { unlinkSync(tmp); } catch { /* ignore */ }
+            id = readId() ?? id;
+          }
+        }
+      } else {
+        writeFileSync(file, JSON.stringify({ id }), { mode: 0o600 });
+      }
+    }
   }
   // Each question version has its own pipe, so sessions started before a plugin update and
   // after it each keep a broker of their own; the old one exits when it goes idle.
-  const name = `cookbook-owner-questions-${id}-${createHash("sha256").update(version).digest("hex").slice(0, 8)}`;
-  return process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(tmpdir(), `${name}.sock`);
+  const verHash = createHash("sha256").update(version).digest("hex").slice(0, 8);
+  const name = `cookbook-owner-questions-${id}-${verHash}`;
+  if (process.platform === "win32") return `\\\\.\\pipe\\${name}`;
+  const sockFile = `${name}.sock`;
+  return join(privateSocketDir(stateDir, id, sockFile), sockFile);
 }
 
 export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_MS, version = VERSION }) {
@@ -118,12 +180,18 @@ async function removeStaleSocket(path) {
     return false;
   }
   const refused = await new Promise((resolve) => {
-    const s = createConnection(path);
-    s.once("connect", () => {
+    let settled = false;
+    const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       s.destroy();
-      resolve(false);
-    });
-    s.once("error", (e) => resolve(e?.code === "ECONNREFUSED"));
+      resolve(v);
+    };
+    const s = createConnection(path);
+    const timer = setTimeout(() => finish(false), STALE_PROBE_MS);
+    s.once("connect", () => finish(false));
+    s.once("error", (e) => finish(e?.code === "ECONNREFUSED"));
   });
   if (!refused) return false;
   try {
@@ -169,7 +237,15 @@ export function askBroker(text, { pipe, timeoutMs = 7000, version = VERSION } = 
 
 // Started by with-key.mjs as:
 //   node with-key.mjs jev-compaction TYPESAFE_API_KEY node owner-questions-broker.mjs <pipe>
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1] && process.argv[2]) {
+const isMain = () => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return fileURLToPath(import.meta.url) === process.argv[1];
+  }
+};
+if (isMain() && process.argv[2]) {
   const key = process.env.TYPESAFE_API_KEY || "";
   delete process.env.TYPESAFE_API_KEY;
   startBroker({
