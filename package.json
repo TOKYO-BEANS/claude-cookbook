@@ -1,12 +1,15 @@
 {
   "name": "claude-cookbook",
   "private": true,
-  "description": "The tool stack (catalog.json) and the cookbook skill; checked with no dependencies.",
+  "description": "The tool stack (catalog.json) and the cookbook skill; zero runtime dependencies (fast-check dev-only for property tests).",
   "license": "UNLICENSED",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
     "test": "node scripts/check.mjs && node scripts/agents.mjs && node --test --test-concurrency=4"
+  },
+  "devDependencies": {
+    "fast-check": "4.11.0"
   }
 }
