@@ -266,11 +266,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/ci-releases.md": {
-      "compressed_sha": "c20797d11aca1b28",
-      "bytes": 4689,
-      "est_tokens": 1173,
+      "compressed_sha": "702c49c99d2c1fab",
+      "bytes": 4909,
+      "est_tokens": 1228,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-14"
     },
     "skills/cookbook/recipes/cloud-browser-rules.md": {
       "compressed_sha": "5a13b54d8c1bc357",
@@ -665,11 +665,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/review-threads.md": {
-      "compressed_sha": "5e855432bcf45363",
-      "bytes": 2632,
-      "est_tokens": 658,
+      "compressed_sha": "ed40e8d698b761e9",
+      "bytes": 2675,
+      "est_tokens": 669,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-14"
     },
     "skills/cookbook/recipes/safe-chain.md": {
       "compressed_sha": "aa01b3e25cf20c4e",

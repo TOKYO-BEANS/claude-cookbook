@@ -9,7 +9,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { PHRASES, REASONS, checkStart, exitCode, lines, locate, plainRepoName, run } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
+import { PHRASES, REASONS, checkStart, exitCode, lines, locate, ownRepoName, plainRepoName, run } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
 import { DENIALS, NOTE, decide, isRootCheckout } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
 
 const SCRIPT = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs", import.meta.url));
@@ -121,6 +121,23 @@ test("a refused name stops the check before anything is asked", (t) => {
     const hub = github({ sha: s.sha });
     refused(checkStart({ repo, checkout: s.checkout, home: s.home, gh: hub }), "name");
     assert.deepEqual(hub.calls, []);
+  }
+});
+
+test("TOKYO-BEANS/<name>, in any case, checks the same repository as <name>; any other owner part is refused", (t) => {
+  assert.equal(ownRepoName("TOKYO-BEANS/spine"), "spine");
+  assert.equal(ownRepoName("tokyo-beans/Stack-Atlas"), "Stack-Atlas");
+  for (const kept of ["spine", "a/b", "TOKYO-BEANS", "TOKYO-BEANSx/a", "x/TOKYO-BEANS/a", undefined, 7]) assert.equal(ownRepoName(kept), kept);
+  const s = scene(t);
+  for (const repo of ["TOKYO-BEANS/claude-cookbook", "Tokyo-Beans/claude-cookbook"]) {
+    const hub = github({ sha: s.sha });
+    assert.equal(checkStart({ repo, checkout: s.checkout, home: s.home, gh: hub }).start, true, repo);
+    assert.deepEqual(hub.calls[0], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/HEAD", "--jq", ".sha", "--hostname", "github.com"]);
+  }
+  for (const repo of ["TOKYO-BEANS/", "TOKYO-BEANS/a/b", "TOKYO-BEANS/..", "TOKYO-BEANS/--jq", "other/claude-cookbook", "TOKYO-BEANS//claude-cookbook"]) {
+    const hub = github({ sha: s.sha });
+    refused(checkStart({ repo, checkout: s.checkout, home: s.home, gh: hub }), "name");
+    assert.deepEqual(hub.calls, [], repo);
   }
 });
 

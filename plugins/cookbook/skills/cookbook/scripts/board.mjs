@@ -188,6 +188,9 @@ export function ghCli(args, input) {
 }
 
 const OPTIONS = ["chat", "repo", "area", "files", "what", "why", "eta", "waiting"];
+// Spellings chats type for an option (weekly lessons 14 Dec 2026: `--areas` refused in 11
+// sessions in a week): read as the option itself; both at once is refused.
+const ALIASES = { areas: "area", file: "files" };
 const USAGE = "Usage: board.mjs look | claim --repo owner/name [--area a,b] [--files p,q] [--what ..] [--why ..] [--eta ..] [--waiting ..] | done   (chat: T3CODE_THREAD_ID or --chat)";
 
 // One command: { code, out }. Writes only this chat's own file, and removes claims that
@@ -196,9 +199,15 @@ const USAGE = "Usage: board.mjs look | claim --repo owner/name [--area a,b] [--f
 export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io }) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, options: Object.fromEntries(OPTIONS.map((k) => [k, { type: "string" }])), allowPositionals: true, strict: true });
+    parsed = parseArgs({ args: argv, options: Object.fromEntries([...OPTIONS, ...Object.keys(ALIASES)].map((k) => [k, { type: "string" }])), allowPositionals: true, strict: true });
   } catch (e) {
     return { code: 1, out: `${e.message}\n${USAGE}` };
+  }
+  for (const [alias, name] of Object.entries(ALIASES)) {
+    if (parsed.values[alias] === undefined) continue;
+    if (parsed.values[name] !== undefined) return { code: 1, out: `Give --${name} once (--${alias} is the same option).\n${USAGE}` };
+    parsed.values[name] = parsed.values[alias];
+    delete parsed.values[alias];
   }
   const [cmd] = parsed.positionals;
   const opts = parsed.values;
