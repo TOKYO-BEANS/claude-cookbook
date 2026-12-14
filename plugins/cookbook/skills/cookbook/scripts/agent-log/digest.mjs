@@ -214,7 +214,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
       if (!inferredProvider) inferredProvider = "antigravity";
       const calls = Array.isArray(r.tool_calls) ? r.tool_calls : [];
       pendingTools = calls.map((tc) => (typeof tc?.name === "string" && tc.name.trim() ? tc.name.trim() : "unknown"));
-      if (calls.some(isClosingToolCall)) agTurnClosed = true;
+      if (r.status !== "ERROR" && r.status !== "CANCELED" && calls.some(isClosingToolCall)) agTurnClosed = true;
       if (r.status !== "ERROR" && r.status !== "CANCELED" && calls.length === 0 && typeof r.content === "string" && r.content.trim()) {
         const text = r.content.trim();
         const preview = clip(oneLine(text), 120);
@@ -244,10 +244,10 @@ export function sessionSignals(records, { provider = "", project = "", session =
     if (r.type === "USER_INPUT") {
       if (!inferredProvider) inferredProvider = "antigravity";
       if (r.source === "SYSTEM") continue;
-      agTurnClosed = false;
-      agEndedWithReply = false;
       const typed = stripAttachmentPrefix(oneLine(extractAntigravityUserText(r.content)));
       if (!typed || HARNESS_PREFIX.test(typed)) continue;
+      agTurnClosed = false;
+      agEndedWithReply = false;
       out.owner.push(clip(typed, 400));
       continue;
     }

@@ -19,7 +19,10 @@ export async function verifyToken({ token, fetchImpl = fetch, url = VERIFY_URL, 
     let status = "";
     try {
       status = (await res.json())?.result?.status ?? "";
-    } catch { /* not JSON */ }
+    } catch (e) {
+      if (e?.name === "AbortError" || e?.name === "TimeoutError") throw e;
+      /* not JSON */
+    }
     if (res.ok && status === "active") return { ok: true, stdout: "active" };
     return {
       ok: false,

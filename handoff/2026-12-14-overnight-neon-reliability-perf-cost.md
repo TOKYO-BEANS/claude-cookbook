@@ -53,11 +53,11 @@ Six focused vertical PRs shipped in sequence across four tracks (reliability & b
 
 ## Verification
 
-- **Depot `small` sandbox (`npm ci --ignore-scripts && npm test`):** verified before every PR push; latest suite on `65863b9` passed 1,098/1,098 (3 platform skips, 0 failures) in 10.9 s (USD 0.0018); PR 6 full suite verified below before merge.
-- **GitHub CI + AI review + Graphify:** PRs #380 (`19793c2`), #381 (`761516a`), #382 (`224cc91`), #384 (`ec29827`), and #383 (`65863b9`) all passed `CI/test`, `CI/semgrep`, `CI/codeql`, `CodeQL`, `Graphify`, and head-commit `AI review / ai-review` (0 open high/medium findings on merge).
+- **Depot `small` sandbox (`npm ci --ignore-scripts && npm test`):** verified before every PR push; latest suite on `65863b9` passed 1,098/1,098 (3 platform skips, 0 failures) in 10.9 s (USD 0.0018); PR #385 full suite passed 1,102/1,102 (3 platform skips, 0 failures) in 11.8 s (USD 0.0018).
+- **GitHub CI + AI review + Graphify:** PRs #380 (`19793c2`), #381 (`761516a`), #382 (`224cc91`), #384 (`ec29827`), and #383 (`65863b9`) all passed `CI/test`, `CI/semgrep`, `CI/codeql`, `CodeQL`, `Graphify`, and head-commit `AI review / ai-review` (0 open high/medium findings on merge); PR #385 merges only after all checks pass.
 - **Hosted Cloudflare release verifier (`release-maintenance`):**
   - `19793c2` (PR #380), `761516a` (PR #381), `224cc91` (PR #382), `ec29827` (PR #384), and `65863b9` (PR #383): all `verified` and `acknowledged: true` via the hosted `cloudflare` verifier (execution details recorded in the local release log).
-  - PR #385 merge SHA: verified immediately after merge and recorded in `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.
+  - PR #385 post-merge verification: runs immediately after merge and writes to `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.
 
 ## Outstanding
 
@@ -81,5 +81,5 @@ Six focused vertical PRs shipped in sequence across four tracks (reliability & b
 
 ## Evidence
 
-- Merged commits on `TOKYO-BEANS/claude-cookbook` `main`: `19793c2` (#380), `761516a` (#381), `224cc91` (#382), `ec29827` (#384), `65863b9` (#383), plus PR #385's squash commit.
+- Merged commits on `TOKYO-BEANS/claude-cookbook` `main`: `19793c2` (#380), `761516a` (#381), `224cc91` (#382), `ec29827` (#384), `65863b9` (#383), with PR #385 pending merge.
 - Local release verification log (holds full verifier execution IDs and check receipts): `~/.local/share/claude-cookbook/evidence/release-2026-12-14-overnight-neon.log`.
