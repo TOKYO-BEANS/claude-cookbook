@@ -149,10 +149,10 @@ async function jevAnswered(home, now) {
 }
 
 const PARALLEL_STAMP = join(".local", "share", "stack-updates", "parallel-last-ok.json");
-const PARALLEL_MAX_AGE_MS = 7 * 86_400_000;
+const PARALLEL_MAX_AGE_MS = 24 * 3_600_000;
 
-// Proof-of-life written by parallel-secure.mjs on real exit-0 calls: skips paid daily health probes
-// whenever Parallel answered within 7 days (0 credits spent).
+// Proof-of-life written by parallel-secure.mjs on real authenticated exit-0 calls: skips
+// at most that day's paid health probe whenever Parallel answered within 24 hours (0 credits).
 export async function parallelAnswered(home, now = Date.now()) {
   let fh;
   try {

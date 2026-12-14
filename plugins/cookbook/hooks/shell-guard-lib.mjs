@@ -369,7 +369,7 @@ export function guard(input) {
     if (isUnvettedNpx(words)) {
       const prog = program(w[0] ?? "");
       if (prog === "pnpm" || prog === "yarn") {
-        lines.push(`- \`${w.join(" ")}\`: \`${prog} dlx\` always downloads and executes a package, which can pull an unvetted <24h release. Install a vetted >24h release via \`npm install --before=<now minus 24h>\` and run it with \`${prog} exec\` or \`npx --no\`.`);
+        lines.push(`- \`${w.join(" ")}\`: \`${prog} dlx\` always downloads and executes a package, which can pull an unvetted <24h release. Install a vetted >24h release in the project first (check publish age >24h) and run it with \`${prog} exec\`.`);
       } else {
         lines.push(`- \`${w.join(" ")}\`: \`npx\` / \`npm exec\` without \`--no\` / \`--no-install\` can download and execute an unvetted <24h npm release. Pass \`--no\` (or \`--no-install\`) to run an already-installed binary, or install a vetted >24h release via \`npm install --before=<now minus 24h>\`.`);
       }

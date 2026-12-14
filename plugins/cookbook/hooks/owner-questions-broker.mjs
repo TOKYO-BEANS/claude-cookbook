@@ -109,6 +109,7 @@ export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_
   return new Promise((resolve, reject) => {
     const sockets = new Set();
     const cache = new Map();
+    const inFlight = new Map();
     let idle;
     let life;
     const stop = () => {
@@ -154,18 +155,25 @@ export function startBroker({ pipe, ask, idleMs = IDLE_MS, maxLifeMs = MAX_LIFE_
           socket.end(`${JSON.stringify(cached)}\n`);
           return;
         }
-        try {
-          answer = await ask(trimmed);
-          if (answer?.ok) {
-            if (cache.size >= MAX_CACHE_ENTRIES) {
-              const oldest = cache.keys().next().value;
-              if (oldest !== undefined) cache.delete(oldest);
-            }
-            cache.set(cacheKey, answer);
-          }
-        } catch {
-          answer = { ok: false, error: "broker error" };
+        let pending = inFlight.get(cacheKey);
+        if (!pending) {
+          pending = Promise.resolve()
+            .then(() => ask(trimmed))
+            .then((res) => {
+              if (res?.ok) {
+                if (cache.size >= MAX_CACHE_ENTRIES) {
+                  const oldest = cache.keys().next().value;
+                  if (oldest !== undefined) cache.delete(oldest);
+                }
+                cache.set(cacheKey, res);
+              }
+              return res;
+            })
+            .catch(() => ({ ok: false, error: "broker error" }))
+            .finally(() => inFlight.delete(cacheKey));
+          inFlight.set(cacheKey, pending);
         }
+        answer = await pending;
         socket.end(`${JSON.stringify(answer)}\n`);
       });
     });

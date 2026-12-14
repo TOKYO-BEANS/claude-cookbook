@@ -182,6 +182,24 @@ function cleanAnswer(v) {
 }
 
 /**
+ * Validates and cleans a parsed answers object using the same rules as `parseAnswers`:
+ * exactly `ANSWER_KEYS`, each well-formed single-line text of 1..ANSWER_LIMIT chars
+ * with invisible/bidi characters stripped. Returns a clean copy or null.
+ */
+export function validateAnswers(obj) {
+  if (obj === null || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const keys = Object.keys(obj);
+  if (keys.length !== ANSWER_KEYS.length || !ANSWER_KEYS.every((k) => keys.includes(k))) return null;
+  const out = {};
+  for (const k of ANSWER_KEYS) {
+    const v = cleanAnswer(obj[k]);
+    if (v === null) return null;
+    out[k] = v;
+  }
+  return out;
+}
+
+/**
  * `parseAnswers(text) -> { changed, affects, adopt } | null` for the final result's
  * text: one JSON object, bare or in one code fence, with exactly the three keys,
  * each well-formed Unicode and, once invisible characters are removed, a non-empty
@@ -196,16 +214,7 @@ export function parseAnswers(text) {
   if (!body.startsWith("{") || !body.endsWith("}")) return null;
   let obj;
   try { obj = JSON.parse(body); } catch { return null; }
-  if (obj === null || typeof obj !== "object" || Array.isArray(obj)) return null;
-  const keys = Object.keys(obj);
-  if (keys.length !== ANSWER_KEYS.length || !ANSWER_KEYS.every((k) => keys.includes(k))) return null;
-  const out = {};
-  for (const k of ANSWER_KEYS) {
-    const v = cleanAnswer(obj[k]);
-    if (v === null) return null;
-    out[k] = v;
-  }
-  return out;
+  return validateAnswers(obj);
 }
 
 // ---- the stream --------------------------------------------------------------------

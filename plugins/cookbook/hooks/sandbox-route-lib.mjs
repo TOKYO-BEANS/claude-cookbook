@@ -387,6 +387,7 @@ const BARE_REDIRECT = /^[\d*]?(>>?|<|&>)$/;
 function isTargetedSingleFileTest(run) {
   const args = run.words.slice(1);
   if (run.kind === "node") {
+    if (!args.includes("--test")) return false;
     const files = args.filter((a) => !a.startsWith("-") && SCRIPT.test(a) && !/[*?[\]]/.test(a));
     return files.length === 1 && !args.some((a) => /[*?[\]]/.test(a));
   }

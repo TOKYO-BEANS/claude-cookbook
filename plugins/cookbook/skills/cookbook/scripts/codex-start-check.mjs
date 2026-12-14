@@ -407,7 +407,7 @@ function onDisk(top, inTime, canSkipWorktrees = () => false) {
         // or to a parent containing `.claude/worktrees` (e.g. `.claude` or checkout root):
         // registered worktrees under `.claude/worktrees` may be skipped under their real path,
         // so any symlink reaching them must still be walked as outside (`rel: null`).
-        if (within(target, top) && !within(target, gitDir) && !within(target, worktreesDir) && !(within(worktreesDir, target) && canSkipWorktrees())) continue;
+        if (within(target, top) && !within(target, gitDir) && !within(target, worktreesDir) && !within(worktreesDir, target)) continue;
         if (seen.has(fold(target))) continue;
         seen.add(fold(target));
         todo.push({ dir: target, rel: null, settings: false });

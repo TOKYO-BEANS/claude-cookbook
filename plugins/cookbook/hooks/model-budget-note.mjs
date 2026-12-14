@@ -61,7 +61,7 @@ export async function runNote({ rawInput, home = homedir(), now = Date.now(), re
         if (event === "SessionStart" || seen !== "unknown") {
           text = "Model budget: unknown. Keep this thread's model.";
           mkdirSync(sessions, { recursive: true });
-          writeFileSync(seenFile, JSON.stringify({ key: "unknown", at: now }));
+          writeFileSync(seenFile, JSON.stringify({ key: "unknown", at: now, resets: state.resets, lostAt: state.lostAt }));
         }
       } else {
         const d = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models });
@@ -128,9 +128,18 @@ export async function runNote({ rawInput, home = homedir(), now = Date.now(), re
       if (event === "SessionStart") {
         // Two files a session (the note's and the gate's): about 1,600 in 14 days at the rate of 18
         // November 2026, so the cap stays well above what the folder holds.
-        for (const name of readdirSync(sessions).slice(0, 5000)) {
-          const file = join(sessions, name);
-          if (/\.(json|gate)$/.test(name) && now - statSync(file).mtimeMs > KEEP_MS) rmSync(file, { force: true });
+        try {
+          for (const name of readdirSync(sessions).slice(0, 5000)) {
+            if (!/\.(json|gate)$/.test(name)) continue;
+            const file = join(sessions, name);
+            try {
+              if (now - statSync(file).mtimeMs > KEEP_MS) rmSync(file, { force: true });
+            } catch {
+              // another session may have deleted this file concurrently
+            }
+          }
+        } catch {
+          // cleanup failure must never drop already-chosen SessionStart advice
         }
       }
       return stdout;

@@ -57,7 +57,7 @@ import { READ_LIMIT, compare, compareVersions, isQuiet, isRisky, loadState, save
 import { checkSkillServers, dueDates, parallelAnswered, runChecks } from "./lib/connect.mjs";
 import { RESPONSE_LIMIT, readLatest, releaseNotes } from "./lib/feeds.mjs";
 import { defaultRun, findUnlisted, projectRepository, readInstalled } from "./lib/inventory.mjs";
-import { ANSWER_KEYS, READ_CACHE_VERSION, readChange } from "./lib/read.mjs";
+import { ANSWER_KEYS, READ_CACHE_VERSION, buildRequest, readChange, validateAnswers } from "./lib/read.mjs";
 import { quietLine, renderReport } from "./lib/report.mjs";
 import { markSeen, readSeen } from "./lib/notice.mjs";
 import { CONNECTION_CHECKS, DEFAULT_MACHINE, MACHINES, SELF_UPDATING_TOOLS } from "./lib/tables.mjs";
@@ -531,7 +531,7 @@ async function stageConnect(ctx) {
   const checks = await runChecks(ctx.catalog, { ...deps, checks: free });
   // The paid check: at most once per real local day; later runs that day reuse its outcome.
   const marker = readPaidMarker(ctx);
-  const ran = {}, paidNames = [];
+  const ran = {}, paidNames = [], stampedNames = [];
   const tools = (Array.isArray(ctx.catalog?.tools) ? ctx.catalog.tools : []).filter((t) => isObject(t) && (t.lifecycle === "active" || t.lifecycle === "trial"));
   for (const [id, entry] of Object.entries(CONNECTION_CHECKS).filter(([, c]) => c.paid)) {
     const tool = tools.find((t) => t.id === id);
@@ -540,8 +540,9 @@ async function stageConnect(ctx) {
     if (marker) {
       outcome = storedOutcome(own(marker, id));
     } else if (id === "parallel" && await parallelAnswered(ctx.home, ctx.now)) {
-      // Recent real Parallel CLI success proves connectivity with 0 paid probe credits.
+      // Recent (<24h) real authenticated Parallel CLI success skips today's paid probe.
       outcome = { error: null };
+      stampedNames.push(tool.name);
     } else {
       // The tool alone, with no parts, so only its table entry runs.
       const one = await runChecks({ tools: [{ id, name: tool.name, lifecycle: tool.lifecycle, parts: [] }] }, { ...deps, checks: { [id]: entry } });
@@ -576,6 +577,7 @@ async function stageConnect(ctx) {
   const sources = (Array.isArray(result.unreadableSources) ? result.unreadableSources : []).filter((x) => !/^[^:]* MCP skills: /.test(String(x)));
   result.unreadableSources = [...sources, ...skills.failed];
   result.paidChecks = paidNames;
+  if (stampedNames.length) result.stampedChecks = stampedNames;
   result.quiet = isQuiet(result);
   addStage(result, "connect");
   return { file: writeJson(ctx, "result.json", result) };
@@ -694,18 +696,16 @@ async function stageRead(ctx) {
     const tool = ctx.toolById.get(c.tool) ?? { id: c.tool };
     const recipe = typeof tool.recipe === "string" ? recipeText(recipePages(ctx), tool.recipe) : "";
     const noteText = texts.get(c);
-    const cacheKey = sha(JSON.stringify({
-      v: READ_CACHE_VERSION,
-      key: c.key,
-      from: c.from ?? null,
-      to: c.to ?? null,
-      recipe: sha(recipe),
-      notes: sha(noteText),
-    })).slice(0, 32);
+    // Hash the exact prompt stdin + READ_CACHE_VERSION so any change to kind, part, tool metadata,
+    // recipe, notes, model, effort, or system prompt invalidates the cache entry cleanly.
+    const req = buildRequest(c, tool, recipe, noteText);
+    const cacheKey = sha(`${READ_CACHE_VERSION}\n${req.stdin}`).slice(0, 32);
     const hit = own(readCache, cacheKey);
-    const validCached = isObject(hit) && hit.v === READ_CACHE_VERSION && isObject(hit.answers) && ANSWER_KEYS.every((k) => typeof hit.answers[k] === "string");
-    if (validCached) {
-      changes[i] = { ...c, answers: hit.answers, readCached: true };
+    const cleanCached = isObject(hit) && hit.v === READ_CACHE_VERSION ? validateAnswers(hit.answers) : null;
+    if (cleanCached) {
+      hit.at = Date.now();
+      cacheDirty = true;
+      changes[i] = { ...c, answers: cleanCached, readCached: true };
       continue;
     }
     if (reads.count + reads.failed >= READ_LIMIT) {

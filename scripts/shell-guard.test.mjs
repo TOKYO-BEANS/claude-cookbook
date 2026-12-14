@@ -151,8 +151,9 @@ test("review edge cases: npx -c/--call, env -S, pkill escapes and mixed alternat
   // Fully bracketed alternatives and `--no` on `npx -c` are allowed.
   assert.ok(!denied("pkill -f '[a]bc|[s]leep 99'"));
   assert.ok(!denied('npx --no -c "eslint ."'));
-  // `pnpm dlx` / `yarn dlx` denial advises `pnpm exec` / `yarn exec` rather than `--no`.
+  // `pnpm dlx` / `yarn dlx` denial advises `pnpm exec` / `yarn exec` rather than `--no` or `npm install`.
   assert.match(reason("pnpm dlx cowsay hi"), /pnpm exec/);
-  assert.doesNotMatch(reason("pnpm dlx cowsay hi"), /Pass `--no`/);
+  assert.doesNotMatch(reason("pnpm dlx cowsay hi"), /Pass `--no`|npm install/);
   assert.match(reason("yarn dlx cowsay hi"), /yarn exec/);
+  assert.doesNotMatch(reason("yarn dlx cowsay hi"), /npm install/);
 });
