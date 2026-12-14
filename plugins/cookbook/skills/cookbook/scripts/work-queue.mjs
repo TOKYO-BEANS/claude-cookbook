@@ -26,6 +26,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
@@ -266,14 +267,40 @@ export function loadJsonFile(filePath, label = "JSON file") {
   }
 }
 
+function inspectLockNoFollow(filePath) {
+  let fd = null;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) return { kind: "non-regular" };
+    const maxLen = Math.min(st.size, 256);
+    const buf = Buffer.alloc(maxLen);
+    const n = maxLen > 0 ? readSync(fd, buf, 0, maxLen, 0) : 0;
+    const token = buf.subarray(0, n).toString("utf8").split("\n")[0] ?? "";
+    return { kind: "file", dev: st.dev, ino: st.ino, mtimeMs: st.mtimeMs, token };
+  } catch (err) {
+    if (err?.code === "ELOOP" || err?.code === "EMLINK") return { kind: "symlink" };
+    if (err?.code === "ENOENT") return { kind: "missing" };
+    return { kind: "error", err };
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 function readLockTokenNoFollow(filePath, expectedDev, expectedIno) {
   let fd = null;
   try {
-    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+    fd = openSync(filePath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
     const st = fstatSync(fd);
     if (!st.isFile() || st.dev !== expectedDev || st.ino !== expectedIno || st.size > 256) return null;
     const buf = Buffer.alloc(st.size);
-    const n = readSync(fd, buf, 0, buf.length, 0);
+    const n = st.size > 0 ? readSync(fd, buf, 0, buf.length, 0) : 0;
     return buf.subarray(0, n).toString("utf8").split("\n")[0] ?? null;
   } catch {
     return null;
@@ -305,7 +332,7 @@ export function withQueueLock(
   if (createDir) {
     mkdirSync(dir, { recursive: true });
   } else {
-    const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+    const dirStat = statSync(dir, { throwIfNoEntry: false });
     if (!dirStat || !dirStat.isDirectory()) {
       const err = new Error(`queue file not found: ${resolved}`);
       err.code = "ENOENT";
@@ -364,28 +391,21 @@ export function withQueueLock(
         }
       }
       if (recErr?.code === "EEXIST") {
-        try {
-          const rst = lstatSync(recoverPath);
-          if (rst.isFile() && Date.now() - rst.mtimeMs >= staleMs) {
-            try {
-              unlinkSync(recoverPath);
-            } catch {
-              // another waiter handled it
-            }
-          }
-        } catch {
-          // ignore
+        const info = inspectLockNoFollow(recoverPath);
+        if (info.kind === "file" && Date.now() - info.mtimeMs >= staleMs) {
+          unlinkIfOwned(recoverPath, info.dev, info.ino, info.token);
         }
       }
       return false;
     }
     try {
-      const st = lstatSync(lockPath);
-      if (st.isSymbolicLink()) {
+      const info = inspectLockNoFollow(lockPath);
+      if (info.kind === "symlink") {
         throw new Error(`refusing symlink lock file: ${lockPath}`);
       }
-      if (st.isFile() && Date.now() - st.mtimeMs >= staleMs) {
-        unlinkSync(lockPath);
+      if (info.kind === "missing") return true;
+      if (info.kind === "file" && Date.now() - info.mtimeMs >= staleMs) {
+        unlinkIfOwned(lockPath, info.dev, info.ino, info.token);
         return true;
       }
       return false;
@@ -433,25 +453,36 @@ export function withQueueLock(
         throw err;
       }
       if (err?.code !== "EEXIST") throw err;
-      // Recover genuinely stale lock files safely under a serialized recover lock;
-      // reject symlink lock paths immediately.
-      try {
-        const st = lstatSync(lockPath);
-        if (st.isSymbolicLink()) {
-          throw new Error(`refusing symlink lock file: ${lockPath}`);
-        }
-        if (st.isFile() && Date.now() - st.mtimeMs >= staleMs) {
-          if (tryRecoverStaleLock()) continue;
-        }
-      } catch (statErr) {
-        if (statErr?.code !== "ENOENT") throw statErr;
-        // lock vanished between EEXIST and lstat: retry immediately
-        continue;
-      }
+      // Enforce lock deadline before every stale-recovery attempt or immediate retry so lock churn
+      // can never spin past timeoutMs.
       if (Date.now() >= deadline) {
         throw new Error(`timed out waiting for queue lock: ${lockPath}`);
       }
-      const waitMs = randomInt(15, 40);
+      // Recover genuinely stale lock files safely under a serialized recover lock;
+      // reject symlink lock paths immediately.
+      const info = inspectLockNoFollow(lockPath);
+      if (info.kind === "symlink") {
+        throw new Error(`refusing symlink lock file: ${lockPath}`);
+      }
+      if (info.kind === "missing") {
+        if (Date.now() >= deadline) {
+          throw new Error(`timed out waiting for queue lock: ${lockPath}`);
+        }
+        continue;
+      }
+      if (info.kind === "file" && Date.now() - info.mtimeMs >= staleMs) {
+        if (tryRecoverStaleLock()) {
+          if (Date.now() >= deadline) {
+            throw new Error(`timed out waiting for queue lock: ${lockPath}`);
+          }
+          continue;
+        }
+      }
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error(`timed out waiting for queue lock: ${lockPath}`);
+      }
+      const waitMs = Math.min(randomInt(15, 40), Math.max(1, remainingMs));
       Atomics.wait(sleepBuf, 0, 0, waitMs);
     }
   }
@@ -751,7 +782,7 @@ const MAX_WAKE_TEXT_LENGTH = 2048;
 // Strict UTC or explicit-offset ISO timestamp (no nested quantifiers, linear-time):
 //   YYYY-MM-DD[T| ]HH:MM[:SS[.fraction]](Z|UTC|[+-]HH:MM)
 const WAKE_TIMESTAMP_RE =
-  /(?<![0-9A-Za-z+-])(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?: ?(Z|UTC)|([+-])(\d{2}):(\d{2}))(?![0-9A-Za-z:+-])/gi;
+  /(?<![0-9A-Za-z+-])(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(?: ?(Z|UTC)|([+-])(\d{2}):(\d{2}))(?![0-9A-Za-z+-]|:\d)/gi;
 // Matches any ISO-shaped date token, including timezone-less `YYYY-MM-DDTHH:MM`, so an `eta`
 // field that tried to state a date never silently falls through to `waiting`.
 const DATE_LIKE_RE = /(?<![0-9A-Za-z+-])\d{4}-\d{2}-\d{2}(?:[Tt](?=\d)|(?![0-9A-Za-z]))/;
@@ -1215,14 +1246,19 @@ export function interpretBudget(raw) {
       claudeFableAvailable = decision.fable.available;
     }
     claudeWhy = typeof dc.why === "string" ? dc.why : claudeWhy;
+    const redeemHeld = held && Boolean(decision.redeem);
+    const usageFallbackWait =
+      !redeemHeld && raw.usage?.session?.used >= 99 && !(raw.usage?.week?.used >= 99) && typeof raw.usage?.session?.resetsAt === "number" && Number.isFinite(raw.usage.session.resetsAt)
+        ? raw.usage.session.resetsAt
+        : !redeemHeld && typeof raw.usage?.week?.resetsAt === "number" && Number.isFinite(raw.usage.week.resetsAt)
+          ? raw.usage.week.resetsAt
+          : null;
     claudeWaitUntil =
       typeof dc.wait?.until === "number" && Number.isFinite(dc.wait.until)
         ? dc.wait.until
         : typeof decision.wait?.until === "number" && Number.isFinite(decision.wait.until)
           ? decision.wait.until
-          : typeof raw.usage?.week?.resetsAt === "number" && Number.isFinite(raw.usage.week.resetsAt)
-            ? raw.usage.week.resetsAt
-            : null;
+          : usageFallbackWait;
     if (dc.available === true && (claudeModelKey === "fable" || claudeModelKey === "opus") && !held) {
       claudeAvailable = true;
       if (decision.redeem) {
@@ -1242,12 +1278,17 @@ export function interpretBudget(raw) {
     const held = decision.held === true;
     const dm = decision.model;
     claudeWhy = typeof decision.why === "string" ? decision.why : claudeWhy;
+    const redeemHeld = held && Boolean(decision.redeem);
+    const usageFallbackWait =
+      !redeemHeld && raw.usage?.session?.used >= 99 && !(raw.usage?.week?.used >= 99) && typeof raw.usage?.session?.resetsAt === "number" && Number.isFinite(raw.usage.session.resetsAt)
+        ? raw.usage.session.resetsAt
+        : !redeemHeld && typeof raw.usage?.week?.resetsAt === "number" && Number.isFinite(raw.usage.week.resetsAt)
+          ? raw.usage.week.resetsAt
+          : null;
     claudeWaitUntil =
       typeof decision.wait?.until === "number" && Number.isFinite(decision.wait.until)
         ? decision.wait.until
-        : typeof raw.usage?.week?.resetsAt === "number" && Number.isFinite(raw.usage.week.resetsAt)
-          ? raw.usage.week.resetsAt
-          : null;
+        : usageFallbackWait;
     if ((dm === "fable" || dm === "opus") && !held) {
       claudeAvailable = true;
       if (decision.redeem) {

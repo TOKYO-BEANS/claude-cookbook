@@ -78,3 +78,77 @@ test("the hook process denies through the guard and still never fails the call",
   assert.equal(r.status, 0);
   assert.equal(r.stdout, "");
 });
+
+test("npx and npm exec without --no/--no-install are denied; --no/--no-install and info flags run", () => {
+  for (const c of [
+    "npx cowsay hi",
+    "npx -y tsx script.ts",
+    "npx --yes create-app foo",
+    "npx --no --yes foo",
+    "npm exec -- foo",
+    "npm x cowsay hi",
+    "npm --prefix sub exec foo",
+    "pnpm dlx cowsay hi",
+    "yarn dlx cowsay hi",
+    "env FOO=1 npx eslint .",
+  ]) {
+    assert.ok(denied(c), c);
+    assert.match(reason(c), /--no-install/, c);
+  }
+  for (const c of [
+    "npx --no eslint .",
+    "npx --no-install tsc --noEmit",
+    "npm exec --no -- eslint .",
+    "npm exec --no-install -- tsc",
+    "npx --version",
+    "npx -h",
+    "npm run build",
+    "npm ci --ignore-scripts",
+    'echo "npx cowsay"',
+    "cat <<'EOF'\nnpx cowsay\nEOF",
+  ]) assert.ok(!denied(c), c);
+});
+
+test("absolute paths, wrappers, -- separators, and numeric/symbol pkill patterns are handled accurately", () => {
+  for (const c of [
+    "/bin/rm -rf build",
+    "/usr/bin/pkill -f myworker",
+    "command rm -rf dist",
+    "time rm -rf out",
+    "timeout -s KILL 30 rm -rf out",
+    "nice -n 10 rm -rf out",
+    "env -u PATH rm -rf out",
+    "pkill -f -- -worker",
+  ]) assert.ok(denied(c), c);
+
+  // Stop scanning flags at -- so `rm -f -- -r` is not mistaken for `rm -rf`.
+  assert.ok(!denied("rm -f -- -r"));
+
+  // Numeric and symbol-only pkill patterns get a bracketed character so the suggestion does not self-kill.
+  assert.match(reason("pkill -f 3000"), /'\[3\]000'/);
+  assert.match(reason("pkill -f :8080"), /'\[:\]8080'|':\[8\]080'/);
+});
+
+test("review edge cases: npx -c/--call, env -S, pkill escapes and mixed alternatives, wrapper flags", () => {
+  for (const c of [
+    'npx -c "eslint ."',
+    'npx --call "eslint ."',
+    'npx --call=eslint',
+    "env -S 'npx cowsay'",
+    'env --split-string="npx cowsay"',
+    'env -S "FOO=1 npx cowsay"',
+    "time -p rm -rf dist",
+    "nice -n5 rm -rf dist",
+    "pkill -f '[a]bc|sleep 99'",
+    "pkill -f '([a]bc|sleep 99)'",
+    "pkill -f '\\bfoo'",
+  ]) assert.ok(denied(c), c);
+
+  // Mixed alternatives bracket the unbracketed branch; escaped regex letters are skipped.
+  assert.match(reason("pkill -f '[a]bc|sleep 99'"), /'\[a\]bc\|\[s\]leep 99'/);
+  assert.match(reason("pkill -f '\\bfoo'"), /'\\b\[f\]oo'/);
+
+  // Fully bracketed alternatives and `--no` on `npx -c` are allowed.
+  assert.ok(!denied("pkill -f '[a]bc|[s]leep 99'"));
+  assert.ok(!denied('npx --no -c "eslint ."'));
+});

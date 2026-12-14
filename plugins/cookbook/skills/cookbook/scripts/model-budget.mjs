@@ -201,10 +201,12 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS, fit = "
   const pace = Math.max(0, Math.min(100, (1 - hoursLeft / WEEK_HOURS) * 100));
   const W = u.week.used;
   const F = u.fable?.used ?? null;
-  const S = u.session?.used ?? null;
+  // A 5-hour session window that has already reset is no longer active.
+  const activeSession = u.session && u.session.resetsAt > now ? u.session : null;
+  const S = activeSession?.used ?? null;
   const grants = u.grants.filter((g) => g.endsAt === null || g.endsAt > now).sort((a, b) => (a.endsAt ?? Infinity) - (b.endsAt ?? Infinity));
   const spent = { session: S, fable: F, weekly: W, full: W };
-  const timeLeft = (kind) => (kind === "session" ? (u.session.resetsAt - now) / HOUR >= RULES.sessionMinHours : hoursLeft >= RULES.redeemMinHours);
+  const timeLeft = (kind) => (kind === "session" ? (activeSession.resetsAt - now) / HOUR >= RULES.sessionMinHours : hoursLeft >= RULES.redeemMinHours);
 
   // What is left spent after a reset of each kind: a reset that leaves the week or the session
   // window spent lets nothing run, so it is never the one to redeem.
@@ -250,7 +252,7 @@ export function decide(u, now, { gemini = null, models = DEFAULT_MODELS, fit = "
     claudeModel = "wait";
     claudeWhy = "the session window is spent";
     fableWhy = claudeWhy;
-    claudeWait = { until: u.session.resetsAt };
+    claudeWait = { until: activeSession.resetsAt };
   } else {
     if (F !== null && F >= RULES.fableSwitch && !fableReset) {
       fableAvailable = false;
@@ -795,15 +797,18 @@ export async function readUsage({ home = homedir(), stateDir = join(home, ".loca
 async function readFigures({ stateDir, token, t3, now, fetchImpl, cacheOnly }) {
   const file = join(stateDir, "usage.json");
   const markFile = join(stateDir, "usage-tried.json");
-  const fresh = (r) => r !== null && now - r.at < RULES.cacheMs;
+  const sessionExpired = (r) => Boolean(r?.usage?.session && r.usage.session.resetsAt <= now);
+  const stripExpiredSession = (r) => (sessionExpired(r) ? { ...r, usage: { ...r.usage, session: null } } : r);
+  const fresh = (r) => r !== null && now - r.at < RULES.cacheMs && !sessionExpired(r);
   const own = readSaved(file, token);
   // A reading from before the weekly reset says nothing about this week.
   const saved = own && own.at <= now && own.usage.week.resetsAt > now ? own : null;
   if (fresh(saved)) return { ...saved, source: "cache" };
   // Second best, for when there is no fresh signed reading and none can be read: the script's
-  // own signed reading while it is under an hour old, and T3 Code's only when there is none.
+  // own signed reading while it is under an hour old (with any expired 5h session cleared),
+  // and T3 Code's only when there is none.
   const young = (r) => r !== null && now - r.at < RULES.staleMs;
-  const old = young(saved) ? { ...saved, source: "stale" } : young(t3) ? { usage: t3.usage, at: t3.at, source: "t3" } : null;
+  const old = young(saved) ? { ...stripExpiredSession(saved), source: "stale" } : young(t3) ? { usage: t3.usage, at: t3.at, source: "t3" } : null;
   const fall = (error) => old ?? { error };
   if (cacheOnly) return fall("no fresh reading saved");
   const mark = readMark(markFile, token);
@@ -813,7 +818,7 @@ async function readFigures({ stateDir, token, t3, now, fetchImpl, cacheOnly }) {
     writeSigned(stateDir, markFile, { tried: now, error }, token);
     // Another session may have read while this one did: its reading serves this one too.
     const other = readSaved(file, token);
-    return other && other.usage.week.resetsAt > now && Math.abs(now - other.at) < RULES.cacheMs ? { ...other, source: "cache" } : fall(error);
+    return other && other.usage.week.resetsAt > now && Math.abs(now - other.at) < RULES.cacheMs && !sessionExpired(other) ? { ...other, source: "cache" } : fall(error);
   };
   let res;
   try {

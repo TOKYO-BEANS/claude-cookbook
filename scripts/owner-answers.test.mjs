@@ -452,6 +452,17 @@ test("one chat at a time has the list; a lock left behind or held too long never
   for (const n of readdirSync(sessions)) if (n !== mine) utimesSync(join(sessions, n), longAgo, longAgo);
   s.writeState("me", { shown: ["a", "b", "c"] });
   assert.deepEqual(readdirSync(sessions), [mine]);
+  // If fstat fails immediately after creating the lock file, the descriptor is closed and the
+  // orphaned lock file is removed so other chats are never blocked.
+  const brokenDir = mkdtempSync(join(tmpdir(), "owner-answers-fstat-"));
+  const broken = openStore({ OWNER_ANSWERS_DIR: brokenDir }, {
+    lockWaitMs: 40,
+    fstat: () => {
+      throw new Error("EIO");
+    },
+  });
+  assert.equal(broken.locked(() => "ran-without-lock"), "ran-without-lock");
+  assert.throws(() => readFileSync(join(brokenDir, "ledger.lock"), "utf8"), /ENOENT/, "lock file cleaned up when fstat throws");
 });
 
 test("the folder and its files are the owner's alone, whatever the system's default", { skip: process.platform === "win32" ? "Windows keeps its own access lists" : false }, () => {
@@ -899,4 +910,41 @@ test("t3_thread_handoff is stopped once per ten minutes with the safe round-trip
   // Subagent and delegate child are skipped.
   assert.equal(decideHandoff({ input: { ...handoff(), agent_id: "sub1" }, env: me, now: NOW, state: {} }).output, null);
   assert.equal(decideHandoff({ input: handoff(), env: { T3CODE_THREAD_ID: "thread:delegated-task:1" }, now: NOW, state: {} }).output, null);
+});
+
+test("owner-answers-store writeState GC skips .tmp files and recovers stale locks without stealing fresh ones", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "oa-store-gc-"));
+  t.after(() => {
+    try {
+      for (const f of readdirSync(join(dir, "sessions"))) unlinkSync(join(dir, "sessions", f));
+    } catch {
+      // ignore
+    }
+  });
+  const io = openStore({ OWNER_ANSWERS_DIR: dir }, { lockWaitMs: 100 });
+  const sessions = join(dir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const oldTime = new Date(Date.now() - 10 * 24 * 3_600_000);
+  const oldSession = join(sessions, "expired-session.json");
+  const tmpFile = join(sessions, "in-flight.json.tmp");
+  writeFileSync(oldSession, "{}");
+  writeFileSync(tmpFile, "{}");
+  utimesSync(oldSession, oldTime, oldTime);
+  utimesSync(tmpFile, oldTime, oldTime);
+
+  io.writeState("active-session", { at: Date.now() });
+  assert.equal(existsSync(oldSession), false, "expired session file is pruned");
+  assert.equal(existsSync(tmpFile), true, "in-flight .tmp file is never deleted by GC");
+
+  // Stale lock recovery removes an expired lock and runs cleanly.
+  const lock = join(dir, "ledger.lock");
+  writeFileSync(lock, "dead.1234");
+  const staleTime = new Date(Date.now() - 60_000);
+  utimesSync(lock, staleTime, staleTime);
+  const ran = io.locked(() => {
+    assert.equal(existsSync(lock), true, "fresh lock is held inside critical section");
+    return "recovered";
+  });
+  assert.equal(ran, "recovered");
+  assert.equal(existsSync(lock), false, "lock is cleanly released after critical section");
 });

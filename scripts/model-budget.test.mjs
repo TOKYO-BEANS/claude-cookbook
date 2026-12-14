@@ -1662,4 +1662,55 @@ test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and in
   assert.equal(badCli.status, 1);
   assert.match(badCli.stderr, /invalid --fit/);
 });
+
+test("decide and readUsage expire a past 5-hour session window instead of holding Claude", async (t) => {
+  const pastReset = NOW - 60_000;
+  const expiredSessionUsage = {
+    ...usage({ week: 37, fable: 59, session: 100 }),
+    session: { used: 100, resetsAt: pastReset },
+  };
+  const d = decide(expiredSessionUsage, NOW, { fit: "standard" });
+  assert.equal(d.held, false);
+  assert.equal(d.claude.available, true);
+  assert.equal(d.claude.model, "opus");
+  assert.equal(d.claude.wait, null);
+
+  // Even with a session grant about to expire, an already-reset 5h window must not trigger redemption.
+  const withSessionGrant = {
+    ...expiredSessionUsage,
+    grants: [{ id: "gs1", kind: "session", endsAt: NOW + HOUR }],
+  };
+  assert.equal(decide(withSessionGrant, NOW).redeem, null);
+
+  // readUsage must not serve a <10m signed cache whose 5h session already reset; on live 429 fallback
+  // it keeps the signed weekly reading while clearing the expired session window.
+  const home = tmp(t);
+  const stateDir = join(home, ".local", "share", "model-budget");
+  const token = "tok-expired-session";
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: token } }));
+  mkdirSync(stateDir, { recursive: true });
+  const savedAt = NOW - 4 * 60_000; // under cacheMs (10m)
+  const payload = { at: savedAt, usage: expiredSessionUsage };
+  writeFileSync(join(stateDir, "usage.json"), sealCache(token, payload));
+
+  let fetchCalls = 0;
+  const r = await readUsage({
+    home,
+    stateDir,
+    t3File: join(home, "no-t3.json"),
+    antigravityFile: join(home, "no-ag.json"),
+    now: NOW,
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return { ok: false, status: 429 };
+    },
+  });
+  assert.equal(fetchCalls, 1, "expired 5h session bypasses fresh cache and probes live");
+  assert.equal(r.source, "stale");
+  assert.equal(r.usage.session, null, "expired 5h session is stripped from stale fallback");
+  const dAfter = decide(r.usage, NOW);
+  assert.equal(dAfter.held, false);
+  assert.equal(dAfter.claude.available, true);
+});
 });

@@ -63,8 +63,24 @@ test("the folder: cd before it, npm --prefix, Git Bash drive paths and ~", () =>
   assert.deepEqual(dir("cd /c/Users/me/repo && npm test"), ["C:/Users/me/repo"]);
   assert.deepEqual(dir("cd ~/repo && npm test"), ["C:/Users/me/repo"]);
   assert.deepEqual(dir("npm --prefix sub test"), ["C:/start/sub"]);
+  assert.deepEqual(dir("npm --prefix=sub test"), ["C:/start/sub"]);
+  assert.deepEqual(dir("pnpm --dir=apps/web test"), ["C:/start/apps/web"]);
+  assert.deepEqual(dir("yarn --cwd=pkg test"), ["C:/start/pkg"]);
   assert.deepEqual(dir("npm test"), ["C:/start"]);
   assert.equal(place("/a", "../b", { windows: false }), "/b");
+});
+
+test("monorepo value-taking flags and wrapper options still route test commands", () => {
+  for (const text of [
+    "npm -w web test",
+    "npm --workspace pkg test",
+    "pnpm --filter app test",
+    "npm --loglevel verbose test",
+    "timeout -k 10 600 npm test",
+    "timeout -s TERM 600 npm test",
+    "env -u FOO npm test",
+    "nice -n 10 npm test",
+  ]) assert.deepEqual(kinds(text), ["npm"], text);
 });
 
 test("kind reads only the command word", () => {
@@ -220,4 +236,41 @@ test("the hook process lets unlisted folders run unless memory is short, and nev
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("wrapper edge cases: time -p, nice -n5, env -S, and env -C effective directory", () => {
+  assert.equal(kind(["time", "-p", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["command", "-p", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["exec", "-a", "runner", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["nice", "-n5", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["nice", "--", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["env", "-S", "npm test"])?.kind, "npm");
+  assert.equal(kind(["env", "--split-string=FOO=1 npm test"])?.kind, "npm");
+  assert.deepEqual(kind(["env", "--split-string=FOO=1 npm test"])?.env, ["FOO=1"]);
+
+  // env -C / --chdir must update the effective run directory so listed repos cannot be bypassed.
+  const runs = find('env -C /listed npm test', { cwd: "/unlisted", windows: false }).runs;
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].dir, "/listed");
+  const runsEq = find('env --chdir=/listed/sub npm --prefix pkg test', { cwd: "/unlisted", windows: false }).runs;
+  assert.equal(runsEq.length, 1);
+  assert.equal(runsEq[0].dir, "/listed/sub/pkg");
+  const runsShell = find('env -C /listed bash -c "npm test"', { cwd: "/unlisted", windows: false }).runs;
+  assert.equal(runsShell.length, 1);
+  assert.equal(runsShell[0].dir, "/listed");
+
+  // Full decide() check: cwd is unlisted, env -C targets listed repo -> denied & routed to sandbox.
+  const listedRepo = { top: "/listed", prefix: "", repo: "github.com/o/r", listed: true, deps: true, lock: true, requirements: false, semgrep: null };
+  const decision = decide({
+    input: { tool_name: "Bash", cwd: "/unlisted", tool_input: { command: "env -C /listed npm test" } },
+    deps: {
+      repo: (d) => (d === "/listed" ? listedRepo : null),
+      cwd: () => "/unlisted",
+      script: "sandbox-run.mjs",
+      home: "/home/user",
+      windows: false,
+      load: () => [],
+    },
+  });
+  assert.ok(decision?.hookSpecificOutput?.permissionDecision === "deny", "env -C into listed repo must be routed");
 });

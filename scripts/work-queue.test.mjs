@@ -2128,4 +2128,69 @@ describe("work-queue.mjs waiting-claim future-wake staleness", () => {
     }
     assert.ok(overlapHits > 0 && disjointHits > 0, `Expected both overlap (${overlapHits}) and disjoint (${disjointHits}) cases`);
   });
+
+  it("does not sleep until week.resetsAt when Claude is held pending banked-reset redemption", () => {
+    const nowMs = Date.parse("2026-12-14T20:00:00Z");
+    const weekReset = nowMs + 5 * 24 * 3_600_000; // 5 days away
+    const budget = interpretBudget({
+      source: "live",
+      usage: { week: { used: 100, resetsAt: weekReset }, session: null },
+      decision: {
+        model: "opus",
+        held: true,
+        redeem: { id: "g1", kind: "weekly" },
+        wait: null,
+        why: "the weekly reset refills Fable",
+        claude: { model: "opus", available: false, why: "the weekly reset refills Fable", wait: null, target: null },
+        gemini: { available: false, drained: true, why: "Gemini drained", wait: null, target: null },
+      },
+    });
+    assert.equal(budget.claude.available, false);
+    assert.equal(budget.claude.waitUntil, null, "pending redemption must not fall back to week.resetsAt");
+    const picked = pickNextSlice({
+      queue: makeQueue([makeItem({ id: "needs-claude", preferredTeammate: "claude" })]),
+      maxLanes: 4,
+      activeLanes: 0,
+      boardClaims: [],
+      budget,
+      nowMs,
+    });
+    assert.equal(picked.action, "wait");
+    assert.equal(picked.wakeSource, "fallback-30m");
+    assert.equal(picked.wakeAt, new Date(nowMs + 30 * 60_000).toISOString());
+  });
+
+  it("parses colon-terminated waiting wake timestamps and supports symlinked queue parent dirs + lock deadline", () => {
+    const nowMs = Date.parse("2026-12-14T20:00:00Z");
+    const wakeMs = parseClaimWakeAtMs({
+      state: "waiting",
+      eta: "2026-12-15 04:20Z: safe-chain hold",
+      waiting: "",
+    });
+    assert.equal(wakeMs, Date.parse("2026-12-15T04:20:00Z"));
+    // Still rejects malformed extra seconds after explicit offset
+    assert.equal(parseClaimWakeAtMs({ state: "waiting", eta: "2026-12-15T04:20+02:00:99", waiting: "" }), null);
+
+    withTempDir((dir) => {
+      const realSub = join(dir, "real-sub");
+      const linkSub = join(dir, "link-sub");
+      mkdirSync(realSub, { recursive: true });
+      symlinkSync(realSub, linkSub);
+      const qPath = join(linkSub, "work-queue.json");
+      writeFileSync(qPath, JSON.stringify(makeQueue([makeItem({ id: "sym-item" })])), "utf8");
+      const out = withQueueLock(qPath, () => "ok", { timeoutMs: 200 });
+      assert.equal(out, "ok");
+
+      // Held fresh lock triggers timeout strictly within bounded timeoutMs
+      const lockPath = `${qPath}.lock`;
+      writeFileSync(lockPath, "other-token\n999999\n1\n", "utf8");
+      const start = Date.now();
+      assert.throws(
+        () => withQueueLock(qPath, () => "nope", { timeoutMs: 60, staleMs: 60_000 }),
+        /timed out waiting for queue lock/,
+      );
+      assert.ok(Date.now() - start < 500, "lock timeout must not spin past deadline");
+      rmSync(lockPath, { force: true });
+    });
+  });
 });

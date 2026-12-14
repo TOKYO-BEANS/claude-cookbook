@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MODELS, FITS, decide, readUsage } from "./model-budget.mjs";
+import { DEFAULT_MODELS, FITS, decide, geminiStatus, readUsage } from "./model-budget.mjs";
 
 export const MARKER = ".cookbook-intake";
 export const WORKTREE = Object.freeze({ type: "worktree", baseRef: "origin/main", startFromOrigin: true });
@@ -105,7 +105,7 @@ function waiting({ fit, decision, why, anyModel = false }) {
 // A chat that is not Claude, started by a chat that is not Claude: no hook checks that start.
 // The check takes the repository's plain name (codex-start-check.mjs, plainRepoName), never owner/name.
 export const startCheckLine = (repo) => `First action: run \`node <cookbook skill folder>/scripts/codex-start-check.mjs ${String(repo).split("/").pop()} <this folder>\`; stop on exit code 1.`;
-export function planLaunch({ fit, decision, provider = "claude", repo, base = WORKTREE.baseRef, claudeOnly = false }) {
+export function planLaunch({ fit, decision, gemini: gemInfo = null, provider = "claude", repo, base = WORKTREE.baseRef, claudeOnly = false }) {
   if (!FITS.includes(fit)) return { action: "error", why: `--fit is one of ${FITS.join(", ")}` };
   if (!REPO.test(String(repo))) return { action: "error", why: "--repo is TOKYO-BEANS/<name>: a job no repository of ours owns is answered in the intake chat" };
   if (!BASE.test(String(base))) return { action: "error", why: "--base is origin/<the repository's default branch>" };
@@ -118,6 +118,26 @@ export function planLaunch({ fit, decision, provider = "claude", repo, base = WO
     // A launch that names no model keeps the intake chat's own, which is not Claude here:
     // unknown is never "enough left" for Claude, so a job Gemini must not run waits.
     if (claudeOnly && provider === "other") return waiting({ fit, decision, why: "model budget unknown and this job must not run on Gemini: a launch naming no model would keep this chat's; say so and start it from a Claude chat" });
+    // When Claude usage is absent/stale but Gemini's own cache is fresh, non-Claude intake
+    // still honors Gemini's drained status and resolved flagship model for TOKYO-BEANS/* repos.
+    if (provider === "other" && isObject(gemInfo)) {
+      if (gemInfo.drained === true) {
+        const until = typeof gemInfo.wait?.until === "number" && Number.isFinite(gemInfo.wait.until) ? gemInfo.wait.until : null;
+        return { action: "wait", fit, until, next: until !== null ? NEXT.timed : NEXT.none, why: gemInfo.why ?? "Gemini has no capacity now" };
+      }
+      if (gemInfo.available === true && isObject(gemInfo.target)) {
+        return {
+          action: "launch",
+          fit,
+          modelSelection: selection(gemInfo.target),
+          workspaceStrategy,
+          relay: null,
+          startCheck: true,
+          brief: [...head, fitLine(fit, gemInfo.target.label, null), startCheckLine(repo)],
+          why: "Claude usage unknown; Gemini has fresh capacity for our own repository",
+        };
+      }
+    }
     // recipes/model-budget.md, "Unknown": never taken for enough left, and no model is named.
     // The new chat keeps this chat's model: from an intake that is not Claude it is not Claude
     // either, and no hook checks that start, so the brief does.
@@ -201,7 +221,7 @@ export function lintBrief(text) {
   const lines = text.replace(/\r/g, "").split("\n");
   const missing = [];
   const named = lines.filter((l) => l.startsWith("Repository:"));
-  if (named.length !== 1 || lines[0] !== named[0] || !REPO.test(named[0].slice("Repository: ".length))) missing.push("repository");
+  if (named.length !== 1 || lines[0] !== named[0] || !named[0].startsWith("Repository: ") || !REPO.test(named[0].slice("Repository: ".length))) missing.push("repository");
   if (!lines.some((l) => /^Intake: dispatched from \S+/.test(l) && l.includes("do not re-dispatch"))) missing.push("intake");
   if (!lines.some((l) => new RegExp(`^Fit: (${FITS.join("|")}) -> \\S`).test(l))) missing.push("fit");
   if (!section(lines, "outcome")?.length) missing.push("outcome");
@@ -291,7 +311,9 @@ export async function run({ argv, env = process.env, now = Date.now(), usage = r
     const r = await Promise.resolve()
       .then(() => usage({ now, cacheOnly: true }))
       .catch(() => null);
-    const decision = r?.usage ? decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models: r.models ?? DEFAULT_MODELS, fit: FITS.includes(fit) ? fit : "standard" }) : null;
+    const models = r?.models ?? DEFAULT_MODELS;
+    const decision = r?.usage ? decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models, fit: FITS.includes(fit) ? fit : "standard" }) : null;
+    const gemInfo = !r?.usage && r?.gemini?.usage ? geminiStatus(r.gemini.usage, now, models) : null;
     // A chat that is not Claude and leaves --provider out would be planned as Claude: its start
     // check or its Claude-only wait would go missing. So the launch plan never guesses it.
     const blind = !argv.includes("--here") && flag(argv, "--provider") === undefined;
@@ -299,7 +321,7 @@ export async function run({ argv, env = process.env, now = Date.now(), usage = r
       ? { action: "error", why: "--provider is required: claude, or other when this chat is Gemini or Codex" }
       : argv.includes("--here")
       ? planHere({ fit, decision, model: flag(argv, "--model"), claudeOnly: argv.includes("--claude-only") })
-      : planLaunch({ fit, decision, provider: flag(argv, "--provider"), repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef, claudeOnly: argv.includes("--claude-only") });
+      : planLaunch({ fit, decision, gemini: gemInfo, provider: flag(argv, "--provider"), repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef, claudeOnly: argv.includes("--claude-only") });
     return { code: plan.action === "error" || plan.action === "wait" ? 1 : 0, out: JSON.stringify(plan) };
   }
   if (cmd === "attachments") {

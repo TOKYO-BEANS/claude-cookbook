@@ -101,7 +101,8 @@ export function read(text, shell = "bash") {
 export const program = (w) => String(w).replace(/\\/g, "/").split("/").pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1)$/, "");
 
 // Words before a command that start it, bash's keywords included (`for ...; do npm test`).
-const WRAPPERS = new Set(["time", "env", "nice", "nohup", "exec", "command", "builtin", "xargs", "do", "then", "else", "elif", "if", "while", "until", "!"]);
+const FLAG_WRAPPERS = new Set(["time", "nohup", "exec", "command", "builtin", "xargs"]);
+const KEYWORD_WRAPPERS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!"]);
 // The runners that start a program: `uv run [options] pytest`, `uvx [options] pytest`. The
 // options that take a value, so the value is not read as the program.
 const RUN_VIA = new Set(["uv", "poetry", "pipenv", "pdm", "hatch"]);
@@ -118,23 +119,118 @@ const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const PS_SHELLS = new Set(["powershell", "pwsh"]);
 const SCRIPT = /\.(m|c)?(j|t)s$/i;
 
+const TIMEOUT_VAL_FLAGS = new Set(["-k", "--kill-after", "-s", "--signal"]);
+const ENV_VAL_FLAGS = new Set(["-u", "--unset"]);
+const NICE_VAL_FLAGS = new Set(["-n", "--adjustment"]);
+const NPM_VAL_FLAGS = new Set(["-w", "--workspace", "--filter", "-F", "--loglevel", "--config", "--userconfig", "--cache", "--registry", "--script-shell"]);
+
+function combineDirs(dirs) {
+  return dirs.reduce((acc, d) => {
+    if (!d) return acc;
+    if (!acc) return d;
+    if (d.startsWith("/") || /^[A-Za-z]:/.test(d) || d.startsWith("~")) return d;
+    return `${acc.replace(/\/$/, "")}/${d}`;
+  }, null);
+}
+
 // The words of one command after the wrappers that only start another: `VAR=1`,
 // `timeout 600`, `env`, `time`. The variables are kept on `env` (sandbox-run has its own timeout).
-function unwrap(words) {
+function unwrap(words, typed = words) {
+  let cur = words;
+  let curTyped = typed;
   let i = 0;
+  let splits = 0;
   const env = [];
+  const envTyped = [];
+  const dirs = [];
   for (;;) {
-    if (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) env.push(i++);
-    else if (i < words.length && WRAPPERS.has(program(words[i]))) i += 1;
-    else if (i < words.length && program(words[i]) === "timeout") {
+    if (i < cur.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(cur[i])) {
+      env.push(cur[i]);
+      envTyped.push(curTyped[i]);
       i += 1;
-      while (i < words.length && words[i].startsWith("-")) i += 1;
-      i += 1; // the duration
+    } else if (i < cur.length && program(cur[i]) === "env") {
+      i += 1;
+      while (i < cur.length) {
+        const a = cur[i];
+        if (a === "--") {
+          i += 1;
+          break;
+        }
+        if (a === "-C" || a === "--chdir") {
+          if (i + 1 < cur.length) dirs.push(cur[i + 1]);
+          i += 2;
+          continue;
+        }
+        if (a.startsWith("--chdir=")) {
+          const v = a.slice(8);
+          if (v) dirs.push(v);
+          i += 1;
+          continue;
+        }
+        if (a.startsWith("-C") && a.length > 2) {
+          dirs.push(a.slice(2));
+          i += 1;
+          continue;
+        }
+        if ((a === "-S" || a === "--split-string" || a.startsWith("--split-string=")) && splits < 4) {
+          const raw = a.startsWith("--split-string=") ? a.slice(15) : (cur[i + 1] ?? "");
+          const next = i + (a.startsWith("--split-string=") ? 1 : 2);
+          const parsed = read(raw, "bash").commands[0];
+          splits += 1;
+          cur = [...(parsed?.words ?? []), ...cur.slice(next)];
+          curTyped = [...(parsed?.typed ?? []), ...curTyped.slice(next)];
+          i = 0;
+          continue;
+        }
+        if (ENV_VAL_FLAGS.has(a)) i += 2;
+        else if (a.startsWith("-")) i += 1;
+        else break;
+      }
+    } else if (i < cur.length && program(cur[i]) === "nice") {
+      i += 1;
+      while (i < cur.length) {
+        const a = cur[i];
+        if (a === "--") {
+          i += 1;
+          break;
+        }
+        if (NICE_VAL_FLAGS.has(a)) i += 2;
+        else if (/^-n-?\d+$/.test(a) || /^-\d+$/.test(a) || a.startsWith("--adjustment=")) i += 1;
+        else break;
+      }
+    } else if (i < cur.length && KEYWORD_WRAPPERS.has(program(cur[i]))) {
+      i += 1;
+    } else if (i < cur.length && FLAG_WRAPPERS.has(program(cur[i]))) {
+      const wProg = program(cur[i]);
+      i += 1;
+      while (i < cur.length) {
+        if (cur[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (wProg === "exec" && cur[i] === "-a") i += 2;
+        else if (cur[i].startsWith("-")) i += 1;
+        else break;
+      }
+    } else if (i < cur.length && program(cur[i]) === "timeout") {
+      i += 1;
+      while (i < cur.length) {
+        if (cur[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (TIMEOUT_VAL_FLAGS.has(cur[i])) i += 2;
+        else if (cur[i].startsWith("-")) i += 1;
+        else break;
+      }
+      if (i < cur.length) i += 1; // the duration
     } else break;
   }
-  const out = words.slice(i);
+  const out = cur.slice(i);
+  out.typed = curTyped.slice(i);
   out.env = env;
-  out.start = i;
+  out.envTyped = envTyped;
+  out.dirs = dirs;
   return out;
 }
 
@@ -143,15 +239,15 @@ function unwrap(words) {
 // wrappers, `env` its leading variables, and `typed`/`envTyped` the same words as they were
 // typed (`typed` defaults to `words`): what runs in the sandbox.
 export function kind(words, typed = words) {
-  const w = unwrap(words);
+  const w = unwrap(words, typed);
   if (!w.length) return null;
   const found = (k, dir = null, at = w.map((_, j) => j)) => ({
     kind: k,
-    dir,
-    env: w.env.map((j) => words[j]),
-    envTyped: w.env.map((j) => typed[j]),
+    dir: combineDirs([...w.dirs, ...(dir ? [dir] : [])]),
+    env: w.env,
+    envTyped: w.envTyped,
     words: at.map((j) => w[j]),
-    typed: at.map((j) => typed[w.start + j]),
+    typed: at.map((j) => w.typed[j]),
   });
   const p = program(w[0]);
   const rest = w.slice(1);
@@ -165,7 +261,17 @@ export function kind(words, typed = words) {
         i += 1;
         continue;
       }
+      const eqDir = /^(?:--prefix|-C|--dir|--cwd)=(.*)$/.exec(a);
+      if (eqDir) {
+        dir = eqDir[1] || null;
+        continue;
+      }
       own.push(i + 1);
+      if (NPM_VAL_FLAGS.has(a)) {
+        if (i + 1 < rest.length) own.push(i + 2);
+        i += 1;
+        continue;
+      }
       if (a.startsWith("-")) continue;
       if (/^(test|t|tst)(:.*)?$/.test(a) || ((a === "run" || a === "run-script") && /^test(:.*)?$/.test(rest[i + 1] ?? ""))) {
         for (let j = i + 2; j < w.length; j += 1) own.push(j);
@@ -219,8 +325,9 @@ export function find(text, { shell = "bash", cwd = ".", home = "", windows = pro
   let here = cwd;
   const opts = { home, windows, depth: depth + 1 };
   for (const c of commands) {
-    const w = unwrap(c.words);
+    const w = unwrap(c.words, c.typed);
     if (!w.length) continue;
+    const cmdHere = w.dirs.reduce((h, d) => place(h, d, { home, windows }), here);
     const p = program(w[0]);
     if (CD.has(p)) {
       const arg = w.slice(1).find((a) => !a.startsWith("-"));
@@ -231,7 +338,7 @@ export function find(text, { shell = "bash", cwd = ".", home = "", windows = pro
     if (SHELLS.has(p)) {
       const at = w.findIndex((a, i) => i > 0 && /^-[a-z]*c[a-z]*$/.test(a));
       if (at > 0 && w[at + 1] !== undefined) {
-        const inner = find(w[at + 1], { ...opts, shell: "bash", cwd: here });
+        const inner = find(w[at + 1], { ...opts, shell: "bash", cwd: cmdHere });
         out.runs.push(...inner.runs);
         out.comments.push(...inner.comments);
       }
@@ -240,7 +347,7 @@ export function find(text, { shell = "bash", cwd = ".", home = "", windows = pro
     if (PS_SHELLS.has(p)) {
       const at = w.findIndex((a, i) => i > 0 && /^-(c|command)$/i.test(a));
       if (at > 0) {
-        const inner = find(w.slice(at + 1).join(" "), { ...opts, shell: "powershell", cwd: here });
+        const inner = find(w.slice(at + 1).join(" "), { ...opts, shell: "powershell", cwd: cmdHere });
         out.runs.push(...inner.runs);
         out.comments.push(...inner.comments);
       }
@@ -249,7 +356,7 @@ export function find(text, { shell = "bash", cwd = ".", home = "", windows = pro
     // The key launcher: `node with-key.mjs <name> <VAR> <program> ...` starts the program.
     if (p === "node" && program(w[1] ?? "") === "with-key.mjs" && w.length > 4) {
       const k = kind(w.slice(4));
-      if (k) out.runs.push({ ...k, asTyped: false, dir: k.dir ? place(here, k.dir, { home, windows }) : here, raw: w.slice(4).join(" ") });
+      if (k) out.runs.push({ ...k, asTyped: false, dir: k.dir ? place(cmdHere, k.dir, { home, windows }) : cmdHere, raw: w.slice(4).join(" ") });
       continue;
     }
     // Words typed for bash go on as typed (globs, $VAR, ~ and quotes keep their meaning);
