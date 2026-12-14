@@ -837,10 +837,11 @@ test("a release that holds a symbolic link stops before any scanner, and so does
   spawnSync("ln", ["-s", "/etc/passwd", path.join(src, "notes")]);
   assert.equal(spawnSync("tar", ["-czf", path.join(v, "dl", "tool.tar.gz"), "-C", src, "."]).status, 0);
   const empty = binShare();
+  const emptyNoCmd = binShare();
   const [r, e, noCmd] = await Promise.all([
     runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]),
     runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0", "./tool --version"]),
-    runIn(empty.root, "binary-vet.sh", ["tool", "2.0.0"]),
+    runIn(emptyNoCmd.root, "binary-vet.sh", ["tool", "2.0.0"]),
   ]);
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /VETTING: stopped, the download holds a link or special file \(notes\)/);
@@ -848,6 +849,7 @@ test("a release that holds a symbolic link stops before any scanner, and so does
   assert.equal(e.status, 2, e.out);
   assert.match(e.out, /VETTING: stopped, no downloads in /);
   assert.equal(noCmd.status, 2, "a run without a start command");
+  assert.match(noCmd.out, /usage:/i);
 });
 
 test("a link from one download stops the run before the next download can write through it", { skip }, async () => {

@@ -13,7 +13,7 @@ On Spine's live 2-CPU runner, `cookbook-check` + `cookbook-unit` took 107.9 s ag
 ## What changed
 
 - `package.json`: updated `scripts.test` to run `node --test --test-concurrency=4` so 2-CPU runners do not serialize test files to concurrency 1.
-- `scripts/stack-updates-inventory.test.mjs` (2.38 s -> 0.73 s): ran independent `direct` and `readInstalled` probes in parallel via `Promise.all`; tightened timeout probes (`300 ms -> 150 ms`, child-tree timeout `1500 ms -> 350 ms`) and `gone()` poll interval (`50 ms -> 15 ms`, up to 130 tries).
+- `scripts/stack-updates-inventory.test.mjs` (2.38 s -> ~1.3 s): ran independent `direct` and `readInstalled` probes in parallel via `Promise.all`; tightened timeout probes (`300 ms -> 150 ms`, child-tree timeout `1500 ms -> 1000 ms`) and `gone()` poll interval (`50 ms -> 15 ms`, up to 130 tries).
 - `scripts/stack-updates-notice.test.mjs` (2.14 s -> ~1.6 s): ran independent `ok` and `hung` `runChild` calls in parallel; replaced unconditional 500 ms post-kill sleep with a 10 ms `waitGone` poll loop; used `sleep 60` grandchild on POSIX while keeping the 1500 ms timeout margin on all platforms.
 - `scripts/model-budget.test.mjs` (2.13 s -> 1.39 s): converted `runHook`, `runGate`, and `SCRIPT` CLI calls to async `spawn` (with `child.stdin` `EPIPE` handling) and ran independent hook/gate/CLI tests with `{ concurrency: 4 }` plus `Promise.all` for read-only/isolated invocations (keeping shared-home CLI and hook writes sequential).
 - `scripts/pre-read.test.mjs` (1.51 s -> 0.36 s): changed unbroken filler strings in `bulk()`/`line()` and the large-file truncation test (`"z ".repeat(449) + "zz"`, same 93/900-char line lengths) to avoid quadratic backtracking in `redactLine`'s base64 regex; made the corrupted-cache test target the newly written `"changed"` cache entry deterministically instead of `readdirSync(cache)[0]`.
@@ -62,5 +62,5 @@ All test runs executed in 2-vCPU Depot `small` sandboxes (Node v24.23.0, `os.ava
 
 - Coordinating thread: `mcp:launch:0d49594449289adf4ccf5359f9617bb2c7c59cea217a25e5a87c609c1232c71a` (owner approval 14 December 2026).
 - Depot 2-vCPU baseline sandboxes: `9q6vnb4l73t62bc` (23.39 s), `rrv7wj8pcg0btzp` (22.86 s default; 13.94 s `-c2`; 11.22 s `-c4`), `148vbdfpgxldldv` (49-file per-file profile, 21.84 s serial sum).
-- Depot 2-vCPU post-edit verification sandboxes: `1jnzq4bpxbcn2lz` (initial PR head `ba68568`), `cw5zk1lkpd4flkk` (`worktree-roundtrip.test.mjs`), and `gn8vgjtxngkhk0b` (post-review fix head: `CI=true npm test` 9.65 s / 10.87 s; full `npm test` with Gitleaks 14.33 s; `strace`: `tmp_exec_count=0`, `ws_write_count=0`).
+- Depot 2-vCPU post-edit verification sandboxes: `1jnzq4bpxbcn2lz` (initial PR head `ba68568`), `cw5zk1lkpd4flkk` (`worktree-roundtrip.test.mjs`), `gn8vgjtxngkhk0b` (post-review fix head `78f703f`: `CI=true npm test` 9.65 s / 10.87 s; full `npm test` with Gitleaks 14.33 s; `strace`: `tmp_exec_count=0`, `ws_write_count=0`), and `xnghnndt5nqz0sp` (final polish head: `CI=true npm test` **8.14 s**, `1062/1062` pass).
 - Post-merge release log: `~/.local/share/claude-cookbook/evidence/release-2026-12-14-fast-unit-tests.log`.

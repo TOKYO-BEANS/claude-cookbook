@@ -532,7 +532,7 @@ test("defaultRun: a launcher that times out takes the program it started with it
   const h = tempHome();
   const pidFile = join(h, "started.pid");
   // The launcher starts a program of its own and waits for it, as a keyed CLI's launcher does.
-  const r = await defaultRun(["/bin/sh", "-c", 'sleep 60 &\necho $! > "$1"\nwait\n', "tool", pidFile], { home: h, timeoutMs: 350 });
+  const r = await defaultRun(["/bin/sh", "-c", 'sleep 60 &\necho $! > "$1"\nwait\n', "tool", pidFile], { home: h, timeoutMs: 1000 });
   assert.equal(r.timedOut, true);
   assert.ok(existsSync(pidFile), "the launcher started its program before the timeout");
   const pid = Number(readText(pidFile, "utf8").trim());
