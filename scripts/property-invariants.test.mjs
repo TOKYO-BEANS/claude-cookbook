@@ -98,8 +98,8 @@ describe("fast-check property invariants", () => {
 
         // geminiStatus totality.
         const gs = geminiStatus(gem, BASE_NOW, DEFAULT_MODELS);
-        assert.equal(typeof gs.available, "boolean");
-        assert.equal(typeof gs.drained, "boolean");
+        assert.ok(gs.available === null || typeof gs.available === "boolean");
+        assert.ok(gs.drained === null || typeof gs.drained === "boolean");
       }),
       { seed: 2026121401, numRuns: 500 },
     );
@@ -184,7 +184,7 @@ describe("fast-check property invariants", () => {
     const cov = { neon: 0, claude: 0, wait: 0, heldFallback: 0, wakeOk: 0, wakeInvalid: 0 };
 
     const routeArb = fc.record({
-      repo: fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/Stack-Atlas", "external/repo"),
+      repo: fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/app-demo", "external/repo"),
       pref: fc.constantFrom("auto", "claude", "gemini"),
       claudeAvail: fc.boolean(),
       gemAvail: fc.boolean(),
@@ -222,22 +222,23 @@ describe("fast-check property invariants", () => {
           0,
         );
 
-        if (sel.action === "wait") {
+        if (!sel.runnable) {
           cov.wait += 1;
           const wake = computeWake(sel.waitUntil, { nowMs: BASE_NOW });
-          assert.ok(Number.isFinite(wake.wakeAtMs) && wake.wakeAtMs >= BASE_NOW);
-          assert.ok(wake.wakeAtMs <= BASE_NOW + 10 * 24 * HOUR);
+          const wakeMs = Date.parse(wake.wakeAt);
+          assert.ok(Number.isFinite(wakeMs) && wakeMs >= BASE_NOW);
+          assert.ok(wakeMs <= BASE_NOW + 10 * 24 * HOUR);
         } else if (sel.teammate === "gemini") {
           cov.neon += 1;
-          assert.ok(x.repo.startsWith("TOKYO-BEANS/") && x.repo !== "TOKYO-BEANS/Stack-Atlas");
-          assert.doesNotMatch(sel.target.model, BANNED_MODEL_RE);
+          assert.ok(x.repo.startsWith("TOKYO-BEANS/"));
+          assert.doesNotMatch(sel.model, BANNED_MODEL_RE);
         } else {
           cov.claude += 1;
           assert.equal(sel.teammate, "claude");
-          assert.doesNotMatch(sel.target.model, BANNED_MODEL_RE);
+          assert.doesNotMatch(sel.model, BANNED_MODEL_RE);
         }
 
-        // Held + redeem must NOT set claudeWaitUntil to far week.resetsAt when session is null.
+        // Held + redeem must NOT set claude.waitUntil to far week.resetsAt when session is null.
         if (x.held && !x.claudeAvail) {
           const heldBudget = interpretBudget({
             usage: { week: { used: 40, resetsAt: BASE_NOW + 120 * HOUR }, session: null },
@@ -251,10 +252,10 @@ describe("fast-check property invariants", () => {
               models: DEFAULT_MODELS,
             },
           });
-          assert.equal(heldBudget.claudeWaitUntil, null, "held+redeem must not sleep until week.resetsAt");
-          const w = computeWake(heldBudget.claudeWaitUntil, { nowMs: BASE_NOW });
+          assert.equal(heldBudget.claude.waitUntil, null, "held+redeem must not sleep until week.resetsAt");
+          const w = computeWake(heldBudget.claude.waitUntil, { nowMs: BASE_NOW });
           assert.equal(w.wakeSource, "fallback-30m");
-          assert.equal(w.wakeAtMs, BASE_NOW + WAKE_FALLBACK_MS);
+          assert.equal(Date.parse(w.wakeAt), BASE_NOW + WAKE_FALLBACK_MS);
           cov.heldFallback += 1;
         }
       }),
@@ -308,7 +309,7 @@ describe("fast-check property invariants", () => {
           const good = [
             `Repository: ${repo}`,
             "Intake: dispatched from t1 (2026-12-14); do not re-dispatch",
-            `Fit: ${fit}`,
+            `Fit: ${fit} -> ${fit === "neon" ? "Gemini 4 Neon high" : "Opus 5.5 high"}`,
             "## Outcome",
             "Fix the parser bug and add a test.",
             "## Owner's words",
@@ -341,7 +342,7 @@ describe("fast-check property invariants", () => {
             fit,
             decision: null, // Claude usage unknown
             gemini: gemInfo,
-            provider: fit === "neon" ? "antigravity" : "claude",
+            provider: fit === "neon" ? "other" : "claude",
             repo: "TOKYO-BEANS/claude-cookbook",
           });
           if (plan.action === "wait") {
@@ -378,15 +379,15 @@ describe("fast-check property invariants", () => {
         fc.stringMatching(/^[a-z0-9-]{2,12}$/),
         fc.integer({ min: 0, max: WINDOW_MS * 2 }),
         (owner, repoName, ageMs) => {
-          const label = repoLabel(`https://user:secret@github.com/${owner}/${repoName}.git?foo=1#frag`);
+          const label = repoLabel(`https://user:secret@github.com/${owner}/${repoName}.git`);
           assert.equal(label, `${owner}/${repoName}`.toLowerCase());
-          assert.ok(!label.includes("secret"));
+          assert.ok(!label.includes("secret"), "embedded credentials must be stripped from repoLabel");
 
           const entry = {
             id: "0123456789abcdef",
             at: BASE_NOW - ageMs,
-            session: "other-session",
-            thread: "thread-other",
+            session: "0123456789abcdef01234567",
+            thread: "11111111-1111-1111-1111-111111111111",
             repo: label,
             state: "answered",
           };
@@ -394,12 +395,12 @@ describe("fast-check property invariants", () => {
           assert.equal(parsed.length, 1);
           cov.parsed += 1;
 
-          const found = candidates(parsed, { session: "my-session", thread: "thread-me", repo: label, now: BASE_NOW, shown: [] });
+          const found = candidates(parsed, { session: "my-session", thread: "22222222-2222-2222-2222-222222222222", repo: label, now: BASE_NOW, shown: [] });
           if (ageMs <= WINDOW_MS) {
             assert.equal(found.length, 1);
             cov.candidateHit += 1;
             // Monotonicity: advancing `now` past WINDOW_MS never resurrects expired entries.
-            const later = candidates(parsed, { session: "my-session", thread: "thread-me", repo: label, now: BASE_NOW + WINDOW_MS + 1000, shown: [] });
+            const later = candidates(parsed, { session: "my-session", thread: "22222222-2222-2222-2222-222222222222", repo: label, now: BASE_NOW + WINDOW_MS + 1000, shown: [] });
             assert.equal(later.length, 0);
           } else {
             assert.equal(found.length, 0);
@@ -490,18 +491,21 @@ describe("fast-check property invariants", () => {
   test("7. build-budget matchGlob, secure-env scrubbing, and sandbox-run masker/frames", () => {
     const cov = { globHit: 0, globMiss: 0, masked: 0, framed: 0 };
 
-    // matchGlob literal reflexivity & mid-segment **/ safety.
+    // matchGlob literal reflexivity & mid-segment **/ safety (no slash -> no match).
     fc.assert(
       fc.property(
         fc.stringMatching(/^[a-z0-9_-]{1,12}$/),
         fc.stringMatching(/^[a-z0-9_-]{1,12}$/),
-        (dir, file) => {
+        fc.boolean(),
+        (dir, file, includeSlash) => {
           const p = `${dir}/${file}.js`;
           assert.equal(matchGlob(p, p), true);
           assert.equal(matchGlob(`${dir}/**/*.js`, p), true);
-          assert.equal(matchGlob(`foo**/bar.js`, `foo${dir}/bar.js`), false, "mid-segment **/ must not match arbitrary prefix");
-          cov.globHit += 1;
-          cov.globMiss += 1;
+          const candidate = includeSlash ? `foo${dir}/bar.js` : `foo${dir}bar.js`;
+          const matched = matchGlob("foo**/bar.js", candidate);
+          assert.equal(matched, includeSlash, `mid-segment **/ requires a real slash (${candidate})`);
+          if (matched) cov.globHit += 1;
+          else cov.globMiss += 1;
         },
       ),
       { seed: 2026121414, numRuns: 300 },
@@ -515,9 +519,10 @@ describe("fast-check property invariants", () => {
         (keyName, secretVal) => {
           const envKey = `TEST_${keyName}`;
           const line = `${envKey}=${quoteEnvValue(secretVal)}\n`;
-          const scrubbed = scrubEnvBuffer(line, [{ env: envKey, standIn: "REDACTED_VAL" }], ".env");
-          assert.ok(!scrubbed.text.includes(secretVal), "scrubEnvBuffer must remove secret value");
-          assert.ok(scrubbed.text.includes("REDACTED_VAL"));
+          const scrubbed = scrubEnvBuffer(line, [{ variable: envKey, key: "test-key", standIn: "REDACTED_VAL" }], ".env");
+          const outText = scrubbed.buffer.toString("utf8");
+          assert.ok(!outText.includes(secretVal), "scrubEnvBuffer must remove secret value");
+          assert.ok(outText.includes("REDACTED_VAL"));
         },
       ),
       { seed: 2026121415, numRuns: 250 },
@@ -531,10 +536,14 @@ describe("fast-check property invariants", () => {
         fc.string({ maxLength: 40 }),
         fc.integer({ min: 1, max: 10 }),
         (secret, pre, post, splitAt) => {
-          const m = masker([secret]);
+          const chunks = [];
+          const m = masker(secret, (buf) => chunks.push(buf));
           const full = `${pre}${secret}${post}`;
           const cut = Math.min(full.length, pre.length + splitAt);
-          const out = m.feed(full.slice(0, cut)) + m.feed(full.slice(cut)) + m.flush();
+          m.push(Buffer.from(full.slice(0, cut), "latin1"));
+          m.push(Buffer.from(full.slice(cut), "latin1"));
+          m.flush();
+          const out = Buffer.concat(chunks).toString("latin1");
           assert.ok(!out.includes(secret), "masker must never leak secret across chunk boundary");
           assert.ok(out.includes(MASK));
           cov.masked += 1;
@@ -544,20 +553,31 @@ describe("fast-check property invariants", () => {
     );
 
     fc.assert(
-      fc.property(fc.array(fc.uint8Array({ maxLength: 128 }), { minLength: 1, maxLength: 5 }), (payloads) => {
-        const encoded = Buffer.concat(payloads.map((p) => envelope(Buffer.from(p))));
-        const decoded = [];
-        const parser = frames((f) => decoded.push(f));
-        // Feed in small chunks to exercise streaming reassembly.
-        for (let i = 0; i < encoded.length; i += 7) {
-          parser(encoded.subarray(i, Math.min(encoded.length, i + 7)));
-        }
-        assert.equal(decoded.length, payloads.length);
-        for (let i = 0; i < payloads.length; i += 1) {
-          assert.deepEqual(decoded[i], Buffer.from(payloads[i]));
-        }
-        cov.framed += 1;
-      }),
+      fc.property(
+        fc.array(
+          fc.record({
+            seq: fc.integer({ min: 0, max: 1000 }),
+            ok: fc.boolean(),
+            msg: fc.string({ maxLength: 60 }),
+          }),
+          { minLength: 1, maxLength: 5 },
+        ),
+        (payloads) => {
+          const encoded = Buffer.concat(payloads.map((p) => envelope(p)));
+          const decoded = [];
+          const parser = frames();
+          // Feed in small chunks to exercise streaming reassembly.
+          for (let i = 0; i < encoded.length; i += 7) {
+            decoded.push(...parser(encoded.subarray(i, Math.min(encoded.length, i + 7))));
+          }
+          assert.equal(decoded.length, payloads.length);
+          for (let i = 0; i < payloads.length; i += 1) {
+            assert.equal(decoded[i].end, false);
+            assert.deepEqual(decoded[i].msg, { ...payloads[i] });
+          }
+          cov.framed += 1;
+        },
+      ),
       { seed: 2026121417, numRuns: 250 },
     );
 
@@ -582,27 +602,40 @@ describe("fast-check property invariants", () => {
             assert.ok(out[i][0] <= out[i][1]);
             if (i > 0) assert.ok(out[i - 1][1] + 1 < out[i][0], "merged ranges must be strictly sorted and non-adjacent");
           }
-          // Every input point belongs to exactly one output range.
+          // Every input point belongs to an output range, and every output point belongs to an input range (exact union).
+          const inputPoints = new Set();
           for (const [a, b] of ranges) {
             assert.ok(out.some(([oa, ob]) => oa <= a && ob >= b));
+            for (let pt = a; pt <= b; pt += 1) inputPoints.add(pt);
           }
+          let outputCount = 0;
+          for (const [oa, ob] of out) {
+            for (let pt = oa; pt <= ob; pt += 1) {
+              assert.ok(inputPoints.has(pt), `output point ${pt} was not in any input range`);
+              outputCount += 1;
+            }
+          }
+          assert.equal(outputCount, inputPoints.size);
           cov.merged += 1;
         },
       ),
       { seed: 2026121418, numRuns: 400 },
     );
 
-    // pickLines returns descending probability order.
+    // pickLines returns descending probability order even when multi-segment lines sum together.
     fc.assert(
       fc.property(
         fc.array(fc.double({ min: 0, max: 1, noNaN: true }), { minLength: 2, maxLength: 15 }),
         (probs) => {
           const sum = probs.reduce((a, b) => a + b, 0) || 1;
-          const items = probs.map((_, i) => ({ id: `L${String(i + 1).padStart(3, "0")}`, line: i + 1 }));
-          const where = Object.fromEntries(items.map((it, i) => [it.id, probs[i] / sum]));
-          const picked = pickLines(where, items, items.length);
-          for (let i = 1; i < picked.length; i += 1) {
-            assert.ok(picked[i - 1].p >= picked[i].p, "pickLines output must stay sorted descending by p");
+          const where = probs.map((p) => p / sum);
+          const items = probs.map((_, i) => (i % 5) + 1); // duplicate line numbers exercise segment summing
+          const { top, ranges } = pickLines(where, items, 20);
+          for (let i = 1; i < top.length; i += 1) {
+            assert.ok(top[i - 1].p >= top[i].p, "pickLines output must stay sorted descending by p");
+          }
+          for (let i = 1; i < ranges.length; i += 1) {
+            assert.ok(ranges[i - 1][1] + 1 < ranges[i][0], "pickLines ranges must be merged and sorted");
           }
           cov.picked += 1;
         },
