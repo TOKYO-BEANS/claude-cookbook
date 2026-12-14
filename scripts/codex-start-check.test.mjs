@@ -1119,6 +1119,17 @@ test("only registered linked worktrees under top-level .claude/worktrees ignored
     link(wt, join(s.checkout, "sneaky-link"));
     refused(check(s, {}, { sha, origin }), "differs");
   }
+
+  // 9. A directory symlink pointing to a parent of `.claude/worktrees` (`.claude`) is NOT skipped either.
+  {
+    const { s, sha, origin } = makeIgnoredScene(".gitignore", "ignored/\n.claude/worktrees/\n");
+    const wt = join(s.checkout, ".claude", "worktrees", "wt-parent-link");
+    git(s.checkout, "worktree", "add", "-q", "--detach", wt, "HEAD");
+    put(wt, "AGENTS.md", "unreviewed via parent symlink\n");
+    assert.equal(check(s, {}, { sha, origin }).start, true);
+    link(join(s.checkout, ".claude"), join(s.checkout, "sneaky-claude"));
+    refused(check(s, {}, { sha, origin }), "differs");
+  }
 });
 
 test("t3_thread_launch to Antigravity is allowed ONLY on this thread's own checked TOKYO-BEANS/* checkout", (t) => {

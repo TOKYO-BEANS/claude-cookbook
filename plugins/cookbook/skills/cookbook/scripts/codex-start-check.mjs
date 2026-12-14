@@ -403,10 +403,11 @@ function onDisk(top, inTime, canSkipWorktrees = () => false) {
           todo.push({ dir: target, rel: path, settings: inSettings }); // a folder that only looks like a link
           continue;
         }
-        // Do not skip directory symlinks that lead into `.git` or `.claude/worktrees`:
+        // Do not skip directory symlinks that lead into `.git`, into `.claude/worktrees`,
+        // or to a parent containing `.claude/worktrees` (e.g. `.claude` or checkout root):
         // registered worktrees under `.claude/worktrees` may be skipped under their real path,
-        // so a symlink into them must still be walked as outside (`rel: null`).
-        if (within(target, top) && !within(target, gitDir) && !within(target, worktreesDir)) continue;
+        // so any symlink reaching them must still be walked as outside (`rel: null`).
+        if (within(target, top) && !within(target, gitDir) && !within(target, worktreesDir) && !within(worktreesDir, target)) continue;
         if (seen.has(fold(target))) continue;
         seen.add(fold(target));
         todo.push({ dir: target, rel: null, settings: false });

@@ -86,7 +86,10 @@ test("npx and npm exec without --no/--no-install are denied; --no/--no-install a
     "npx --yes create-app foo",
     "npx --no --yes foo",
     "npm exec -- foo",
+    "npm x cowsay hi",
     "npm --prefix sub exec foo",
+    "pnpm dlx cowsay hi",
+    "yarn dlx cowsay hi",
     "env FOO=1 npx eslint .",
   ]) {
     assert.ok(denied(c), c);
@@ -124,4 +127,28 @@ test("absolute paths, wrappers, -- separators, and numeric/symbol pkill patterns
   // Numeric and symbol-only pkill patterns get a bracketed character so the suggestion does not self-kill.
   assert.match(reason("pkill -f 3000"), /'\[3\]000'/);
   assert.match(reason("pkill -f :8080"), /'\[:\]8080'|':\[8\]080'/);
+});
+
+test("review edge cases: npx -c/--call, env -S, pkill escapes and mixed alternatives, wrapper flags", () => {
+  for (const c of [
+    'npx -c "eslint ."',
+    'npx --call "eslint ."',
+    'npx --call=eslint',
+    "env -S 'npx cowsay'",
+    'env --split-string="npx cowsay"',
+    'env -S "FOO=1 npx cowsay"',
+    "time -p rm -rf dist",
+    "nice -n5 rm -rf dist",
+    "pkill -f '[a]bc|sleep 99'",
+    "pkill -f '([a]bc|sleep 99)'",
+    "pkill -f '\\bfoo'",
+  ]) assert.ok(denied(c), c);
+
+  // Mixed alternatives bracket the unbracketed branch; escaped regex letters are skipped.
+  assert.match(reason("pkill -f '[a]bc|sleep 99'"), /'\[a\]bc\|\[s\]leep 99'/);
+  assert.match(reason("pkill -f '\\bfoo'"), /'\\b\[f\]oo'/);
+
+  // Fully bracketed alternatives and `--no` on `npx -c` are allowed.
+  assert.ok(!denied("pkill -f '[a]bc|[s]leep 99'"));
+  assert.ok(!denied('npx --no -c "eslint ."'));
 });

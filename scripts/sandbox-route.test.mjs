@@ -237,3 +237,40 @@ test("the hook process lets unlisted folders run unless memory is short, and nev
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("wrapper edge cases: time -p, nice -n5, env -S, and env -C effective directory", () => {
+  assert.equal(kind(["time", "-p", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["command", "-p", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["exec", "-a", "runner", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["nice", "-n5", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["nice", "--", "npm", "test"])?.kind, "npm");
+  assert.equal(kind(["env", "-S", "npm test"])?.kind, "npm");
+  assert.equal(kind(["env", "--split-string=FOO=1 npm test"])?.kind, "npm");
+  assert.deepEqual(kind(["env", "--split-string=FOO=1 npm test"])?.env, ["FOO=1"]);
+
+  // env -C / --chdir must update the effective run directory so listed repos cannot be bypassed.
+  const runs = find('env -C /listed npm test', { cwd: "/unlisted", windows: false }).runs;
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].dir, "/listed");
+  const runsEq = find('env --chdir=/listed/sub npm --prefix pkg test', { cwd: "/unlisted", windows: false }).runs;
+  assert.equal(runsEq.length, 1);
+  assert.equal(runsEq[0].dir, "/listed/sub/pkg");
+  const runsShell = find('env -C /listed bash -c "npm test"', { cwd: "/unlisted", windows: false }).runs;
+  assert.equal(runsShell.length, 1);
+  assert.equal(runsShell[0].dir, "/listed");
+
+  // Full decide() check: cwd is unlisted, env -C targets listed repo -> denied & routed to sandbox.
+  const listedRepo = { top: "/listed", prefix: "", repo: "github.com/o/r", listed: true, deps: true, lock: true, requirements: false, semgrep: null };
+  const decision = decide({
+    input: { tool_name: "Bash", cwd: "/unlisted", tool_input: { command: "env -C /listed npm test" } },
+    deps: {
+      repo: (d) => (d === "/listed" ? listedRepo : null),
+      cwd: () => "/unlisted",
+      script: "sandbox-run.mjs",
+      home: "/home/user",
+      windows: false,
+      load: () => [],
+    },
+  });
+  assert.ok(decision?.hookSpecificOutput?.permissionDecision === "deny", "env -C into listed repo must be routed");
+});

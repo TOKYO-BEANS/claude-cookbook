@@ -452,6 +452,17 @@ test("one chat at a time has the list; a lock left behind or held too long never
   for (const n of readdirSync(sessions)) if (n !== mine) utimesSync(join(sessions, n), longAgo, longAgo);
   s.writeState("me", { shown: ["a", "b", "c"] });
   assert.deepEqual(readdirSync(sessions), [mine]);
+  // If fstat fails immediately after creating the lock file, the descriptor is closed and the
+  // orphaned lock file is removed so other chats are never blocked.
+  const brokenDir = mkdtempSync(join(tmpdir(), "owner-answers-fstat-"));
+  const broken = openStore({ OWNER_ANSWERS_DIR: brokenDir }, {
+    lockWaitMs: 40,
+    fstat: () => {
+      throw new Error("EIO");
+    },
+  });
+  assert.equal(broken.locked(() => "ran-without-lock"), "ran-without-lock");
+  assert.throws(() => readFileSync(join(brokenDir, "ledger.lock"), "utf8"), /ENOENT/, "lock file cleaned up when fstat throws");
 });
 
 test("the folder and its files are the owner's alone, whatever the system's default", { skip: process.platform === "win32" ? "Windows keeps its own access lists" : false }, () => {

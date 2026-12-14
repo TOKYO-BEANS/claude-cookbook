@@ -153,7 +153,7 @@ export function isLaptopHost({ home = homedir(), host = hostname(), readFile = r
 
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {}) {
+export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS, fstat = fstatSync } = {}) {
   const dir = env.OWNER_ANSWERS_DIR || join(homedir(), ".local", "share", "claude-cookbook", "owner-answers");
   const ledger = join(dir, "ledger.jsonl");
   const lock = join(dir, "ledger.lock");
@@ -266,10 +266,25 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS } = {})
       let lockIno = null;
       while (fd === null) {
         try {
-          fd = openSync(lock, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), OWNER_FILE);
-          const st = fstatSync(fd);
-          lockDev = st.dev;
-          lockIno = st.ino;
+          const opened = openSync(lock, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0), OWNER_FILE);
+          try {
+            const st = fstat(opened);
+            fd = opened;
+            lockDev = st.dev;
+            lockIno = st.ino;
+          } catch {
+            try {
+              closeSync(opened);
+            } catch {
+              // ignore
+            }
+            try {
+              unlinkSync(lock);
+            } catch {
+              // already gone
+            }
+            break;
+          }
         } catch (e) {
           if (e?.code !== "EEXIST") break;
           // Stale-lock cleanup is serialized under an exclusive recover lock and verifies
