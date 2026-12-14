@@ -131,6 +131,17 @@ test("a claim too large to read back is refused; the largest normal claim fits",
   assert.equal(parseClaim(io.files.get(fileName(A)).text).what.length, 300);
 });
 
+test("--areas and --file are read as --area and --files; giving both spellings is refused", () => {
+  const io = memory();
+  assert.equal(go(io, A, ["claim", "--repo", "o/r", "--areas", "a,b", "--file", "x.mjs", "--what", "w"]).code, 0);
+  const c = parseClaim(io.files.get(fileName(A)).text);
+  assert.deepEqual([c.areas, c.files], [["a", "b"], ["x.mjs"]]);
+  const both = go(io, A, ["claim", "--area", "a", "--areas", "b"]);
+  assert.equal(both.code, 1);
+  assert.match(both.out, /Give --area once/);
+  assert.deepEqual(parseClaim(io.files.get(fileName(A)).text).areas, ["a", "b"], "a refused call changes nothing");
+});
+
 test("wrong use is refused before the board is touched", () => {
   const io = memory();
   for (const [argv, env] of [

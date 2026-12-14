@@ -17,6 +17,7 @@
 - **Security review threads stop merge:**
   - GitHub security review (`github-advanced-security`; turned off 17 November 2026, [review-threads](review-threads.md)) writes findings as PR review threads.
   - No merge while ANY thread is open (head or older commit).
+  - Read threads by hand: `gh api --paginate repos/<owner>/<repo>/pulls/<n>/comments` ([review-threads](review-threads.md)); `gh pr view --json` has NO `reviewThreads` field (14 Dec 2026: refused in 24 sessions/week).
   - Closed ONLY by reply in that thread: `Fixed in <commit>` (later PR commit fixing it) OR `Owner's yes (<date>): <the owner's words>` (ONLY after owner said yes to that thread).
   - "With the owner" requires that yes: telling/asking owner, planned follow-up, or an answer leaves thread open.
   - NEVER resolve, dismiss, or hide a thread to get through. NEVER write either closing reply to get through.

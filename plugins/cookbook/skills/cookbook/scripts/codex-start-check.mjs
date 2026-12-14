@@ -3,10 +3,10 @@
 //
 //   node codex-start-check.mjs <repo> [<folder>]
 //
-// <repo> is the repository's name from the task, never read from the checkout. Codex loads
-// every AGENTS.md and AGENTS.override.md on its path by itself, and Antigravity/Gemini load
-// GEMINI.md, AGENTS.md, .gemini/, .agents/, .agent/, _agents/ and _agent/, so the answer is yes
-// only when every AGENTS.md, AGENTS.override.md, CLAUDE.md and GEMINI.md on disk, at any depth
+// <repo> is the repository's name from the task (plain, or TOKYO-BEANS/<name>), never read from
+// the checkout. Codex loads every AGENTS.md and AGENTS.override.md on its path by itself, and
+// Antigravity/Gemini load GEMINI.md, AGENTS.md, .gemini/, .agents/, .agent/, _agents/ and
+// _agent/, so the answer is yes only when every AGENTS.md, AGENTS.override.md, CLAUDE.md and GEMINI.md on disk, at any depth
 // outside registered linked worktrees under top-level `.claude/worktrees` (skipped only when
 // GitHub's head `.gitignore`/`.geminiignore`, matching disk, ignores `.claude/worktrees/`), and
 // in any spelling of the name, is byte for byte (line endings aside) the file at GitHub's default
@@ -436,7 +436,15 @@ function atHeadOf(json) {
   return { files, ignores };
 }
 
-function inner({ repo, checkout, home, gh, path, now, maxMs }) {
+// The check only ever reads TOKYO-BEANS/<repo>, so "TOKYO-BEANS/<repo>" (any case) names the
+// same repository: the owner part is dropped and the rest must still be a plain name. Weekly
+// lessons 14 Dec 2026: 36 Gemini sessions in a week passed the owner/name form and were refused.
+export function ownRepoName(repo) {
+  return typeof repo === "string" && /^tokyo-beans\//i.test(repo) ? repo.slice("TOKYO-BEANS/".length) : repo;
+}
+
+function inner({ repo: given, checkout, home, gh, path, now, maxMs }) {
+  const repo = ownRepoName(given);
   if (!plainRepoName(repo)) return no("name");
   if (typeof checkout !== "string" || checkout === "") return no("checkout");
   const top = topOf(checkout);
