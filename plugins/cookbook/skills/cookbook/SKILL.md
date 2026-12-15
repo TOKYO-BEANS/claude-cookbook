@@ -78,9 +78,9 @@ Each job has one owner and one fallback: find job -> prove owner connected in se
 | Web logins | **Proton Pass CLI**, vault "Claude" | owner signs in | [sign-ins](recipes/sign-ins.md) |
 | Keys and tokens | OS key store via `with-key.mjs` and `key-header.mjs` | — | [keys](recipes/keys.md) |
 | Owner's Proton mail | **Proton Mail Bridge** | web app | [proton-mail](recipes/proton-mail.md) |
-| Google Drive, Sheets, Docs, Calendar, Search Console, Analytics | **Google Workspace CLI** via `google` | OpenSEO for Search Console on connected project | [google](recipes/google.md) |
+| Google Drive, Sheets, Docs, Calendar, Search Console, Analytics | **Google Workspace CLI** via `google` | — | [google](recipes/google.md) |
 | Run off laptop: pre-push tests, long or parallel job | **Depot** sandboxes | Depot CI, repo's own checks | [sandboxes](recipes/sandboxes.md) |
-| Website SEO research | **OpenSEO** | Firecrawl scrape, one page | [seo](recipes/seo.md) |
+| Website SEO research | Search Console via **Google Workspace CLI** + **Firecrawl** | Firecrawl scrape, one page | [seo](recipes/seo.md) |
 | Connect new app or service | **Cookbook** first -> lightest route | — | [connecting](recipes/connecting.md) |
 | Office files; editing PDFs | bundled `docx`, `pdf`, `pptx`, `xlsx` skills | — | — |
 | **Keep healthy** | | | |

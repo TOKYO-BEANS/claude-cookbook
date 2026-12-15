@@ -2,7 +2,7 @@
 
 1 consent/account -> no re-login: `google` holds per-account grant & fetches short-lived access token per call (added 13 Nov 2026 as trial).
 
-- **Accounts:** `owner` (Drive, Docs, Sheets, Calendar, Search Console, Analytics read-only); `camilla` (Search Console & Analytics read-only ONLY). `google status` lists accounts & if each grant still works.
+- **Accounts:** `owner` (Drive, Docs, Sheets, Calendar, Search Console, Analytics read-only); `camilla` (Search Console & Analytics ONLY). Both accounts' Search Console grant is full `webmasters` scope (checked 15 Dec 2026), NOT `webmasters.readonly` -> read-only by rule only (see Privacy & writes). `google status` lists accounts & if each grant still works. SEO questions: [seo](seo.md).
 - **Any API:** `google api <account> <METHOD> <https://…googleapis.com/…> [json body]` prints status & response (4,000 chars def; `--max` overrides). Refuses non-`https` or non-`googleapis.com` URLs.
 - **Workspace CLI:** `google gws <account> <arguments>` (Drive/Sheets/Docs/Calendar), e.g. `google gws owner drive files list --params '{"pageSize":5}'` or `google gws owner schema drive.files.list`. gws 0.22.5 lists Workspace services ONLY. Search Console, Analytics & rest -> `google api`.
 - **Privacy & writes:** Ask before any write in either account & read only what task needs (because these are private Drive files, calendars & live site search data). Gmail is NOT connected & has no short scope name on purpose (because reading mailbox enables resetting every pw tied to it).
