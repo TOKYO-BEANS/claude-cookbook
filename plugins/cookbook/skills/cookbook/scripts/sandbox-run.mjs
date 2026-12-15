@@ -1,12 +1,21 @@
 #!/usr/bin/env node
-// The one route to a cloud sandbox for a job (recipes/sandboxes.md): a Depot sandbox, started
-// through Depot's Connect API with the key-store key `depot-org`. The script decides, not a
-// model: the limits below are numbers, and a job past them is the owner's to allow.
+// Sandbox runner for Cookbook jobs (recipes/sandboxes.md, recipes/vetting-sandbox.md):
+// - Untrusted third-party vetting (`--vet`, default `--backend spine`): routes to Spine's
+//   hardened local rootless vetting sandbox (`TOKYO-BEANS/spine`: `scripts/spine-vet-sandbox.mjs`
+//   -> `packages/runner/src/vetting-sandbox.ts`), enforcing `--network none`, `--read-only`,
+//   `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges`, `:ro /workspace`,
+//   FD-pinned staging, pre-run manifest/Gitleaks/OSV checks, and zero host secrets at USD 0/run.
+// - Depot Sandboxes (`--push`, plain runs, `--claude`, or explicit `--vet --backend depot`):
+//   kept strictly as warm backup until owner Stop #1 cancellation sign-off (review 17 Dec 2026),
+//   started through Depot's Connect API with the key-store key `depot-org`.
 //
 //   node sandbox-run.mjs [--type small|default|large] --timeout <seconds>
-//                        [--push <folder> | --vet <folder>] [--claude] -- <command> [arguments]
-//   node sandbox-run.mjs --list            the org's sandboxes that are not stopped
-//   node sandbox-run.mjs --stop <id>       stops one
+//                        [--push <folder> | --vet <folder> [--backend spine|depot]] [--claude]
+//                        [--published-at <iso8601> [--pkg-name <n>] [--pkg-version <v>]]
+//                        [--include-trivy] [--allow-install-scripts]
+//                        -- <command> [arguments]
+//   node sandbox-run.mjs --list            the org's Depot sandboxes that are not stopped
+//   node sandbox-run.mjs --stop <id>       stops one Depot sandbox
 //
 // - Every run gets its size, a timeout and none of the org's secrets: no CI secret, no
 //   variable, off the org's tailnet and without Depot Cache's credentials. The key stays in
@@ -43,9 +52,9 @@
 //   command did not run; otherwise the exit code is the command's own, 124 for a timeout.
 // - Runs take their place among this PC's runs first and ask Depot after, so runs that
 //   arrive together cannot each see room.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,6 +89,230 @@ export const UPLOAD_SECONDS = 120;
 export const WORK = "/home/runner/work";
 const SAY = "SANDBOX-RUN";
 
+// Primary untrusted `--vet` backend: Spine's hardened vetting sandbox (`vetting-sandbox.ts`).
+export const SPINE_VET_IMAGE =
+  "node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff";
+export const SPINE_VET_MAX_TIMEOUT = 3600;
+export const SPINE_VET_CONTAINER_USER = "65534:65534";
+export const SPINE_VET_LIMITS = Object.freeze({
+  small: Object.freeze({ cpus: "2", memory: "1g", pidsLimit: 256, tmpfsSize: "256m" }),
+  default: Object.freeze({ cpus: "4", memory: "2g", pidsLimit: 512, tmpfsSize: "256m" }),
+  large: Object.freeze({ cpus: "8", memory: "4g", pidsLimit: 1024, tmpfsSize: "512m" }),
+});
+export const SPINE_VET_SCRIPTS = Object.freeze([
+  join(homedir(), "work", "spine", "scripts", "spine-vet-sandbox.mjs"),
+  join(homedir(), "Desktop", "spine", "scripts", "spine-vet-sandbox.mjs"),
+]);
+export const SPINE_SHADOW_SOCKET = "/run/spine-shadow-runner/runner.sock";
+export const SPINE_SHADOW_SNAPSHOT_DIR = "/var/lib/spine-shadow-runner/snapshots";
+export const SPINE_SHADOW_POLICY = "/etc/spine/command-runner-shadow-policy.json";
+export const SPINE_SHADOW_VET_PROFILE = "vetting-sandbox";
+export const SPINE_ENV_ALLOWLIST = Object.freeze([
+  "PATH",
+  "HOME",
+  "XDG_RUNTIME_DIR",
+  "DOCKER_HOST",
+  "SPINE_COMMAND_RUNNER_SOCKET",
+  "SPINE_COMMAND_RUNNER_SNAPSHOT_DIR",
+  "SPINE_COMMAND_RUNNER_WORKSPACE_ROOT",
+  "SPINE_COMMAND_RUNNER_PROFILE",
+]);
+const SAFE_PKG_NAME_RE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
+const SAFE_VERSION_RE = /^[A-Za-z0-9._+-]{1,120}$/;
+const ISO_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const MAX_VET_CMD_BYTES = 2048;
+
+// Fixed static offline probe command executed inside Spine's rootless vetting container
+// (`--network none`, `--read-only`, `--user 65534:65534`, `--cap-drop ALL`, `/workspace:ro`).
+// Untrusted inputs arrive strictly via validated non-secret env vars (`VET_MODE`, `VET_PACKAGE`,
+// `VET_INSTALL_CMD`, `VET_START_CMD`), never shell-interpolated into this script.
+export const SPINE_VET_PROBE_SCRIPT = [
+  "node -e '",
+  'const fs=require("node:fs"),path=require("node:path"),cp=require("node:child_process");',
+  'const clean=(s,n=160)=>String(s||"").replace(/\\x1b\\[[0-9;?]*[ -/]*[@-~]/g,"").replace(/[^\\x20-\\x7e]+/g," ").trim().slice(0,n);',
+  'const mode=process.env.VET_MODE||"",pkg=process.env.VET_PACKAGE||"(command)",inst=process.env.VET_INSTALL_CMD||"",start=process.env.VET_START_CMD||"";',
+  'fs.mkdirSync("/tmp/vet-home",{recursive:true});',
+  'const env={PATH:process.env.PATH||"/usr/local/bin:/usr/bin:/bin",HOME:"/tmp/vet-home",NPM_CONFIG_CACHE:"/tmp/vet-home/.npm",LC_ALL:"C"};',
+  'const copyDir=(src,dst)=>{fs.mkdirSync(dst,{recursive:true});for(const e of fs.readdirSync(src,{withFileTypes:true})){if(e.name==="sandbox-probe.sh")continue;const s=path.join(src,e.name),d=path.join(dst,e.name);if(e.isDirectory())copyDir(s,d);else if(e.isSymbolicLink())fs.symlinkSync(fs.readlinkSync(s),d);else if(e.isFile()){fs.copyFileSync(s,d);fs.chmodSync(d,fs.statSync(s).mode&0o777);}}};',
+  'let ci=0,st="none",label="no command",out="";',
+  'if(mode==="pkg"){',
+  '  const pj=path.join("/workspace/node_modules",pkg,"package.json");',
+  '  if(!fs.existsSync(pj)){ci=1;label="no unpacked node_modules";}else{',
+  '    let bin="";try{const p=JSON.parse(fs.readFileSync(pj,"utf8"));const b=p.bin;const raw=typeof b==="string"?String(p.name||"").replace(/^@[^/]+\\//,""):b&&typeof b==="object"?Object.keys(b)[0]||"":"";if(/^[A-Za-z0-9._@+-]+$/.test(raw))bin=raw;}catch{}',
+  '    if(bin&&fs.existsSync(path.join("/workspace/node_modules/.bin",bin))){label=bin+" --version";const r=cp.spawnSync(path.join("/workspace/node_modules/.bin",bin),["--version"],{cwd:"/workspace",env,encoding:"utf8",timeout:30000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}',
+  '  }',
+  '}else if(mode==="cmd"){',
+  '  const work=inst==="true"?"/workspace":"/tmp/vet-work";',
+  '  if(work!=="/workspace")copyDir("/workspace",work);',
+  '  if(inst&&inst!=="true"){const r=cp.spawnSync("/bin/sh",["-c",inst],{cwd:work,env,encoding:"utf8",timeout:600000});ci=r.status===null?1:r.status;if(ci!==0)out=(r.stdout||"")+" "+(r.stderr||"");}',
+  '  if(ci===0&&start){label="start command";const r=cp.spawnSync("/bin/sh",["-c",start],{cwd:work,env,encoding:"utf8",timeout:60000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}',
+  '}else{process.exit(2);}',
+  'console.log(clean("SANDBOX "+pkg+" | Spine rootless (network=none, uid=65534) | node "+process.version+" | install exit "+ci+" | start exit "+st+" ("+label+")"));',
+  'console.log("SANDBOX network: none (enforced by Spine rootless container)");',
+  'console.log("SANDBOX files the outside code wrote outside /tmp: 0 (read-only rootfs and /workspace:ro)");',
+  'console.log("SANDBOX processes left running: 0 (container PID namespace destroyed on exit)");',
+  'console.log(clean("SANDBOX start output: "+out.split(/\\r?\\n/).slice(0,2).join(" ")));',
+  'process.exit(ci!==0?1:typeof st==="number"&&st!==0?st:0);',
+  "'",
+].join("");
+
+export function buildSanitizedSpineEnv(sourceEnv = process.env) {
+  const clean = Object.create(null);
+  if (!sourceEnv || typeof sourceEnv !== "object") return clean;
+  for (const key of SPINE_ENV_ALLOWLIST) {
+    const val = sourceEnv[key];
+    if (typeof val === "string" && val.trim() !== "" && !/[\r\n\0]/.test(val)) {
+      clean[key] = val;
+    }
+  }
+  if (!clean.PATH) clean.PATH = "/usr/local/bin:/usr/bin:/bin";
+  if (!clean.HOME) clean.HOME = homedir();
+  clean.LC_ALL = "C";
+  return clean;
+}
+
+export function parseVetProbeCommand(command) {
+  if (!Array.isArray(command) || command[0] !== "bash" || command[1] !== "sandbox-probe.sh") {
+    return { error: "--vet runs only the vetting probe: -- bash sandbox-probe.sh ..." };
+  }
+  const rest = command.slice(2);
+  if (rest.length === 0) return { error: "--vet probe requires a package name or --cmd <install> [<start>]" };
+  if (rest[0] === "--cmd") {
+    if (rest.length < 2 || rest.length > 3) return { error: "--vet probe --cmd takes <install command> [<start command>]" };
+    const installCmd = String(rest[1] ?? "");
+    const startCmd = rest.length === 3 ? String(rest[2] ?? "") : "";
+    if (!installCmd.trim() || /[\r\n\0]/.test(installCmd) || Buffer.byteLength(installCmd, "utf8") > MAX_VET_CMD_BYTES) {
+      return { error: "--vet probe --cmd install command must be a non-empty single-line string (<= 2048 bytes)" };
+    }
+    if (/[\r\n\0]/.test(startCmd) || Buffer.byteLength(startCmd, "utf8") > MAX_VET_CMD_BYTES) {
+      return { error: "--vet probe --cmd start command must be a single-line string (<= 2048 bytes)" };
+    }
+    return { kind: "cmd", installCmd, startCmd };
+  }
+  if (rest.length !== 1) return { error: "--vet probe takes one package name or --cmd <install> [<start>]" };
+  const pkg = String(rest[0] ?? "");
+  if (!SAFE_PKG_NAME_RE.test(pkg) || pkg.includes("..") || pkg.length > 214) {
+    return { error: `--vet probe package name '${oneLine(pkg)}' is invalid` };
+  }
+  return { kind: "pkg", pkg };
+}
+
+export function buildSpineVetArgs(run, dir, probe, opts = {}) {
+  const lim = SPINE_VET_LIMITS[run.type] ?? SPINE_VET_LIMITS.small;
+  const image = opts.image ?? SPINE_VET_IMAGE;
+  if (typeof image !== "string" || !/^[^\s@]+@sha256:[0-9a-f]{64}$/.test(image)) {
+    throw new Error("Spine vetting image must be digest-pinned (@sha256:<64 hex>)");
+  }
+  const args = [
+    "--target", dir,
+    "--image", image,
+    "--mode", opts.mode ?? "auto",
+    "--timeout", String(run.timeout),
+    "--memory", lim.memory,
+    "--cpus", lim.cpus,
+    "--pids-limit", String(lim.pidsLimit),
+    "--tmpfs-size", lim.tmpfsSize,
+  ];
+  if (opts.socketPath) {
+    args.push("--socket", opts.socketPath);
+    if (opts.snapshotDir) args.push("--snapshot-dir", opts.snapshotDir);
+    if (opts.profile) args.push("--profile", opts.profile);
+  }
+  if (probe.kind === "pkg") {
+    args.push("--env", "VET_MODE=pkg", "--env", `VET_PACKAGE=${probe.pkg}`);
+  } else {
+    args.push("--env", "VET_MODE=cmd", "--env", `VET_INSTALL_CMD=${probe.installCmd}`);
+    if (probe.startCmd) args.push("--env", `VET_START_CMD=${probe.startCmd}`);
+  }
+  if (run.publishedAt) {
+    args.push("--published-at", run.publishedAt);
+    if (run.pkgName) args.push("--pkg-name", run.pkgName);
+    else if (probe.kind === "pkg") args.push("--pkg-name", probe.pkg);
+    if (run.pkgVersion) args.push("--pkg-version", run.pkgVersion);
+  } else {
+    args.push("--no-publish-age");
+  }
+  if (run.includeTrivy) args.push("--include-trivy");
+  if (run.allowInstallScripts) args.push("--allow-install-scripts");
+  args.push("--json", "--", SPINE_VET_PROBE_SCRIPT);
+  return args;
+}
+
+export function validateSpineVetReport(report, exitCode) {
+  const code = typeof exitCode === "number" && Number.isInteger(exitCode) ? exitCode : null;
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    if (code === TIMED_OUT) return { ok: false, exitCode: TIMED_OUT, reason: "timed out" };
+    if (code === INTERRUPTED) return { ok: false, exitCode: INTERRUPTED, reason: "interrupted" };
+    return { ok: false, exitCode: NOT_STARTED, reason: "no result (Spine vetting sandbox produced no valid JSON report)" };
+  }
+  if (report.schemaVersion !== 1 || typeof report.verdict !== "string" || typeof report.exitCode !== "number") {
+    return { ok: false, exitCode: NOT_STARTED, reason: "no result (Spine vetting report has invalid schema)" };
+  }
+  const reasons = Array.isArray(report.reasons) ? report.reasons.map((r) => oneLine(r)).filter(Boolean) : [];
+  const detail = reasons.length > 0 ? reasons.slice(0, 5).join("; ") : oneLine(report.sandbox?.reason ?? "");
+
+  // Confirmed failures always take precedence and stop install (exit 1).
+  if (report.verdict === "fail" || code === 1 || report.exitCode === 1) {
+    return { ok: false, exitCode: 1, reason: detail || "Spine vetting failed" };
+  }
+  if (code === TIMED_OUT || report.exitCode === TIMED_OUT || report.sandbox?.timedOut === true) {
+    return { ok: false, exitCode: TIMED_OUT, reason: detail || "timed out" };
+  }
+  if (code === INTERRUPTED || report.exitCode === INTERRUPTED || report.sandbox?.aborted === true) {
+    return { ok: false, exitCode: INTERRUPTED, reason: detail || "interrupted" };
+  }
+  if (report.verdict === "no-result" || code === NOT_STARTED || report.exitCode === NOT_STARTED) {
+    return { ok: false, exitCode: NOT_STARTED, reason: detail || "no result (Spine vetting sandbox returned no-result)" };
+  }
+  if (report.verdict !== "pass") {
+    return { ok: false, exitCode: NOT_STARTED, reason: `no result (unexpected Spine vetting verdict '${oneLine(report.verdict)}')` };
+  }
+
+  // Defense-in-depth fail-closed checks on a claimed "pass" report.
+  const bad = [];
+  if (code !== 0 || report.exitCode !== 0) bad.push(`exit mismatch (proc=${String(code)}, report=${String(report.exitCode)})`);
+  if (report.preRun?.status !== "pass") bad.push(`preRun.status=${oneLine(report.preRun?.status)}`);
+  if (report.sandbox?.status !== "pass") bad.push(`sandbox.status=${oneLine(report.sandbox?.status)}`);
+  if (report.sandbox?.network !== false) bad.push("network was not disabled");
+  if (report.sandbox?.containerUser !== SPINE_VET_CONTAINER_USER) bad.push(`containerUser=${oneLine(report.sandbox?.containerUser)}`);
+  if (report.staging?.readOnlyMount !== true) bad.push("workspace was not mounted read-only");
+  if (report.sandbox?.timedOut !== false || report.sandbox?.aborted !== false) bad.push("run was timed out or aborted");
+  if (bad.length > 0) {
+    return { ok: false, exitCode: NOT_STARTED, reason: `no result (Spine vetting hardening invariant failed: ${bad.join(", ")})` };
+  }
+  return { ok: true, exitCode: 0, reason: "" };
+}
+
+export function resolveSpineVetScript(candidates = SPINE_VET_SCRIPTS) {
+  for (const candidate of candidates) {
+    try {
+      const st = lstatSync(candidate);
+      if (st.isFile() && !st.isSymbolicLink()) return realpathSync(candidate);
+    } catch { /* try next candidate */ }
+  }
+  return null;
+}
+
+export function detectSpineShadowVettingConfig({
+  socketPath = SPINE_SHADOW_SOCKET,
+  snapshotDir = SPINE_SHADOW_SNAPSHOT_DIR,
+  policyPath = SPINE_SHADOW_POLICY,
+  profile = SPINE_SHADOW_VET_PROFILE,
+} = {}) {
+  try {
+    const sockSt = lstatSync(socketPath);
+    if (sockSt.isSymbolicLink() || !sockSt.isSocket()) return null;
+    if (!statSync(snapshotDir).isDirectory()) return null;
+    const polSt = lstatSync(policyPath);
+    if (polSt.isSymbolicLink() || !polSt.isFile()) return null;
+    const parsed = JSON.parse(readFileSync(policyPath, "utf8"));
+    if (!parsed?.profiles || !Object.hasOwn(parsed.profiles, profile)) return null;
+    return { socketPath, snapshotDir, profile };
+  } catch {
+    return null;
+  }
+}
+
 const oneLine = (text) => String(text).replace(/[^\x20-\x7e]+/g, " ").trim().slice(0, 300);
 // The run's own cap is on its timeout; what it can take in all, its start and upload
 // included, is what a place holds, what the month's check counts and what the ledger writes
@@ -95,6 +328,12 @@ export function parseArgs(argv) {
     return { mode: "stop", id: argv[1] };
   }
   const out = { mode: "run", type: "default", timeout: null, push: null, vet: null, claude: false, command: [] };
+  let backend = null;
+  let publishedAt = null;
+  let pkgName = null;
+  let pkgVersion = null;
+  let includeTrivy = false;
+  let allowInstallScripts = false;
   const cut = argv.indexOf("--");
   const own = cut < 0 ? argv : argv.slice(0, cut);
   out.command = cut < 0 ? [] : argv.slice(cut + 1);
@@ -110,18 +349,63 @@ export function parseArgs(argv) {
       out.timeout = Number(v);
     } else if (a === "--claude") {
       out.claude = true;
+    } else if (a === "--backend") {
+      const v = value();
+      if (v !== "spine" && v !== "depot") return { error: "--backend is spine or depot" };
+      backend = v;
+    } else if (a === "--published-at") {
+      const v = value();
+      if (!v || !ISO_TZ_RE.test(v)) return { error: "--published-at requires an ISO-8601 timestamp with timezone (e.g. 2026-12-01T00:00:00Z)" };
+      publishedAt = v;
+    } else if (a === "--pkg-name") {
+      const v = value();
+      if (!v || !SAFE_PKG_NAME_RE.test(v) || v.includes("..")) return { error: "--pkg-name must be a valid package name" };
+      pkgName = v;
+    } else if (a === "--pkg-version") {
+      const v = value();
+      if (!v || !SAFE_VERSION_RE.test(v) || v.includes("..")) return { error: "--pkg-version must be a plain version string" };
+      pkgVersion = v;
+    } else if (a === "--include-trivy") {
+      includeTrivy = true;
+    } else if (a === "--allow-install-scripts") {
+      allowInstallScripts = true;
     } else if (a === "--push" || a === "--vet") {
       const v = value();
       if (!v) return { error: `${a} takes a folder` };
       out[a.slice(2)] = v;
-    } else return { error: `${oneLine(a)} is not an option of sandbox-run: size, timeout, upload and --claude are the only ones` };
+    } else return { error: `${oneLine(a)} is not an option of sandbox-run: size, timeout, upload, --backend and --claude are the only ones` };
   }
   if (out.push !== null && out.vet !== null) return { error: "--push and --vet do not go together" };
   if (out.claude && out.vet !== null) return { error: "--claude never goes with --vet: outside code gets no token" };
+  if (backend === "spine" && out.vet === null) {
+    return { error: "--backend spine is for --vet only; for own TOKYO-BEANS/* repos use Spine bin/spine-sandbox.mjs" };
+  }
+  const hasSpineVetFlag = publishedAt !== null || pkgName !== null || pkgVersion !== null || includeTrivy || allowInstallScripts;
+  if (hasSpineVetFlag && (out.vet === null || backend === "depot")) {
+    return { error: "--published-at, --pkg-name, --pkg-version, --include-trivy and --allow-install-scripts require --vet on the Spine backend" };
+  }
   if (out.timeout === null) return { error: "--timeout <seconds> is required" };
   if (out.command.length === 0) return { error: "a command is required after --" };
-  if (out.vet !== null && (out.command[0] !== "bash" || out.command[1] !== "sandbox-probe.sh")) {
-    return { error: "--vet runs only the vetting probe: -- bash sandbox-probe.sh ..." };
+  if (out.vet !== null) {
+    const resolvedBackend = backend ?? "spine";
+    if (out.command[0] !== "bash" || out.command[1] !== "sandbox-probe.sh") {
+      return { error: "--vet runs only the vetting probe: -- bash sandbox-probe.sh ..." };
+    }
+    if (resolvedBackend === "spine") {
+      if (out.timeout > SPINE_VET_MAX_TIMEOUT) {
+        return { error: `--vet on Spine takes a timeout of at most ${SPINE_VET_MAX_TIMEOUT} seconds` };
+      }
+      const probe = parseVetProbeCommand(out.command);
+      if (probe.error) return { error: probe.error };
+    }
+    out.backend = resolvedBackend;
+    if (publishedAt !== null) out.publishedAt = publishedAt;
+    if (pkgName !== null) out.pkgName = pkgName;
+    if (pkgVersion !== null) out.pkgVersion = pkgVersion;
+    if (includeTrivy) out.includeTrivy = true;
+    if (allowInstallScripts) out.allowInstallScripts = true;
+  } else if (backend !== null) {
+    out.backend = backend;
   }
   return out;
 }
@@ -628,6 +912,49 @@ const REAL = {
   scan,
   pack,
   vetFolder: (folder) => vetFolder(folder),
+  resolveSpineVetScript: () => resolveSpineVetScript(),
+  detectSpineShadowVettingConfig: () => detectSpineShadowVettingConfig(),
+  spineVet: (scriptPath, args, { env, signal } = {}) => new Promise((resolveRun) => {
+    const child = spawn(process.execPath, [scriptPath, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const outChunks = [];
+    const errChunks = [];
+    let totalOut = 0;
+    let totalErr = 0;
+    const cap = 4 * 1024 * 1024;
+    child.stdout.on("data", (d) => {
+      if (totalOut < cap) {
+        const take = d.subarray(0, cap - totalOut);
+        outChunks.push(take);
+        totalOut += take.length;
+      }
+    });
+    child.stderr.on("data", (d) => {
+      if (totalErr < cap) {
+        const take = d.subarray(0, cap - totalErr);
+        errChunks.push(take);
+        totalErr += take.length;
+      }
+    });
+    const onAbort = () => {
+      try { child.kill("SIGTERM"); } catch { /* already exited */ }
+    };
+    if (signal) {
+      if (signal.aborted) onAbort();
+      else signal.addEventListener("abort", onAbort, { once: true });
+    }
+    child.on("error", (err) => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolveRun({ exitCode: null, stdout: "", stderr: "", error: err });
+    });
+    child.on("close", (code) => {
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolveRun({
+        exitCode: code,
+        stdout: Buffer.concat(outChunks).toString("utf8"),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+      });
+    });
+  }),
   out: (stream, bytes) => (stream === "stdout" ? process.stdout : process.stderr).write(bytes),
   say: (line) => console.error(line),
   now: () => Date.now(),
@@ -671,6 +998,103 @@ async function ready(api, id, deps, signal, limitMs = READY_SECONDS * 1000) {
   }
 }
 
+async function runSpineVet(run, deps, stop) {
+  let dir;
+  try {
+    dir = deps.vetFolder(run.vet);
+  } catch (e) {
+    return stop(oneLine(e?.message ?? e));
+  }
+  const probe = parseVetProbeCommand(run.command);
+  if (probe.error) return stop(probe.error);
+
+  const resolver = deps.resolveSpineVetScript ?? resolveSpineVetScript;
+  const scriptPath = resolver();
+  if (!scriptPath) {
+    return stop("no result (Spine vetting sandbox CLI scripts/spine-vet-sandbox.mjs not found; warm backup until Stop #1: rerun with --backend depot)");
+  }
+
+  const shadowDetector = deps.detectSpineShadowVettingConfig ?? detectSpineShadowVettingConfig;
+  const env = buildSanitizedSpineEnv();
+  const shadow = !env.SPINE_COMMAND_RUNNER_SOCKET ? shadowDetector() : null;
+  let spineArgs;
+  try {
+    spineArgs = buildSpineVetArgs(run, dir, probe, shadow ?? {});
+  } catch (e) {
+    return stop(oneLine(e?.message ?? e));
+  }
+
+  const runId = `spinevet${randomUUID().replace(/-/g, "").slice(0, 8)}`;
+  const cut = new AbortController();
+  let interrupted = false;
+  const unhook = deps.onSignal(() => {
+    interrupted = true;
+    cut.abort();
+  });
+  const startedAt = deps.now();
+  try {
+    if (cut.signal.aborted) return stop("interrupted");
+    deps.say(`${SAY}: ${runId} started (Spine rootless vetting, ${run.type}, network=none, USD 0.0000)`);
+    const invoke = deps.spineVet ?? REAL.spineVet;
+    const res = await invoke(scriptPath, spineArgs, { env, signal: cut.signal });
+    if (res?.error) {
+      return stop(`no result (Spine vetting sandbox did not start: ${oneLine(res.error?.message ?? res.error)})`);
+    }
+    if (interrupted && res.exitCode !== 1) {
+      deps.say(`${SAY}: interrupted`);
+      return INTERRUPTED;
+    }
+    let report = null;
+    try {
+      report = JSON.parse(String(res.stdout ?? ""));
+    } catch {
+      report = null;
+    }
+    const verdict = validateSpineVetReport(report, res.exitCode);
+    const secs = ((deps.now() - startedAt) / 1000).toFixed(1);
+
+    if (report && typeof report.sandbox?.stdout === "string" && report.sandbox.stdout.length > 0) {
+      const safeOut = report.sandbox.stdout
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/[^\x09\x20-\x7e]+/g, " "))
+        .join("\n");
+      deps.out("stdout", Buffer.from(safeOut.endsWith("\n") ? safeOut : `${safeOut}\n`, "utf8"));
+    }
+    if (report?.preRun) {
+      const pre = report.preRun;
+      const ageNote = run.publishedAt ? `age=${oneLine(pre.age?.status)}` : "age=waived (no --published-at; caller enforces 24h rule)";
+      deps.out(
+        "stdout",
+        Buffer.from(
+          `SANDBOX spine pre-run (${oneLine(pre.status)}): ${ageNote}, manifest=${oneLine(pre.manifest?.status)}, gitleaks=${oneLine(pre.gitleaks?.status)} (findings=${Number(pre.gitleaks?.findingsCount ?? 0)}), osv=${oneLine(pre.osv?.status)} (scanned=${Number(pre.osv?.packagesScanned ?? 0)}, vulns=${Number(pre.osv?.vulnerabilitiesCount ?? 0)})${pre.trivy ? `, trivy=${oneLine(pre.trivy.status)}` : ""}\n`,
+          "utf8",
+        ),
+      );
+    }
+
+    if (verdict.ok) {
+      deps.say(`${SAY}: ${runId} stopped; ${secs} s on Spine rootless (network=none), USD 0.0000`);
+      return 0;
+    }
+    if (verdict.exitCode === TIMED_OUT) {
+      deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
+      return TIMED_OUT;
+    }
+    if (verdict.exitCode === INTERRUPTED) {
+      deps.say(`${SAY}: interrupted`);
+      return INTERRUPTED;
+    }
+    if (verdict.exitCode === NOT_STARTED) {
+      const errHint = !report && res.stderr ? `; ${oneLine(res.stderr)}` : "";
+      return stop(`${verdict.reason}${errHint} (warm backup until Stop #1: rerun with --backend depot)`);
+    }
+    deps.say(`${SAY}: ${runId} stopped; verdict=fail (${oneLine(verdict.reason)})`);
+    return verdict.exitCode;
+  } finally {
+    unhook();
+  }
+}
+
 export async function main(argv, deps = REAL) {
   const stop = (why) => {
     deps.say(`${SAY}: not started: ${why}`);
@@ -678,6 +1102,9 @@ export async function main(argv, deps = REAL) {
   };
   const run = parseArgs(argv);
   if (run.error) return stop(run.error);
+  if (run.mode === "run" && run.vet !== null && (run.backend ?? "spine") === "spine") {
+    return runSpineVet(run, deps, stop);
+  }
   let api;
   try {
     api = deps.api(await deps.key());

@@ -32,7 +32,20 @@ import { compareVersions } from "../plugins/cookbook/skills/stack-updates/script
 import { REASONS as APPLY_REASONS, decide as decideApply, levelOf } from "../plugins/cookbook/skills/stack-updates/scripts/lib/apply.mjs";
 import { matchGlob } from "../plugins/cookbook/skills/cookbook/scripts/build-budget.mjs";
 import { quoteEnvValue, scrubEnvBuffer } from "../plugins/cookbook/skills/cookbook/scripts/secure-env.mjs";
-import { MASK, envelope, frames, masker } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
+import {
+  MASK,
+  NOT_STARTED,
+  SPINE_VET_CONTAINER_USER,
+  SPINE_VET_IMAGE,
+  SPINE_VET_PROBE_SCRIPT,
+  buildSanitizedSpineEnv,
+  buildSpineVetArgs,
+  envelope,
+  frames,
+  masker,
+  parseVetProbeCommand,
+  validateSpineVetReport,
+} from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 import { mergeRanges, pickLines, redactLine } from "../plugins/cookbook/skills/cookbook/scripts/pre-read.mjs";
 import { maskText } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
 
@@ -668,6 +681,160 @@ describe("fast-check property invariants", () => {
 
     for (const [branch, count] of Object.entries(cov)) {
       assert.ok(count > 0, `redaction/ranges property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("9. sandbox-run Spine --vet invariants: no network, no host secrets, fail-closed report verification", () => {
+    const cov = { validPkg: 0, validCmd: 0, rejectedProbe: 0, envStripped: 0, reportPass: 0, reportBlocked: 0 };
+
+    // parseVetProbeCommand never throws and rejects control chars / traversal / shell metachars in package names.
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.stringMatching(/^[a-z0-9][a-z0-9._-]{0,20}$/),
+          fc.stringMatching(/^@[a-z0-9][a-z0-9._-]{0,10}\/[a-z0-9][a-z0-9._-]{0,12}$/),
+          fc.string({ maxLength: 40 }),
+        ),
+        (raw) => {
+          const r = parseVetProbeCommand(["bash", "sandbox-probe.sh", raw]);
+          if (r.error) {
+            cov.rejectedProbe += 1;
+          } else {
+            cov.validPkg += 1;
+            assert.equal(r.kind, "pkg");
+            assert.ok(!r.pkg.includes(".."));
+            assert.ok(!/[\r\n\0\s;&|`$]/.test(r.pkg));
+          }
+        },
+      ),
+      { seed: 2026121501, numRuns: 300 },
+    );
+
+    // buildSpineVetArgs NEVER emits --network, always pins @sha256: image, and passes fixed SPINE_VET_PROBE_SCRIPT.
+    fc.assert(
+      fc.property(
+        fc.constantFrom("small", "default", "large"),
+        fc.integer({ min: 1, max: 3600 }),
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        fc.stringMatching(/^[a-z0-9][a-z0-9-]{0,16}$/),
+        (type, timeout, isCmd, withAge, withTrivy, name) => {
+          const probe = isCmd
+            ? { kind: "cmd", installCmd: "true", startCmd: `./${name} --version` }
+            : { kind: "pkg", pkg: name };
+          if (isCmd) cov.validCmd += 1;
+          const run = {
+            type,
+            timeout,
+            ...(withAge ? { publishedAt: "2026-12-01T00:00:00Z" } : {}),
+            ...(withTrivy ? { includeTrivy: true } : {}),
+          };
+          const args = buildSpineVetArgs(run, "/home/u/.local/share/vetting/x/sandbox", probe);
+          assert.ok(!args.includes("--network"), "Spine --vet must NEVER opt in to container network");
+          assert.match(args[args.indexOf("--image") + 1], /@sha256:[0-9a-f]{64}$/);
+          assert.equal(args.at(-1), SPINE_VET_PROBE_SCRIPT);
+          assert.equal(args.includes("--published-at"), withAge);
+          assert.equal(args.includes("--no-publish-age"), !withAge);
+        },
+      ),
+      { seed: 2026121502, numRuns: 300 },
+    );
+
+    // buildSanitizedSpineEnv strips every secret-named host variable.
+    fc.assert(
+      fc.property(
+        fc.constantFrom("DEPOT_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "CUSTOM_SECRET"),
+        fc.stringMatching(/^[A-Za-z0-9_-]{12,32}$/),
+        (secretName, secretVal) => {
+          const clean = buildSanitizedSpineEnv({ PATH: "/usr/bin", HOME: "/home/u", [secretName]: secretVal });
+          assert.equal(Object.hasOwn(clean, secretName), false);
+          assert.ok(!Object.values(clean).includes(secretVal));
+          cov.envStripped += 1;
+        },
+      ),
+      { seed: 2026121503, numRuns: 200 },
+    );
+
+    // validateSpineVetReport passes ONLY when every hardening & status invariant holds simultaneously.
+    fc.assert(
+      fc.property(
+        fc.record({
+          verdict: fc.constantFrom("pass", "fail", "no-result"),
+          procExit: fc.constantFrom(0, 1, 75, 124, 130),
+          repExit: fc.constantFrom(0, 1, 75, 124, 130),
+          preStatus: fc.constantFrom("pass", "fail", "no-result"),
+          sbStatus: fc.constantFrom("pass", "fail", "no-result"),
+          network: fc.boolean(),
+          user: fc.constantFrom(SPINE_VET_CONTAINER_USER, "0:0", "1000:1000"),
+          ro: fc.boolean(),
+          timedOut: fc.boolean(),
+          aborted: fc.boolean(),
+        }),
+        (x) => {
+          const report = {
+            schemaVersion: 1,
+            verdict: x.verdict,
+            exitCode: x.repExit,
+            staging: { readOnlyMount: x.ro },
+            preRun: { status: x.preStatus },
+            sandbox: {
+              status: x.sbStatus,
+              image: SPINE_VET_IMAGE,
+              network: x.network,
+              containerUser: x.user,
+              timedOut: x.timedOut,
+              aborted: x.aborted,
+            },
+            reasons: [],
+          };
+          const res = validateSpineVetReport(report, x.procExit);
+          const allHold =
+            x.verdict === "pass" &&
+            x.procExit === 0 &&
+            x.repExit === 0 &&
+            x.preStatus === "pass" &&
+            x.sbStatus === "pass" &&
+            x.network === false &&
+            x.user === SPINE_VET_CONTAINER_USER &&
+            x.ro === true &&
+            x.timedOut === false &&
+            x.aborted === false;
+          assert.equal(res.ok, allHold, JSON.stringify({ x, res }));
+          if (res.ok) {
+            cov.reportPass += 1;
+            assert.equal(res.exitCode, 0);
+          } else {
+            cov.reportBlocked += 1;
+            assert.notEqual(res.exitCode, 0);
+            if (x.verdict === "fail" || x.procExit === 1 || x.repExit === 1) {
+              assert.equal(res.exitCode, 1);
+            }
+          }
+        },
+      ),
+      { seed: 2026121504, numRuns: 600 },
+    );
+
+    // Guarantee the allHold pass path itself is exercised deterministically too.
+    const good = validateSpineVetReport(
+      {
+        schemaVersion: 1,
+        verdict: "pass",
+        exitCode: 0,
+        staging: { readOnlyMount: true },
+        preRun: { status: "pass" },
+        sandbox: { status: "pass", network: false, containerUser: SPINE_VET_CONTAINER_USER, timedOut: false, aborted: false },
+        reasons: [],
+      },
+      0,
+    );
+    assert.equal(good.ok, true);
+    cov.reportPass += 1;
+    assert.equal(validateSpineVetReport(null, 0).exitCode, NOT_STARTED);
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `sandbox-run Spine --vet property branch "${branch}" had 0 hits`);
     }
   });
 });

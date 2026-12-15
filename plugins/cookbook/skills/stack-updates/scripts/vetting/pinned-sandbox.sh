@@ -2,11 +2,12 @@
 # The sandbox step of the vetting: pinned-vet.sh calls it after the three scanners.
 # Usage: pinned-sandbox.sh <install folder name> <npm package> <new version>
 #    or: pinned-sandbox.sh --cmd <name> <new version> "<start command>"
-# It sends only the vetted package.json and package-lock.json (public packages) and
-# sandbox-probe.sh to a new Depot sandbox through the Cookbook's sandbox-run.mjs (--vet),
-# where the package is installed WITH its install scripts and started once. The second form
-# (binary-vet.sh's step) sends the unpacked release in <name>-<version>/copy instead and runs
-# the start command in it. The sandbox gets
+# It sends only the vetted package.json and package-lock.json (plus pre-unpacked node_modules
+# when present, so Spine's offline --network none vetting container can execute the binary) and
+# sandbox-probe.sh through the Cookbook's sandbox-run.mjs (--vet, Spine rootless vetting sandbox
+# primary; Depot warm backup via --backend depot until owner Stop #1 decision, review 17 Dec 2026).
+# The second form (binary-vet.sh's step) sends the unpacked release in <name>-<version>/copy
+# instead and runs the start command in it. The sandbox gets
 # none of the org's secrets and is stopped when the command ends. The scanners read the
 # code; this shows what it does when it runs. This PC installs with --ignore-scripts,
 # so the run is a signal about the package, not a rehearsal of the install here.
@@ -41,6 +42,7 @@ if [ "$MODE" = cmd ]; then
   PROBE=(--cmd true "$START")
 else
   cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/"
+  [ -d "$V/lock/node_modules" ] && cp -a "$V/lock/node_modules" "$SB/node_modules"
   PROBE=("$PKG")
 fi
 cd "$V" || exit 1

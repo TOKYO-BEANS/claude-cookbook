@@ -11,7 +11,7 @@
 # source scan reads no binary: exit 128, no result) and the lockfiles in lock/, Trivy in
 # rootfs mode (fs mode reads no binary), Gitleaks on the unpacked copy. Each binary must have
 # packages read from it, or a lockfile in lock/ that OSV read, else the run exits 3. Last,
-# pinned-sandbox.sh --cmd starts the start command once in a Depot sandbox, in the copy.
+# pinned-sandbox.sh --cmd starts the start command once in the vetting sandbox (Spine primary via sandbox-run.mjs --vet; Depot warm backup), in the copy.
 # Nothing is executed on this PC and the install is not touched.
 set -uo pipefail
 NAME="${1:-}"; VER="${2:-}"; START="${3:-}"

@@ -969,4 +969,55 @@ test("a second run of the same release stops while the first holds the lock", { 
   assert.match(r.stdout, /VETTING: stopped, another run is vetting tool 2\.0\.0/);
   assert.equal(read("calls.txt"), "");
 });
+
+test("pinned-sandbox.sh accepts Spine vetting output and stages pre-unpacked lock/node_modules for offline --network none probes", { skip }, async () => {
+  const spineLog = [
+    "SANDBOX-RUN: spinevet1234abcd started (Spine rootless vetting, small, network=none, USD 0.0000)",
+    "SANDBOX some-cli | Spine rootless (network=none, uid=65534) | node v26.15.0 | install exit 0 | start exit 0 (some-cli --version)",
+    "SANDBOX network: none (enforced by Spine rootless container)",
+    "SANDBOX files the outside code wrote outside /tmp: 0 (read-only rootfs and /workspace:ro)",
+    "SANDBOX processes left running: 0 (container PID namespace destroyed on exit)",
+    "SANDBOX start output: some-cli 1.0.0",
+    "SANDBOX spine pre-run (pass): age=waived (no --published-at; caller enforces 24h rule), manifest=pass, gitleaks=pass (findings=0), osv=pass (scanned=1, vulns=0)",
+    "SANDBOX-RUN: spinevet1234abcd stopped; 0.6 s on Spine rootless (network=none), USD 0.0000",
+    "",
+  ].join("\n");
+  const root = mkdtempSync(path.join(tmpdir(), "step-spine-"));
+  try {
+    const v = path.join(root, "share", "vetting", "tool-1.0.0");
+    mkdirSync(path.join(v, "lock", "node_modules", "some-cli"), { recursive: true });
+    mkdirSync(path.join(root, "stub"));
+    writeFileSync(path.join(v, "lock", "package.json"), "{}\n");
+    writeFileSync(path.join(v, "lock", "package-lock.json"), "{}\n");
+    writeFileSync(path.join(v, "lock", "node_modules", "some-cli", "package.json"), '{"name":"some-cli"}\n');
+    writeFileSync(path.join(root, "run.log"), spineLog);
+    writeFileSync(
+      path.join(root, "stub", "sandbox-run.sh"),
+      'ls sandbox | sort | tr "\\n" " " > "$STUB_ROOT/pushed.txt"\ncat "$STUB_ROOT/run.log"\nexit 0\n',
+    );
+    const r = await spawnAsync(
+      bash,
+      [
+        "-c",
+        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="/usr/bin:/bin"; exec bash "$@"',
+        "step",
+        `${vetting}/pinned-sandbox.sh`,
+        "tool",
+        "some-cli",
+        "1.0.0",
+      ],
+      { cwd: root },
+    );
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.deepEqual(
+      readFileSync(path.join(root, "pushed.txt"), "utf8").trim().split(/\s+/).sort(),
+      ["node_modules", "package-lock.json", "package.json", "sandbox-probe.sh"],
+    );
+    assert.match(r.stdout, /SANDBOX some-cli \| Spine rootless/);
+    assert.ok(!r.stdout.includes("may still be running"), r.stdout);
+    assert.ok(!r.stdout.includes("no result"), r.stdout);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 });

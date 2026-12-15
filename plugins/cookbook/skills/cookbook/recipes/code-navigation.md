@@ -4,7 +4,7 @@
   - ALWAYS run offline AST mode (`--code-only` or `update`) & set `GRAPHIFY_NO_CTA=1` (why: keeps runs offline, deterministic, & free of CTA noise/cloud prompts).
   - Serve existing `graphify-out/graph.json` via `graphify-mcp` only when an MCP reader needs it (`--graph <path>`).
   - NEVER run `graphify install` or any platform `install` subcommand (why: writes directly into agent/platform config dirs outside Cookbook control).
-  - Update: `uv tool install --exclude-newer <now minus 24 h> 'graphifyy[mcp]==<version>'` after 3 scans + Depot sandbox probe (`--vet`); verify w/ `GRAPHIFY_NO_CTA=1 graphify --version`.
+  - Update: `uv tool install --exclude-newer <now minus 24 h> 'graphifyy[mcp]==<version>'` after 3 scans + Spine vetting sandbox (`sandbox-run.mjs --vet`); verify w/ `GRAPHIFY_NO_CTA=1 graphify --version`.
 - **Warm backup until owner Stop #1 decision (review 17 Dec 2026) — Graphify Pro (hosted):** demoted to warm backup only by owner 15 Dec 2026 switch (ends ONLY on an explicit owner Stop #1 decision recorded in the Cookbook). **NEVER ask the owner to grant Graphify Pro access to any new repository.** When used as fallback on already-connected repos: compare `commitSha` w/ branch; semantic match may name a different symbol; empty caller list does NOT prove code is unused; unindexed changes (branch, local edits) -> `rg` & reading; `set_workspace` changes account-wide default & `remember` saves workspace-shared note -> use either ONLY on purpose; keep private data out of queries.
 - **Language servers (4 Claude Code plugins behind `LSP`):** query current checkout (def, refs, symbol type), incl. unindexed changes.
   - Proven 19 November 2026: TypeScript/JavaScript, Python (pyright), Go (gopls).
