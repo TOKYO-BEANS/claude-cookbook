@@ -152,7 +152,7 @@ export const SPINE_VET_PROBE_SCRIPT = [
   '  if(ci===0&&start){label="start command";const r=cp.spawnSync("/bin/sh",["-c",start],{cwd:work,env,encoding:"utf8",timeout:60000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}else if(ci===0){label="no result: no start command";}',
   '}else{process.exit(2);}',
   'const after=pids(),left=after&&before?after.filter((p)=>!beforeSet.has(p)&&p!==String(process.pid)).map((p)=>{try{return clean(fs.readFileSync("/proc/"+p+"/cmdline","utf8").replace(/\\0+/g," ")||("pid "+p));}catch{return "pid "+p;}}):null;',
-  'console.log(clean("SANDBOX "+pkg+" | Spine rootless (network=none, uid=65534) | node "+process.version+" | install exit "+ci+" | start exit "+st+" ("+label+")"));',
+  'console.log(clean("SANDBOX "+clean(pkg,52)+" | Spine rootless (network=none, uid=65534) | node "+process.version+" | install exit "+ci+" | start exit "+st+" ("+clean(label,38)+")",200));',
   'console.log("SANDBOX network: none (enforced by Spine --network none; packet capture not measured)");',
   'console.log("SANDBOX files outside /tmp: not measured (enforced read-only rootfs and /workspace:ro)");',
   'console.log("SANDBOX processes left running: "+(left===null?"not measured":String(left.length)));',
@@ -259,11 +259,34 @@ export function validateSpineVetReport(report, exitCode) {
 
   // Defense-in-depth isolation check whenever a container actually executed (`status !== "not-run"` and `backend !== "none"`):
   // an isolation violation means untrusted code ran without required isolation, even if it later timed out or returned no-result.
-  if (report.sandbox && report.sandbox.status !== "not-run" && report.sandbox.backend !== "none") {
-    const isolationBad = [];
-    if (report.sandbox.network !== false) isolationBad.push("network was not disabled");
-    if (report.sandbox.containerUser !== SPINE_VET_CONTAINER_USER) isolationBad.push(`containerUser=${oneLine(report.sandbox.containerUser)}`);
-    if (report.staging?.readOnlyMount !== true) isolationBad.push("workspace was not mounted read-only");
+  const checkIsolation = (sb, stg) => {
+    const issues = [];
+    if (sb?.network !== false) issues.push("network was not disabled");
+    if (sb?.containerUser !== SPINE_VET_CONTAINER_USER) issues.push(`containerUser=${oneLine(sb?.containerUser)}`);
+    if (stg?.readOnlyMount !== true) issues.push("workspace was not mounted read-only");
+    if (sb?.image !== SPINE_VET_IMAGE) issues.push(`image=${oneLine(sb?.image)}`);
+    if (sb?.backend === "docker") {
+      if (sb?.hardeningVerified !== true) issues.push("hardeningVerified was not true for docker backend");
+    } else if (sb?.backend === "remote") {
+      if (sb?.hardeningBoundary !== "remote-daemon-policy") issues.push(`hardeningBoundary=${oneLine(sb?.hardeningBoundary)}`);
+    } else {
+      issues.push(`backend=${oneLine(sb?.backend)}`);
+    }
+    return issues;
+  };
+  const containerRan = Boolean(
+    report.sandbox &&
+    report.sandbox.status !== "not-run" &&
+    report.sandbox.backend !== "none" &&
+    (
+      report.sandbox.hardeningBoundary !== "none" ||
+      report.sandbox.exitCode !== null ||
+      report.sandbox.timedOut === true ||
+      report.sandbox.aborted === true
+    ),
+  );
+  if (containerRan) {
+    const isolationBad = checkIsolation(report.sandbox, report.staging);
     if (isolationBad.length > 0) {
       return { ok: false, exitCode: 1, hardeningViolation: true, reason: `hardening contradiction (${isolationBad.join(", ")})` };
     }
@@ -287,10 +310,7 @@ export function validateSpineVetReport(report, exitCode) {
   }
 
   // Defense-in-depth fail-closed checks on a claimed "pass" report.
-  const isolationBad = [];
-  if (report.sandbox?.network !== false) isolationBad.push("network was not disabled");
-  if (report.sandbox?.containerUser !== SPINE_VET_CONTAINER_USER) isolationBad.push(`containerUser=${oneLine(report.sandbox?.containerUser)}`);
-  if (report.staging?.readOnlyMount !== true) isolationBad.push("workspace was not mounted read-only");
+  const isolationBad = checkIsolation(report.sandbox, report.staging);
   if (isolationBad.length > 0) {
     return { ok: false, exitCode: 1, hardeningViolation: true, reason: `hardening contradiction (${isolationBad.join(", ")})` };
   }
@@ -298,6 +318,7 @@ export function validateSpineVetReport(report, exitCode) {
   if (code !== 0 || report.exitCode !== 0) bad.push(`exit mismatch (proc=${String(code)}, report=${String(report.exitCode)})`);
   if (report.preRun?.status !== "pass") bad.push(`preRun.status=${oneLine(report.preRun?.status)}`);
   if (report.sandbox?.status !== "pass") bad.push(`sandbox.status=${oneLine(report.sandbox?.status)}`);
+  if (report.sandbox?.exitCode !== 0) bad.push(`sandbox.exitCode=${String(report.sandbox?.exitCode)}`);
   if (report.sandbox?.timedOut !== false || report.sandbox?.aborted !== false) bad.push("run was timed out or aborted");
   if (bad.length > 0) {
     return { ok: false, exitCode: NOT_STARTED, reason: `no result (Spine vetting report contradiction: ${bad.join(", ")})` };
@@ -1087,7 +1108,7 @@ async function runSpineVet(run, deps, stop) {
       }, deadlineMs);
     });
     const res = await Promise.race([invokePromise, deadlinePromise]);
-    if (why === "timeout" || res?.deadlineExceeded) {
+    if (why === "timeout" || (why !== "interrupted" && res?.deadlineExceeded)) {
       // Wait up to SPINE_VET_KILL_GRACE_MS for clean SIGTERM teardown; a SIGKILL-terminated CLI
       // could not run container cleanup, so warn that the container may still be running.
       const settled = await Promise.race([
@@ -1109,10 +1130,6 @@ async function runSpineVet(run, deps, stop) {
     if (res?.error) {
       return stop(`no result (Spine vetting sandbox did not start: ${oneLine(res.error?.message ?? res.error)})`);
     }
-    if (why === "interrupted") {
-      deps.say(`${SAY}: interrupted`);
-      return INTERRUPTED;
-    }
     let report = null;
     try {
       report = JSON.parse(String(res.stdout ?? ""));
@@ -1120,6 +1137,22 @@ async function runSpineVet(run, deps, stop) {
       report = null;
     }
     const verdict = validateSpineVetReport(report, res.exitCode);
+    if (why === "interrupted") {
+      if (verdict.hardeningViolation) {
+        deps.say(`${SAY}: ${runId} stopped; ${oneLine(verdict.reason)}: needs owner review`);
+        return 1;
+      }
+      if (report && report.verdict === "fail") {
+        deps.say(`${SAY}: ${runId} stopped; verdict=fail (${oneLine(verdict.reason)})`);
+        return 1;
+      }
+      if (res?.forceKilled || res?.signal === "SIGKILL" || res?.deadlineExceeded) {
+        deps.say(`${SAY}: interrupted; the Spine vetting container may still be running: check rootless docker ps -f label=spine.runner=1`);
+      } else {
+        deps.say(`${SAY}: interrupted`);
+      }
+      return INTERRUPTED;
+    }
     const secs = ((deps.now() - startedAt) / 1000).toFixed(1);
 
     if (report && typeof report.sandbox?.stdout === "string" && report.sandbox.stdout.length > 0) {

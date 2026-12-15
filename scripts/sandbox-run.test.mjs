@@ -1398,11 +1398,20 @@ test("validateSpineVetReport enforces fail-closed invariants on every verdict an
   assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "fail", exitCode: 1, reasons: ["gitleaks: 1 secret"] }), 1).exitCode, 1);
   // Confirmed fail overrides a bogus exit 0.
   assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "fail", exitCode: 1 }), 0).exitCode, 1);
+  // Remote backend with remote-daemon-policy passes cleanly.
+  assert.deepEqual(
+    validateSpineVetReport(makeSpineReport({ sandbox: { backend: "remote", hardeningVerified: false, hardeningBoundary: "remote-daemon-policy" } }), 0),
+    { ok: true, exitCode: 0, reason: "" },
+  );
   // Any broken isolation invariant on a claimed pass fails closed with exit 1 + hardeningViolation (needs owner review, never retryable NOT_STARTED).
   for (const broken of [
     makeSpineReport({ sandbox: { network: true } }),
     makeSpineReport({ sandbox: { containerUser: "0:0" } }),
     makeSpineReport({ staging: { readOnlyMount: false } }),
+    makeSpineReport({ sandbox: { image: "node:latest" } }),
+    makeSpineReport({ sandbox: { backend: "custom" } }),
+    makeSpineReport({ sandbox: { backend: "docker", hardeningVerified: false } }),
+    makeSpineReport({ sandbox: { backend: "remote", hardeningBoundary: "custom-executor" } }),
   ]) {
     const v = validateSpineVetReport(broken, 0);
     assert.equal(v.ok, false);
@@ -1418,10 +1427,24 @@ test("validateSpineVetReport enforces fail-closed invariants on every verdict an
   assert.equal(timedOutUnhardened.ok, false);
   assert.equal(timedOutUnhardened.exitCode, 1);
   assert.equal(timedOutUnhardened.hardeningViolation, true);
+  // Pre-launch setup failure (container never ran: hardeningBoundary="none", exitCode=null) is retryable NOT_STARTED (75), not a hardening contradiction.
+  const noSocket = validateSpineVetReport(
+    makeSpineReport({
+      verdict: "no-result",
+      exitCode: NOT_STARTED,
+      sandbox: { status: "no-result", backend: "docker", hardeningVerified: false, hardeningBoundary: "none", exitCode: null },
+      reasons: ["sandbox: rootless Docker socket not configured"],
+    }),
+    NOT_STARTED,
+  );
+  assert.equal(noSocket.ok, false);
+  assert.equal(noSocket.exitCode, NOT_STARTED);
+  assert.equal(noSocket.hardeningViolation, undefined);
   // Non-isolation report contradictions fail closed with NOT_STARTED (75).
   for (const broken of [
     makeSpineReport({ preRun: { status: "no-result" } }),
     makeSpineReport({ sandbox: { status: "no-result" } }),
+    makeSpineReport({ sandbox: { exitCode: 1 } }),
     makeSpineReport({ exitCode: 75 }),
   ]) {
     const v = validateSpineVetReport(broken, 0);
@@ -1501,7 +1524,37 @@ test("--vet primary Spine path: zero Depot calls, propagates pass/fail/no-result
     }),
   });
   assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], interruptWorld.deps), INTERRUPTED);
-  assert.match(interruptWorld.out.join("\n"), /SANDBOX-RUN: interrupted/);
+  assert.match(interruptWorld.out.join("\n"), /SANDBOX-RUN: interrupted$/);
+
+  // Interrupt escalated to SIGKILL warns that the container may still be running and returns 130.
+  let triggerSigkillInterrupt;
+  const sigkillInterruptWorld = world({
+    ...noDepot,
+    onSignal: (end) => { triggerSigkillInterrupt = end; return () => {}; },
+    spineVet: async (_script, _args, opts) => new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve({ exitCode: null, signal: "SIGKILL", forceKilled: true, stdout: "", stderr: "" }));
+      setImmediate(() => triggerSigkillInterrupt("interrupted"));
+    }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], sigkillInterruptWorld.deps), INTERRUPTED);
+  assert.match(sigkillInterruptWorld.out.join("\n"), /interrupted; the Spine vetting container may still be running/);
+
+  // Interrupt after a hardening violation report surfaces exit 1 (needs owner review) instead of masking it as 130.
+  let triggerHardeningInterrupt;
+  const hardeningInterruptWorld = world({
+    ...noDepot,
+    onSignal: (end) => { triggerHardeningInterrupt = end; return () => {}; },
+    spineVet: async (_script, _args, opts) => new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve({
+        exitCode: 130,
+        stdout: JSON.stringify(makeSpineReport({ verdict: "no-result", exitCode: 130, sandbox: { status: "no-result", network: true, aborted: true } })),
+        stderr: "",
+      }));
+      setImmediate(() => triggerHardeningInterrupt("interrupted"));
+    }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], hardeningInterruptWorld.deps), 1);
+  assert.match(hardeningInterruptWorld.out.join("\n"), /hardening contradiction \(network was not disabled\): needs owner review/);
 });
 
 test("resolveSpineVetScript ignores symlinks and missing paths; detectSpineShadowVettingConfig requires matching profile", { skip: process.platform === "win32" }, () => {
@@ -1541,6 +1594,19 @@ test("SPINE_VET_PROBE_SCRIPT fails closed (exit 3) when a package has no runnabl
     });
     assert.equal(noStart.status, 3, noStart.stdout + noStart.stderr);
     assert.match(noStart.stdout, /start exit none \(no result: no start command\)/);
+
+    // Long scoped package names must not truncate `| install exit ... | start exit ...` on the header line.
+    const longPkg = "@very-long-scope-name-for-testing/typescript-language-server-super-long-package-name";
+    mkdirSync(join(ws, "node_modules", longPkg), { recursive: true });
+    writeFileSync(join(ws, "node_modules", longPkg, "package.json"), JSON.stringify({ name: longPkg, version: "1.0.0" }));
+    const longRes = spawnSync(process.execPath, ["-e", body], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, VET_MODE: "pkg", VET_PACKAGE: longPkg },
+    });
+    assert.equal(longRes.status, 3, longRes.stdout + longRes.stderr);
+    const header = longRes.stdout.split("\n")[0];
+    assert.ok(header.length <= 200, `header exceeded 200 chars: ${header.length}`);
+    assert.match(header, /\| install exit 0 \| start exit none \(no result: no runnable bin\)$/);
   } finally {
     rmSync(ws, { recursive: true, force: true });
   }

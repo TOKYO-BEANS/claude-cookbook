@@ -758,24 +758,53 @@ describe("fast-check property invariants", () => {
 
     // validateSpineVetReport passes ONLY when every hardening & status invariant holds simultaneously.
     // Deliberately mix valid passing reports with mutated/random reports so the passing branch is genuinely exercised.
-    const validReportArb = fc.constant({
-      verdict: "pass",
-      procExit: 0,
-      repExit: 0,
-      preStatus: "pass",
-      sbStatus: "pass",
-      network: false,
-      user: SPINE_VET_CONTAINER_USER,
-      ro: true,
-      timedOut: false,
-      aborted: false,
-    });
+    const validReportArb = fc.constantFrom(
+      {
+        verdict: "pass",
+        procExit: 0,
+        repExit: 0,
+        preStatus: "pass",
+        sbStatus: "pass",
+        backend: "docker",
+        image: SPINE_VET_IMAGE,
+        hardeningVerified: true,
+        hardeningBoundary: "direct-docker-verified",
+        sbExit: 0,
+        network: false,
+        user: SPINE_VET_CONTAINER_USER,
+        ro: true,
+        timedOut: false,
+        aborted: false,
+      },
+      {
+        verdict: "pass",
+        procExit: 0,
+        repExit: 0,
+        preStatus: "pass",
+        sbStatus: "pass",
+        backend: "remote",
+        image: SPINE_VET_IMAGE,
+        hardeningVerified: false,
+        hardeningBoundary: "remote-daemon-policy",
+        sbExit: 0,
+        network: false,
+        user: SPINE_VET_CONTAINER_USER,
+        ro: true,
+        timedOut: false,
+        aborted: false,
+      },
+    );
     const randomReportArb = fc.record({
       verdict: fc.constantFrom("pass", "fail", "no-result"),
       procExit: fc.constantFrom(0, 1, 75, 124, 130),
       repExit: fc.constantFrom(0, 1, 75, 124, 130),
       preStatus: fc.constantFrom("pass", "fail", "no-result"),
       sbStatus: fc.constantFrom("pass", "fail", "no-result"),
+      backend: fc.constantFrom("docker", "remote", "custom"),
+      image: fc.constantFrom(SPINE_VET_IMAGE, "node:latest"),
+      hardeningVerified: fc.boolean(),
+      hardeningBoundary: fc.constantFrom("direct-docker-verified", "remote-daemon-policy", "custom-executor"),
+      sbExit: fc.constantFrom(0, 1, null),
       network: fc.boolean(),
       user: fc.constantFrom(SPINE_VET_CONTAINER_USER, "0:0", "1000:1000"),
       ro: fc.boolean(),
@@ -794,7 +823,11 @@ describe("fast-check property invariants", () => {
             preRun: { status: x.preStatus },
             sandbox: {
               status: x.sbStatus,
-              image: SPINE_VET_IMAGE,
+              backend: x.backend,
+              image: x.image,
+              hardeningVerified: x.hardeningVerified,
+              hardeningBoundary: x.hardeningBoundary,
+              exitCode: x.sbExit,
               network: x.network,
               containerUser: x.user,
               timedOut: x.timedOut,
@@ -803,12 +836,18 @@ describe("fast-check property invariants", () => {
             reasons: [],
           };
           const res = validateSpineVetReport(report, x.procExit);
+          const backendHardeningOk =
+            (x.backend === "docker" && x.hardeningVerified === true) ||
+            (x.backend === "remote" && x.hardeningBoundary === "remote-daemon-policy");
           const allHold =
             x.verdict === "pass" &&
             x.procExit === 0 &&
             x.repExit === 0 &&
             x.preStatus === "pass" &&
             x.sbStatus === "pass" &&
+            x.image === SPINE_VET_IMAGE &&
+            backendHardeningOk &&
+            x.sbExit === 0 &&
             x.network === false &&
             x.user === SPINE_VET_CONTAINER_USER &&
             x.ro === true &&
