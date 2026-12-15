@@ -42,7 +42,7 @@ const DENIED_PATH = /[\\/](\.ssh|\.gnupg|\.aws|\.kube|\.docker|\.config|keyrings
 // Credential shapes. Each is replaced by `<masked:name>`, after the part in its first
 // group when it has one (the flag or header that names the value stays readable). Every
 // pattern reads a text in one pass: no open-ended part stands before a fixed start.
-export const SECRET_PATTERNS = [
+const TOKEN_PATTERNS = [
   ["private-key", /-----BEGIN [A-Z ]{0,40}PRIVATE KEY-----(?:\s{0,4}[A-Za-z0-9+/=]{16,}){0,400}(?:\s{0,4}-----END [A-Z ]{0,40}PRIVATE KEY-----)?/g],
   ["anthropic-key", /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
   ["sk-key", /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,}/g],
@@ -55,13 +55,20 @@ export const SECRET_PATTERNS = [
   ["stripe-key", /\b[sr]k_(?:live|test)_[A-Za-z0-9]{20,}/g],
   ["sendgrid-key", /\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}/g],
   ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/g],
+  ["depot-token", /\bdepot_(?:org|user|proj|project)_[A-Za-z0-9_-]{20,}/g],
   ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
+];
+const HEADER_URL_PATTERNS = [
   ["authorization-header", /(\bAuthorization\s{0,3}[:=]\s{0,3}["']?(?:Basic|Bearer|Token|Digest|ApiKey)\s{1,4})[^\s"'<]{4,}/gi],
   ["bearer", /(\bBearer\s{1,4})[A-Za-z0-9._~+/-]{8,}=*/g],
   ["url-credentials", /(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]{0,20}:\/\/[^\s/:@"'<>]{1,200}:[^\s/@"'<>]{1,200}@/gi],
   ["user-and-password", /((?<=\s)(?:-u|--user)[ \t]{1,4}["']?)[^\s"':<]{1,80}:[^\s"']{1,200}/g],
-  ["flag-value", /((?<![A-Za-z0-9])--?[A-Za-z0-9-]{0,40}(?:key|token|secret|passw(?:or)?d|auth|credential)[A-Za-z0-9-]{0,40}(?:=|[ \t]{1,3})["']?)[^\s"'<-][^\s"']{7,}/gi],
 ];
+const FLAG_VALUE_PATTERN = [
+  "flag-value",
+  /((?<![A-Za-z0-9])--?[A-Za-z0-9-]{0,40}(?:key|token|secret|passw(?:or)?d|auth|credential)[A-Za-z0-9-]{0,40}(?:=|[ \t]{1,3})["']?)[^\s"'<-][^\s"']{7,}/gi,
+];
+export const SECRET_PATTERNS = [...TOKEN_PATTERNS, ...HEADER_URL_PATTERNS, FLAG_VALUE_PATTERN];
 // `name = value` where the name says it is a secret and the value is long and mixed.
 const ASSIGNED = /((?:api[_-]?key|secret|token|passw(?:or)?d|credential|[_-]key|\bkey|auth)[A-Za-z0-9_-]{0,40})(["']?\s{0,4}[:=]\s{0,4}["']?)([A-Za-z0-9+/_.=-]{16,})/gi;
 const mixed = (v) => /[0-9]/.test(v) && /[A-Za-z]/.test(v) && !/^[a-z]+(?:[._/-][a-z0-9]+)+$/.test(v);
@@ -84,14 +91,11 @@ const secretFlag = (v) => v.length <= 64 && /^--?[A-Za-z0-9-]+$/.test(v) && /(ke
 const plainUrl = (v) => /^https?:\/\/[^\s]{1,400}$/i.test(v);
 
 // Sound pre-filters split by pattern family so ordinary prose mentioning words like "secret"
-// never runs the 17 token/header/URL patterns, and clean strings exit in a single fast check.
-const TOKEN_PATTERNS = SECRET_PATTERNS.slice(0, 13);
-const HEADER_URL_PATTERNS = SECRET_PATTERNS.slice(13, 17);
-const FLAG_VALUE_PATTERN = SECRET_PATTERNS[17];
+// never runs the 18 token/header/URL patterns, and clean strings exit in a single fast check.
 const TOKEN_TEST = TOKEN_PATTERNS.map(([n, p]) => [n, new RegExp(p.source, p.flags.replace("g", ""))]);
 const HEADER_URL_TEST = HEADER_URL_PATTERNS.map(([n, p]) => [n, new RegExp(p.source, p.flags.replace("g", ""))]);
 const FLAG_VALUE_TEST = [FLAG_VALUE_PATTERN[0], new RegExp(FLAG_VALUE_PATTERN[1].source, FLAG_VALUE_PATTERN[1].flags.replace("g", ""))];
-const TOKEN_HINT = /-----BEGIN |sk-|gh[pousr]_|github_pat_|glpat-|hf_|AKIA|ASIA|xox[baprs]-|AIza|[sr]k_(?:live|test)_|SG\.|npm_|eyJ/;
+const TOKEN_HINT = /-----BEGIN |sk-|gh[pousr]_|github_pat_|glpat-|hf_|AKIA|ASIA|xox[baprs]-|AIza|[sr]k_(?:live|test)_|SG\.|npm_|depot_(?:org|user|proj|project)_|eyJ/;
 const HEADER_URL_HINT = /authorization|bearer|:\/\/|\s(?:-u|--user)[ \t]/i;
 const KEYWORD_HINT = /key|token|secret|passw|auth|credential/i;
 const LONG_TEST = /[A-Za-z0-9_+-]{20}/;

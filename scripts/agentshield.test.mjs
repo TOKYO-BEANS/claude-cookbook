@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compare, renderFindings } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/compare.mjs";
-import { buildCopy, checkCopy, maskOutput, maskText, redactJson, sanitizeText, shapesIn } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
+import { buildCopy, checkCopy, hasNamedSecretShape, maskOutput, maskText, redactJson, sanitizeText, shapesIn } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
 import { PINNED, networkIsCovered, scan, treeHash, verifyPin, writePin } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/scan.mjs";
 
 const FOLDER = fileURLToPath(new URL("../plugins/cookbook/skills/cookbook/scripts/agentshield/", import.meta.url));
@@ -115,6 +115,49 @@ test("maskText takes every credential shape out and leaves ordinary text alone",
   assert.deepEqual(shapesIn(plain), []);
 });
 
+test("maskText, shapesIn, hasNamedSecretShape, and checkCopy catch depot_project_* and sk-proj-* tokens", (t) => {
+  const depotCases = [
+    ["depot_project", "depot_" + "project_" + "a1B2c3D4e5F6g7H8i9J0k1L2"],
+    ["depot_org", "depot_" + "org_" + "a1B2c3D4e5F6g7H8i9J0k1L2"],
+    ["depot_user", "depot_" + "user_" + "a1B2c3D4e5F6g7H8i9J0k1L2"],
+    ["depot_proj", "depot_" + "proj_" + "a1B2c3D4e5F6g7H8i9J0k1L2"],
+  ];
+  const skProj = "sk-" + "proj-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4";
+
+  for (const [label, tok] of depotCases) {
+    const counts = {};
+    assert.equal(hasNamedSecretShape(`export DEPOT=${tok}`), true, `${label} named shape`);
+    assert.ok(shapesIn(`export DEPOT=${tok}`).includes("depot-token"), `${label} shapesIn`);
+    const out = maskText(`before ${tok} after`, counts);
+    assert.equal(out, "before <masked:depot-token> after", `${label} masked`);
+    assert.equal(counts["depot-token"], 1, `${label} count`);
+    assert.equal(hasNamedSecretShape(out), false, `${label} clean after mask`);
+    assert.deepEqual(shapesIn(out), [], `${label} no remaining shapes`);
+  }
+
+  const skCounts = {};
+  assert.equal(hasNamedSecretShape(`token ${skProj}`), true);
+  assert.ok(shapesIn(`token ${skProj}`).includes("sk-key"));
+  const maskedSk = maskText(`before ${skProj} after`, skCounts);
+  assert.equal(maskedSk, "before <masked:sk-key> after");
+  assert.equal(skCounts["sk-key"], 1);
+  assert.equal(hasNamedSecretShape(maskedSk), false);
+  assert.deepEqual(shapesIn(maskedSk), []);
+
+  const benign = "depot_project_short sk-proj-short normal words";
+  assert.equal(hasNamedSecretShape(benign), false);
+  assert.equal(maskText(benign), benign);
+  assert.deepEqual(shapesIn(benign), []);
+
+  const root = tmp(t);
+  const { home, projectRoots } = machine(root);
+  const dest = path.join(root, "copy");
+  buildCopy({ home, projectRoots, dest });
+  put(dest, { "home/.claude/hooks/depot.sh": `echo ${depotCases[0][1]}\n` });
+  const problems = checkCopy(dest).map((p) => `${p.file}: ${p.problem}`);
+  assert.deepEqual(problems, ["home/.claude/hooks/depot.sh: credential-shaped content (depot-token)"]);
+});
+
 test("redactJson empties an MCP server's env and headers, cleans URLs and keeps the names", () => {
   const counts = {};
   const out = redactJson({
@@ -167,7 +210,7 @@ test("values a name or a place gives away are taken out, and a second pass chang
 
 test("a hostile file cannot stall the sanitizer", () => {
   const started = performance.now();
-  for (const piece of ["token-", "a.", "a-", "key=", "api_key", "a://b:", "Bearer ", "eyJ", "Ab1", `${BEGIN_KEY}\n`, "--key", "-", " -u a:", "Authorization: "]) {
+  for (const piece of ["token-", "a.", "a-", "key=", "api_key", "a://b:", "Bearer ", "eyJ", "Ab1", `${BEGIN_KEY}\n`, "--key", "-", " -u a:", "Authorization: ", "depot_project_", "sk-proj-"]) {
     const text = piece.repeat(Math.ceil(500_000 / piece.length));
     maskText(text);
     maskOutput(text.slice(0, 100_000));
