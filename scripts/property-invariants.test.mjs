@@ -8,9 +8,11 @@ import fc from "fast-check";
 
 import {
   DEFAULT_MODELS,
+  codexStatus,
   decide as decideBudget,
   geminiStatus,
   parseAntigravity,
+  parseCodex,
   parseT3,
 } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 import { decide as decideStartGate } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
@@ -49,13 +51,13 @@ import {
 import { mergeRanges, pickLines, redactLine } from "../plugins/cookbook/skills/cookbook/scripts/pre-read.mjs";
 import { maskText } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
 
-const BANNED_MODEL_RE = /\b(?:haiku|sonnet|flash|lite|carbon|hydrogen)\b/i;
+const BANNED_MODEL_RE = /\b(?:haiku|sonnet|flash|lite|carbon|hydrogen|sol|terra|luna|mini|nano)\b/i;
 const HOUR = 3_600_000;
 const BASE_NOW = Date.parse("2026-12-14T12:00:00Z");
 
 describe("fast-check property invariants", () => {
   test("1. model-budget: totality, expired-session handling, Fable guardrail, and safe parsers", () => {
-    const cov = { opus: 0, fable: 0, gemini: 0, wait: 0, expiredSession: 0, fableBlocked: 0 };
+    const cov = { opus: 0, fable: 0, gemini: 0, codex: 0, wait: 0, expiredSession: 0, fableBlocked: 0 };
 
     const usageArb = fc.record({
       weekUsed: fc.integer({ min: 0, max: 105 }),
@@ -66,7 +68,9 @@ describe("fast-check property invariants", () => {
       sessionDeltaMinutes: fc.integer({ min: -120, max: 300 }),
       gemWeekUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
       gemSessUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
-      fit: fc.constantFrom("standard", "hard", "neon"),
+      cdxWeekUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
+      cdxSessUsed: fc.option(fc.integer({ min: 0, max: 105 }), { nil: null }),
+      fit: fc.constantFrom("standard", "hard", "neon", "astra"),
     });
 
     fc.assert(
@@ -87,13 +91,19 @@ describe("fast-check property invariants", () => {
               week: x.gemWeekUsed === null ? null : { used: x.gemWeekUsed, resetsAt: BASE_NOW + 48 * HOUR },
               session: x.gemSessUsed === null ? null : { used: x.gemSessUsed, resetsAt: BASE_NOW + 4 * HOUR },
             };
+        const cdx = x.cdxWeekUsed === null && x.cdxSessUsed === null
+          ? null
+          : {
+              week: x.cdxWeekUsed === null ? null : { used: x.cdxWeekUsed, resetsAt: BASE_NOW + 36 * HOUR },
+              session: x.cdxSessUsed === null ? null : { used: x.cdxSessUsed, resetsAt: BASE_NOW + 3 * HOUR },
+            };
 
-        const d = decideBudget(u, BASE_NOW, { gemini: gem, models: DEFAULT_MODELS, fit: x.fit });
-        assert.ok(["opus", "fable", "gemini", "wait"].includes(d.model), `unexpected model: ${d.model}`);
+        const d = decideBudget(u, BASE_NOW, { gemini: gem, codex: cdx, models: DEFAULT_MODELS, fit: x.fit });
+        assert.ok(["opus", "fable", "gemini", "codex", "wait"].includes(d.model), `unexpected model: ${d.model}`);
         cov[d.model] += 1;
 
         // Never recommend a banned non-flagship model slug.
-        for (const t of [d.target, d.claude?.target, d.fable?.target, d.gemini?.target]) {
+        for (const t of [d.target, d.claude?.target, d.fable?.target, d.gemini?.target, d.codex?.target]) {
           if (t?.model) assert.doesNotMatch(t.model, BANNED_MODEL_RE);
         }
 
@@ -109,21 +119,26 @@ describe("fast-check property invariants", () => {
           assert.notEqual(d.model, "fable");
         }
 
-        // geminiStatus totality.
+        // geminiStatus & codexStatus totality.
         const gs = geminiStatus(gem, BASE_NOW, DEFAULT_MODELS);
         assert.ok(gs.available === null || typeof gs.available === "boolean");
         assert.ok(gs.drained === null || typeof gs.drained === "boolean");
+        const cs = codexStatus(cdx, BASE_NOW, DEFAULT_MODELS);
+        assert.ok(cs.available === null || typeof cs.available === "boolean");
+        assert.ok(cs.drained === null || typeof cs.drained === "boolean");
       }),
       { seed: 2026121401, numRuns: 500 },
     );
 
-    // parseT3 and parseAntigravity never throw on arbitrary JSON or strings.
+    // parseT3, parseAntigravity, and parseCodex never throw on arbitrary JSON or strings.
     fc.assert(
       fc.property(fc.oneof(fc.string(), fc.jsonValue()), (raw) => {
         const t3 = parseT3(raw, BASE_NOW);
         const ag = parseAntigravity(raw, BASE_NOW);
+        const cx = parseCodex(raw, BASE_NOW);
         assert.ok(t3 === null || typeof t3 === "object");
         assert.ok(ag === null || typeof ag === "object");
+        assert.ok(cx === null || typeof cx === "object");
       }),
       { seed: 2026121402, numRuns: 300 },
     );
@@ -194,14 +209,16 @@ describe("fast-check property invariants", () => {
   });
 
   test("3. work-queue: teammate routing invariants, bounded wakes, and strict timestamp round-trip", () => {
-    const cov = { neon: 0, claude: 0, wait: 0, heldFallback: 0, wakeOk: 0, wakeInvalid: 0 };
+    const cov = { neon: 0, codex: 0, claude: 0, wait: 0, heldFallback: 0, wakeOk: 0, wakeInvalid: 0 };
 
     const routeArb = fc.record({
       repo: fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/app-demo", "external/repo"),
-      pref: fc.constantFrom("auto", "claude", "gemini"),
+      pref: fc.constantFrom("auto", "claude", "gemini", "codex"),
       claudeAvail: fc.boolean(),
       gemAvail: fc.boolean(),
       gemDrained: fc.boolean(),
+      cdxAvail: fc.boolean(),
+      cdxDrained: fc.boolean(),
       held: fc.boolean(),
     });
 
@@ -225,6 +242,13 @@ describe("fast-check property invariants", () => {
               wait: x.gemDrained ? { until: BASE_NOW + 3 * HOUR } : null,
               target: DEFAULT_MODELS.gemini,
             },
+            codex: {
+              available: x.cdxAvail && !x.cdxDrained,
+              drained: x.cdxDrained,
+              why: x.cdxAvail ? "ok" : "drained",
+              wait: x.cdxDrained ? { until: BASE_NOW + 4 * HOUR } : null,
+              target: DEFAULT_MODELS.codex,
+            },
             models: DEFAULT_MODELS,
           },
         };
@@ -243,6 +267,10 @@ describe("fast-check property invariants", () => {
           assert.ok(wakeMs <= BASE_NOW + 10 * 24 * HOUR);
         } else if (sel.teammate === "gemini") {
           cov.neon += 1;
+          assert.ok(x.repo.startsWith("TOKYO-BEANS/"));
+          assert.doesNotMatch(sel.model, BANNED_MODEL_RE);
+        } else if (sel.teammate === "codex") {
+          cov.codex += 1;
           assert.ok(x.repo.startsWith("TOKYO-BEANS/"));
           assert.doesNotMatch(sel.model, BANNED_MODEL_RE);
         } else {

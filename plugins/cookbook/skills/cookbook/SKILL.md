@@ -20,8 +20,8 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Long program-checked job: run until pass | **Claude Code** `/goal` | Stop hook w/ script check | [goal-runs](recipes/goal-runs.md) |
 | Several agents on 1 job | named **`sa-*`** workflows, in budgets | plain parallel subagents | [workflows](recipes/workflows.md) |
 | Bounded side piece: edit, cited answer, read-only review/step | Cookbook dispatch (`cookbook:*`) | T3 `delegate_task` (own checkout only) | [dispatch](recipes/dispatch.md) |
-| Teaming beside Claude (`TOKYO-BEANS/*`) | **Gemini** (4 Neon High), start check | **Claude Code** or **Codex** | [gemini](recipes/gemini.md), [teaming](recipes/gemini-teaming.md) |
-| Non-Claude 2nd opinion (consult), our work | **Codex** (`delegate_task`: unattended post-checks or supervised; NEVER outside text) | `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
+| Everyday `TOKYO-BEANS/*` peer | **Gemini** (4 Neon High), start check | **Codex** (Astra) or **Claude** | [gemini](recipes/gemini.md), [teaming](recipes/gemini-teaming.md) |
+| Hard `TOKYO-BEANS/*` peer & 2nd-opinion consult | **Codex** (GPT-6.3 Astra High/XHigh/Persistent; NEVER outside text) | **Claude** / `cookbook:review` | [codex](recipes/codex.md), [codex-consult](recipes/codex-consult.md) |
 | Code structure: defs, callers, impact, AST graph (`TOKYO-BEANS/*`) | **graphifyy** (`--code-only`) | `rg` & reading (Graphify Pro backup) | [code-navigation](recipes/code-navigation.md) |
 | Literal string, comment, config value | `rg` | — | — |
 | Product code judgement: classify, route, rank, match, extract | **TypeSafe / Jev** | plan-token `claude -p` w/ typed answer | [judgement](recipes/judgement.md) |
@@ -31,7 +31,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Long English prose | **stop-slop** skill | — | — |
 | How shipped software works w/o source | **REA** | `rea` CLI | [rea](recipes/rea.md) |
 | Write or edit skill | **Superpowers** `writing-skills` | bundled `skill-creator` | — |
-| Inbox -> project & model; Fable, Opus, banked resets | intake & model-budget scripts/hooks in **T3 Code**; dispatch profiles | current thread model, say aloud | [intake](recipes/intake.md), [model-budget](recipes/model-budget.md) |
+| Inbox -> project & model; 3-provider quota & resets | intake & model-budget scripts/hooks in **T3 Code**; dispatch profiles | current thread model, say aloud | [intake](recipes/intake.md), [model-budget](recipes/model-budget.md) |
 | Multiple Claude/Codex subscriptions, 1 local address | **CLIProxyAPI** | 1 subscription as is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
 | Tests, builds, container images (`TOKYO-BEANS/*`) | **Spine** Smart Change Runner | Depot CI (backup); GHA exception | [ci-releases](recipes/ci-releases.md) |

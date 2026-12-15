@@ -1,9 +1,9 @@
 # Self-refilling multi-lane work queue
 
-Owner outcome (9 Dec 2026): any repo keeps 3-4 parallel non-overlapping lanes refilling across Claude Code & Gemini w/o manual nudges.
+Owner outcome (9 & 15 Dec 2026): any repo keeps 3-4 parallel non-overlapping lanes refilling across Claude Code, Gemini, & Codex Astra w/o manual nudges.
 
-- **Script:** `"$HOME/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/work-queue.mjs"` (zero-dependency Node 24+). Default file: `./docs/work-queue.json` (`--file` or `--queue <path>`).
-- **Universal opt-in (any repo):** add `docs/work-queue.json` (or bootstrap w/ `add --init`). Works for every `TOKYO-BEANS/*` repo; public repos (`TOKYO-BEANS/claude-cookbook`) hold ONLY generic cross-repo items (NEVER private client, product, or private repo names).
+- **Script:** `"$HOME/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/work-queue.mjs"` (0-dep Node 24+). Default: `./docs/work-queue.json` (`--file`/`--queue <path>`).
+- **Universal opt-in (any repo):** add `docs/work-queue.json` (or `add --init`). Works for every `TOKYO-BEANS/*` repo; public repos (`TOKYO-BEANS/claude-cookbook`) hold ONLY generic cross-repo items (NEVER private client, product, or private repo names).
 
 ## Queue schema (`docs/work-queue.json`, `schemaVersion: 1`)
 
@@ -17,7 +17,7 @@ Owner outcome (9 Dec 2026): any repo keeps 3-4 parallel non-overlapping lanes re
   - `areas`: non-empty lowercase [board](board.md) tags (no `.`/`..`; `slice`/`slice/*` reserved for board); `ownedFiles`: required array (`[]` ok) of repo-relative paths (no `.`, `..`, leading `/`/`\`, drive prefix, leading/trailing spaces, NUL, or `Stack-Atlas`/`Stack-Atlas.git` segment).
   - `dependsOn`: item IDs that must be `done` first (acyclic, verified by DFS).
   - `status`: `ready` | `in-progress` | `blocked-on-owner` | `done`.
-  - `preferredTeammate`: `auto` | `claude` | `gemini` (`gemini` forbidden on non-`TOKYO-BEANS/*` repos).
+  - `preferredTeammate`: `auto` | `claude` | `gemini` | `codex` (`gemini`/`codex` forbidden on non-`TOKYO-BEANS/*` repos).
 
 ## Subcommands
 
@@ -25,7 +25,7 @@ Owner outcome (9 Dec 2026): any repo keeps 3-4 parallel non-overlapping lanes re
 WQ="$HOME/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/skills/cookbook/scripts/work-queue.mjs"
 node "$WQ" validate [--file <path>] [--json]
 node "$WQ" status   [--file <path>] [--json]
-node "$WQ" next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]
+node "$WQ" next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]
 node "$WQ" mark     <id> <status> [--file <path>] [--note "..."] [--clear-note] [--json]
 node "$WQ" add      --id <id> --title <t> --repo <o/n> --areas <a,b> --brief <text> [--files <p,q>] [--depends-on <ids>] [--status ready] [--priority <N>] [--preferred-teammate auto] [--target-machine spine] [--note "..."] [--init] [--file <path>] [--json]
 ```
@@ -34,10 +34,11 @@ node "$WQ" add      --id <id> --title <t> --repo <o/n> --areas <a,b> --brief <te
 
 ## Teammate routing (via `model-budget.mjs --json`)
 
-- Reads sibling `model-budget.mjs --json` (parses stdout on exit `1` if Claude unknown & Gemini present; `interpretBudget(raw).raw` keeps finite `usage.week`/`usage.fable`/`gemini.usage` for dashboards) & enforces newest flagship at `high` ONLY ([model-budget](model-budget.md), [gemini-teaming](gemini-teaming.md)):
-  - **Gemini** (`antigravity`, newest non-banned flagship — `gemini-*-neon` — w/ `thought_level: "high"`): default **Neon-first** for `TOKYO-BEANS/*` `auto` & `gemini` slices on all lanes (owner, 12 Dec 2026) while Gemini has capacity, & takes `TOKYO-BEANS/*` `auto` slices when Claude is drained/paused/`held`/unknown.
-  - **Claude Code** (`claudeAgent`, newest `claude-fable-*`/`claude-opus-*` w/ `effort: "high"`): handles `preferredTeammate: "claude"` slices (hard, security, `sa-*`, untrusted vetting, cross-reviews), non-`TOKYO-BEANS/*` repos, `--caller claude` refills (fresh-worktree `codex-start-gate`), & `TOKYO-BEANS/*` `auto`/`gemini` slices whenever Gemini is drained/unavailable. Uses Opus while banked reset awaits redeem (`redeem && !held`).
-  - **`action: "wait"`:** emitted ONLY when both subscriptions are drained, Claude is unavailable (drained, `held`, or unknown) & Gemini is drained/missing/stale, or Claude is unavailable while `--caller claude` or remaining ready slices require Claude (non-`TOKYO-BEANS/*` or `preferredTeammate: "claude"`).
+- Reads sibling `model-budget.mjs --json` (parses stdout on exit `1` if Claude unknown & Gemini/Codex present; `interpretBudget(raw).raw` keeps finite `usage.week`/`usage.fable`/`gemini.usage`/`codex.usage` for dashboards) & enforces newest flagship at `high`+ ONLY ([model-budget](model-budget.md), [gemini-teaming](gemini-teaming.md)):
+  - **Gemini** (`antigravity`, `gemini-*-neon`, `thought_level: "high"`): default **Neon-first** for `TOKYO-BEANS/*` `auto` & `gemini` slices (owner, 12 Dec 2026) while Gemini has capacity.
+  - **Codex** (`codex`, `gpt-*-astra`, `reasoningEffort: "high"`+): handles `preferredTeammate: "codex"` on `TOKYO-BEANS/*` & takes `auto`/`gemini` own-repo slices when Gemini is drained/unavailable (before Claude).
+  - **Claude Code** (`claudeAgent`, `claude-fable-*`/`claude-opus-*`, `effort: "high"`): handles `preferredTeammate: "claude"` (hard, security, `sa-*`, untrusted vetting), non-`TOKYO-BEANS/*` repos, `--caller claude` refills (fresh-worktree `codex-start-gate`), & own-repo failover when Gemini & Codex are unavailable. Uses Opus while banked reset awaits redeem (`redeem && !held`).
+  - **`action: "wait"`:** ONLY when all eligible subscriptions are drained/missing/stale, or Claude is unavailable while `--caller claude` or remaining ready slices require Claude (non-`TOKYO-BEANS/*` or `preferredTeammate: "claude"`).
   - **Board & queue overlap guard:** skips `ready` slices overlapping an active [board](board.md) claim or `in-progress` item (`slice:<id>`/`slice/<id>` exact `item.id` same/unset repo, never prefix/generic `slice`, so waiting lanes drop shared files w/o relaunch; `areas` any repo, exact/prefix; `ownedFiles` same repo, excl. `docs/work-queue.json`/repo-relative `--file`), counting unclaimed `in-progress` items toward `maxLanes`. Ignores `STALE` claims (>=12h), EXCEPT `waiting` <72h w/ parsed future UTC/offset `wakeAt`/`ETA`/`waiting` (<=7d). `waiting` claims block overlap yet hold no lane (incl. owned `in-progress`: same repo + `slice:<id>`/`slice/<id>`, exact area, or non-shared file; why: parked chats once stalled refill at `cap-reached`).
 
 ## Auto-refill procedure (every lane close)

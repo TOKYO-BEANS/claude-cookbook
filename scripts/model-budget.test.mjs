@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MODELS, FITS, RULES, advice, decide, geminiStatus, line, parseAntigravity, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { DEFAULT_MODELS, FITS, RULES, advice, codexStatus, decide, geminiStatus, line, parseAntigravity, parseCodex, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 import { runNote } from "../plugins/cookbook/hooks/model-budget-note.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/model-budget-note.mjs", import.meta.url));
@@ -1563,7 +1563,7 @@ test("readUsage + hook + CLI read antigravity.json safely, reject stale/untruste
 });
 
 test("fit-first routing: --fit hard|standard|neon, byFit, proactive Neon, and invalid --fit rejection", async (t) => {
-  assert.deepEqual(FITS, ["standard", "hard", "neon"]);
+  assert.deepEqual(FITS, ["standard", "hard", "neon", "astra"]);
   const gemOk = parseAntigravity(ag({ session: 15, week: 30 }), NOW).usage;
   const gemSpent = parseAntigravity(ag({ session: 100, week: 30, sessionReset: NOW + 2 * HOUR }), NOW).usage;
 
@@ -1717,5 +1717,171 @@ test("decide and readUsage expire a past 5-hour session window instead of holdin
   const dAfter = decide(r.usage, NOW);
   assert.equal(dAfter.held, false);
   assert.equal(dAfter.claude.available, true);
+});
+
+test("3-provider Codex GPT-6.3 Astra: parseCodex, codexStatus, resolveModels, decide, failover, line, advice, readUsage", async (t) => {
+  const cdxCache = ({ session = 8, week = 1, checkedAt = NOW - 60_000, sessionReset = NOW + 3 * HOUR, weekReset = NOW + 70 * HOUR, extra = {} } = {}) => ({
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated", type: "chatgpt" },
+    checkedAt: new Date(checkedAt).toISOString(),
+    usageLimits: {
+      checkedAt: new Date(checkedAt).toISOString(),
+      windows: [
+        ...(session === null ? [] : [{ id: "primary", kind: "session", usedPercent: session, resetsAt: sessionReset === null ? null : new Date(sessionReset).toISOString() }]),
+        ...(week === null ? [] : [{ id: "secondary", kind: "weekly", usedPercent: week, resetsAt: weekReset === null ? null : new Date(weekReset).toISOString() }]),
+      ],
+    },
+    models: [
+      { slug: "gpt-6.2-sol", isDefault: false, capabilities: { optionDescriptors: [{ id: "reasoningEffort", options: [{ id: "high" }] }] } },
+      { slug: "gpt-6.3-astra", isDefault: true, capabilities: { optionDescriptors: [{ id: "reasoningEffort", options: [{ id: "low" }, { id: "high" }, { id: "xhigh" }, { id: "persistent" }] }] } },
+      { slug: "gpt-6.4-astra", isDefault: false, capabilities: { optionDescriptors: [{ id: "reasoningEffort", options: [{ id: "high" }] }] } },
+      { slug: "gpt-6.5-astra", isLegacy: true, capabilities: { optionDescriptors: [{ id: "reasoningEffort", options: [{ id: "high" }] }] } },
+    ],
+    ...extra,
+  });
+
+  // 1) parseCodex & codexStatus
+  const parsed = parseCodex(cdxCache({ session: 8, week: 2 }), NOW);
+  assert.equal(parsed.usage.session.used, 8);
+  assert.equal(parsed.usage.week.used, 2);
+  assert.equal(parseCodex(cdxCache({ extra: { enabled: false } }), NOW), null);
+  assert.equal(parseCodex(cdxCache({ extra: { auth: { status: "unauthenticated" } } }), NOW), null);
+  assert.equal(parseCodex(cdxCache({ extra: { status: "error" } }), NOW), null);
+  assert.equal(parseCodex(cdxCache({ session: null, week: null }), NOW), null);
+
+  const okCdx = codexStatus(parsed.usage, NOW, DEFAULT_MODELS);
+  assert.equal(okCdx.available, true);
+  assert.equal(okCdx.drained, false);
+  assert.equal(okCdx.target.model, "gpt-6.3-astra");
+  const drainedCdx = codexStatus({ session: { used: 100, resetsAt: NOW + 2 * HOUR }, week: { used: 10, resetsAt: NOW + 50 * HOUR } }, NOW, DEFAULT_MODELS);
+  assert.equal(drainedCdx.available, false);
+  assert.equal(drainedCdx.drained, true);
+  assert.equal(drainedCdx.wait.until, NOW + 2 * HOUR);
+  assert.equal(codexStatus(null, NOW, DEFAULT_MODELS).available, null);
+
+  // 2) resolveModels auto-upgrades Astra while ignoring legacy/non-Astra models
+  const resolved = resolveModels({ codexJson: cdxCache() });
+  assert.equal(resolved.codex.model, "gpt-6.4-astra");
+  assert.equal(resolved.codex.label, "GPT-6.4 Astra high");
+  assert.deepEqual(resolved.codex.options, { reasoningEffort: "high" });
+  const floorOnly = resolveModels({ codexJson: { models: [{ slug: "gpt-6.2-astra" }, { slug: "gpt-6.2-sol" }] } });
+  assert.equal(floorOnly.codex.model, "gpt-6.3-astra");
+
+  // 3) 3-provider decide(): fit=astra, Claude drained failover (hard->Codex, standard->Gemini), Gemini drained neon->Codex, all-3 wait
+  const gemOk = { session: { used: 18, resetsAt: NOW + 3 * HOUR }, week: { used: 30, resetsAt: NOW + 70 * HOUR } };
+  const gemDrained = { session: { used: 100, resetsAt: NOW + 2 * HOUR }, week: { used: 30, resetsAt: NOW + 70 * HOUR } };
+  const cdxOk = { session: { used: 8, resetsAt: NOW + 3 * HOUR }, week: { used: 2, resetsAt: NOW + 70 * HOUR } };
+  const cdxDrained = { session: { used: 100, resetsAt: NOW + 1 * HOUR }, week: { used: 2, resetsAt: NOW + 70 * HOUR } };
+
+  const astraFit = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemOk, codex: cdxOk, fit: "astra" });
+  assert.equal(astraFit.model, "codex");
+  assert.equal(astraFit.target.model, "gpt-6.3-astra");
+  assert.equal(astraFit.byFit.astra.model, "gpt-6.3-astra");
+
+  // Claude drained: hard prefers Codex Astra first; standard prefers Gemini Neon first
+  const hardFail = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemOk, codex: cdxOk, fit: "hard" });
+  assert.equal(hardFail.model, "codex");
+  assert.equal(hardFail.failover.from, "claudeAgent");
+  assert.equal(hardFail.failover.to, "codex");
+  assert.equal(hardFail.failover.scope, "tokyo-beans-only");
+  const stdFail = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemOk, codex: cdxOk, fit: "standard" });
+  assert.equal(stdFail.model, "gemini");
+  assert.equal(stdFail.failover.to, "antigravity");
+  // Claude + Gemini both drained: standard falls over to Codex Astra
+  const stdFailCdx = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemDrained, codex: cdxOk, fit: "standard" });
+  assert.equal(stdFailCdx.model, "codex");
+  assert.equal(stdFailCdx.failover.to, "codex");
+
+  // Gemini drained on neon fit fails over to Codex Astra on own repos before Opus
+  const neonToCdx = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemDrained, codex: cdxOk, fit: "neon" });
+  assert.equal(neonToCdx.model, "codex");
+  assert.equal(neonToCdx.failover.from, "antigravity");
+  assert.equal(neonToCdx.failover.to, "codex");
+
+  // Codex drained on astra fit fails over to Fable when Fable is ready, Opus under Fable guardrail, else Gemini
+  const astraToFable = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  assert.equal(astraToFable.model, "fable");
+  assert.equal(astraToFable.target.model, "claude-fable-5-2");
+  assert.equal(astraToFable.failover.from, "codex");
+  assert.equal(astraToFable.failover.to, "claudeAgent");
+  const astraToOpus = decide(usage({ week: 30, fable: 95 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  assert.equal(astraToOpus.model, "opus");
+  assert.equal(astraToOpus.target.model, "claude-opus-5-5");
+  const astraToGem = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  assert.equal(astraToGem.model, "gemini");
+  assert.equal(astraToGem.failover.from, "codex");
+  assert.equal(astraToGem.failover.to, "antigravity");
+  assert.match(advice(astraToGem), /Codex is spent; fail over on TOKYO-BEANS\/\* repos/);
+  assert.match(advice(neonToCdx), /Gemini is spent; fail over on TOKYO-BEANS\/\* repos/);
+
+  // Primary peer unknown/stale + Claude & 3rd peer drained -> picks earliest reset including 3rd peer
+  const neonUnknownGemDrainedCdx = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: null, codex: cdxDrained, fit: "neon" });
+  assert.equal(neonUnknownGemDrainedCdx.model, "wait");
+  assert.equal(neonUnknownGemDrainedCdx.wait.until, NOW + 1 * HOUR);
+  const astraUnknownCdxDrainedGem = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemDrained, codex: null, fit: "astra" });
+  assert.equal(astraUnknownCdxDrainedGem.model, "wait");
+  assert.equal(astraUnknownCdxDrainedGem.wait.until, NOW + 2 * HOUR);
+
+  // parseCodex prefers id="primary"/"secondary" over earlier non-primary kind matches
+  const orderedCodex = parseCodex(cdxCache({
+    extra: {
+      usageLimits: {
+        checkedAt: new Date(NOW - 60_000).toISOString(),
+        windows: [
+          { id: "other_session", kind: "session", usedPercent: 99, resetsAt: new Date(NOW + HOUR).toISOString() },
+          { id: "primary", kind: "session", usedPercent: 12, resetsAt: new Date(NOW + 2 * HOUR).toISOString() },
+          { id: "other_weekly", kind: "weekly", usedPercent: 88, resetsAt: new Date(NOW + 10 * HOUR).toISOString() },
+          { id: "secondary", kind: "weekly", usedPercent: 4, resetsAt: new Date(NOW + 50 * HOUR).toISOString() },
+        ],
+      },
+    },
+  }), NOW);
+  assert.equal(orderedCodex.usage.session.used, 12);
+  assert.equal(orderedCodex.usage.week.used, 4);
+
+  // All 3 drained -> wait for earliest reset across all 3
+  const all3 = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemDrained, codex: cdxDrained, fit: "hard" });
+  assert.equal(all3.model, "wait");
+  assert.equal(all3.wait.until, NOW + 1 * HOUR);
+  assert.equal(all3.wait.codexUntil, NOW + 1 * HOUR);
+  assert.match(line(usage({ week: 100, fable: 100 }), all3, NOW, "UTC", gemDrained, cdxDrained), /Claude, Gemini, and Codex are spent/);
+  assert.match(advice(all3), /Claude, Gemini, and Codex are spent/);
+  assert.doesNotMatch(advice(all3), /\d+%/);
+
+  // 4) 3-provider standard line() & advice() include Codex, with zero figures in advice()
+  const stdAll = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemOk, codex: cdxOk, fit: "standard" });
+  assert.match(line(usage({ week: 30, fable: 20 }), stdAll, NOW, "UTC", gemOk, cdxOk), /Codex 5h 8%, weekly 2%.*3-provider: Gemini 4 Neon high.*GPT-6\.3 Astra high/);
+  assert.match(advice(stdAll), /3-provider — Gemini 4 Neon high.*GPT-6\.3 Astra high/);
+  assert.doesNotMatch(advice(stdAll), /\d+%/);
+
+  // 5) model-budget-note hook passes Codex usage and alerts Claude->Codex failover when Claude & Gemini are spent
+  const hookHome = tmp(t);
+  const hookOut = await runNote({
+    rawInput: JSON.stringify({ hook_event_name: "SessionStart", session_id: "s-codex-failover" }),
+    home: hookHome,
+    now: NOW,
+    readUsage: async () => ({
+      usage: usage({ week: 100, fable: 100 }),
+      gemini: { usage: gemDrained, at: NOW - 1000 },
+      codex: { usage: cdxOk, at: NOW - 1000 },
+      models: DEFAULT_MODELS,
+    }),
+  });
+  const hookMsg = JSON.parse(hookOut).hookSpecificOutput.additionalContext;
+  assert.match(hookMsg, /Claude is spent; fail over to GPT-6\.3 Astra high on TOKYO-BEANS\/\* repos/);
+  assert.doesNotMatch(hookMsg, /\d+%/);
+
+  // 6) readUsage loads codexFile and drops stale (>1h) codex readings
+  const home = tmp(t);
+  const codexFile = join(home, "codex.json");
+  writeFileSync(codexFile, JSON.stringify(cdxCache({ checkedAt: NOW - 60_000 })));
+  const rFresh = await readUsage({ home, t3File: join(home, "no-t3.json"), antigravityFile: join(home, "no-ag.json"), codexFile, now: NOW, cacheOnly: true });
+  assert.equal(rFresh.codex.usage.week.used, 1);
+  assert.equal(rFresh.models.codex.model, "gpt-6.4-astra");
+  writeFileSync(codexFile, JSON.stringify(cdxCache({ checkedAt: NOW - 2 * HOUR })));
+  const rStale = await readUsage({ home, t3File: join(home, "no-t3.json"), antigravityFile: join(home, "no-ag.json"), codexFile, now: NOW, cacheOnly: true });
+  assert.equal(rStale.codex, null);
 });
 });

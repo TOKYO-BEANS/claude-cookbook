@@ -6,7 +6,7 @@
 // Subcommands:
 //   validate [--file <path>] [--json]
 //   status   [--file <path>] [--json]
-//   next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini]
+//   next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex]
 //            [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]
 //   mark     <id> <status> [--file <path>] [--note "..."] [--clear-note] [--json]
 //   add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text>
@@ -52,8 +52,8 @@ export const DEFAULT_PRIORITY = 100;
 
 export const VALID_STATUSES = Object.freeze(["ready", "in-progress", "blocked-on-owner", "done"]);
 export const VALID_TARGET_MACHINES = Object.freeze(["spine", "laptop"]);
-export const VALID_PREFERRED_TEAMMATES = Object.freeze(["auto", "claude", "gemini"]);
-export const VALID_CALLERS = Object.freeze(["auto", "claude", "gemini"]);
+export const VALID_PREFERRED_TEAMMATES = Object.freeze(["auto", "claude", "gemini", "codex"]);
+export const VALID_CALLERS = Object.freeze(["auto", "claude", "gemini", "codex"]);
 
 export const DEFAULT_MODELS = Object.freeze({
   fable: Object.freeze({
@@ -74,6 +74,12 @@ export const DEFAULT_MODELS = Object.freeze({
     label: "Gemini 4 Neon high",
     options: Object.freeze({ thought_level: "high" }),
   }),
+  codex: Object.freeze({
+    providerInstanceId: "codex",
+    model: "gpt-6.3-astra",
+    label: "GPT-6.3 Astra high",
+    options: Object.freeze({ reasoningEffort: "high" }),
+  }),
 });
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{1,79}$/;
@@ -81,6 +87,8 @@ const REPO_SEG_RE = /^[A-Za-z0-9._][A-Za-z0-9._-]{0,99}$/;
 const AREA_RE = /^[a-z0-9][a-z0-9._/-]{0,79}$/;
 const ALLOWED_CLAUDE_MODEL_RE = /^claude-(?:fable|opus)-\d{1,3}(?:[.-]\d{1,3}){0,2}$/;
 const ALLOWED_GEMINI_MODEL_RE = /^gemini-\d{1,3}(?:[.-]\d{1,3}){0,2}-([a-z]{2,20})$/;
+const ALLOWED_CODEX_MODEL_RE = /^gpt-\d{1,3}(?:[.-]\d{1,3}){0,2}-astra$/;
+const ALLOWED_CODEX_EFFORTS = new Set(["high", "xhigh", "max", "ultra", "persistent"]);
 const BANNED_GEMINI_TIERS = new Set(["carbon", "hydrogen", "flash", "lite", "mini", "nano", "orchestrator"]);
 
 function isPlainObject(v) {
@@ -197,8 +205,8 @@ function referencesStackAtlasPath(filePath) {
   return parts.some((part) => stripGitSuffix(part) === "stack-atlas");
 }
 
-function earliestWait(a, b) {
-  const vals = [a, b].filter((v) => typeof v === "number" && Number.isFinite(v));
+function earliestWait(...values) {
+  const vals = values.filter((v) => typeof v === "number" && Number.isFinite(v));
   return vals.length > 0 ? Math.min(...vals) : null;
 }
 
@@ -700,9 +708,10 @@ export function validateQueue(queue) {
 
     if (!VALID_PREFERRED_TEAMMATES.includes(item.preferredTeammate)) {
       errors.push(`${idLabel}.preferredTeammate must be one of ${VALID_PREFERRED_TEAMMATES.join(", ")}`);
-    } else if (repoValid && item.preferredTeammate === "gemini" && !isTokyoBeansRepo(item.repo)) {
+    } else if (repoValid && (item.preferredTeammate === "gemini" || item.preferredTeammate === "codex") && !isTokyoBeansRepo(item.repo)) {
+      const peerName = item.preferredTeammate === "codex" ? "Codex" : "Gemini";
       errors.push(
-        `${idLabel}.preferredTeammate cannot be 'gemini' for non-TOKYO-BEANS repo '${item.repo}' (Gemini is restricted to TOKYO-BEANS/* repos)`,
+        `${idLabel}.preferredTeammate cannot be '${item.preferredTeammate}' for non-TOKYO-BEANS repo '${item.repo}' (${peerName} is restricted to TOKYO-BEANS/* repos)`,
       );
     }
 
@@ -1261,6 +1270,19 @@ function sanitizeGeminiTarget(candidate, fallback) {
   });
 }
 
+function sanitizeCodexTarget(candidate, fallback) {
+  if (!isPlainObject(candidate) || typeof candidate.model !== "string") return fallback;
+  if (!ALLOWED_CODEX_MODEL_RE.test(candidate.model)) return fallback;
+  const effort = candidate.options?.reasoningEffort;
+  if (typeof effort !== "string" || !ALLOWED_CODEX_EFFORTS.has(effort)) return fallback;
+  return Object.freeze({
+    providerInstanceId: "codex",
+    model: candidate.model,
+    label: typeof candidate.label === "string" && candidate.label.trim() ? candidate.label.trim() : fallback.label,
+    options: Object.freeze({ reasoningEffort: effort }),
+  });
+}
+
 function finiteNonNegativeNumber(v) {
   return typeof v === "number" && Number.isFinite(v) && v >= 0 ? (v === 0 ? 0 : v) : null;
 }
@@ -1309,6 +1331,19 @@ export function extractQuotaUsageRaw(raw) {
     if (Object.keys(gemUsage).length > 0) out.gemini = { usage: gemUsage };
   }
 
+  if (isPlainObject(raw.codex) && isPlainObject(raw.codex.usage)) {
+    const cdxUsage = {};
+    if (isPlainObject(raw.codex.usage.week)) {
+      const cdxWeekUsed = finiteNonNegativeNumber(raw.codex.usage.week.used);
+      if (cdxWeekUsed !== null) cdxUsage.week = { used: cdxWeekUsed };
+    }
+    if (isPlainObject(raw.codex.usage.session)) {
+      const cdxSessionUsed = finiteNonNegativeNumber(raw.codex.usage.session.used);
+      if (cdxSessionUsed !== null) cdxUsage.session = { used: cdxSessionUsed };
+    }
+    if (Object.keys(cdxUsage).length > 0) out.codex = { usage: cdxUsage };
+  }
+
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -1317,6 +1352,7 @@ export function interpretBudget(raw) {
     fable: sanitizeClaudeTarget(raw?.models?.fable ?? raw?.decision?.models?.fable, DEFAULT_MODELS.fable),
     opus: sanitizeClaudeTarget(raw?.models?.opus ?? raw?.decision?.models?.opus, DEFAULT_MODELS.opus),
     gemini: sanitizeGeminiTarget(raw?.models?.gemini ?? raw?.decision?.models?.gemini, DEFAULT_MODELS.gemini),
+    codex: sanitizeCodexTarget(raw?.models?.codex ?? raw?.decision?.models?.codex, DEFAULT_MODELS.codex),
   };
 
   if (!isPlainObject(raw)) {
@@ -1330,6 +1366,13 @@ export function interpretBudget(raw) {
         target: null,
       },
       gemini: {
+        available: false,
+        drained: null,
+        why: "model-budget.mjs output unavailable",
+        waitUntil: null,
+        target: null,
+      },
+      codex: {
         available: false,
         drained: null,
         why: "model-budget.mjs output unavailable",
@@ -1476,6 +1519,44 @@ export function interpretBudget(raw) {
     geminiTarget = null;
   }
 
+  // Codex availability (supports decision.codex, top-level codexStatus, and failover; fails closed when absent/stale)
+  const cdxObj = isPlainObject(decision?.codex)
+    ? decision.codex
+    : isPlainObject(raw.codexStatus)
+      ? raw.codexStatus
+      : null;
+
+  let codexAvailable = false;
+  let codexDrained = null;
+  let codexWhy = "Codex usage unknown (not reported in budget output)";
+  let codexWaitUntil = null;
+  let codexTarget = null;
+
+  if (cdxObj) {
+    codexWaitUntil =
+      typeof cdxObj.wait?.until === "number" && Number.isFinite(cdxObj.wait.until) ? cdxObj.wait.until : null;
+    if (cdxObj.drained === true || cdxObj.available === false) {
+      codexAvailable = false;
+      codexDrained = true;
+      codexWhy = typeof cdxObj.why === "string" ? cdxObj.why : "Codex limit is spent";
+    } else if (cdxObj.available === true) {
+      codexAvailable = true;
+      codexDrained = false;
+      codexWhy = typeof cdxObj.why === "string" ? cdxObj.why : "Codex has capacity";
+      codexTarget = sanitizeCodexTarget(cdxObj.target, models.codex);
+    } else {
+      codexAvailable = false;
+      codexDrained = null;
+      codexWhy = typeof cdxObj.why === "string" ? cdxObj.why : "Codex usage unknown (missing or stale cache)";
+      codexTarget = null;
+    }
+  } else if (raw.failover?.to === "codex" || decision?.model === "codex") {
+    codexAvailable = true;
+    codexDrained = false;
+    codexWhy = typeof raw.failover?.why === "string" ? raw.failover.why : "Codex failover active";
+    codexTarget = sanitizeCodexTarget(decision?.target ?? raw.failover, models.codex);
+  }
+
   const rawUsage = extractQuotaUsageRaw(raw);
   return {
     source: typeof raw.source === "string" ? raw.source : raw.error ? "error" : "json",
@@ -1494,6 +1575,13 @@ export function interpretBudget(raw) {
       waitUntil: geminiWaitUntil,
       target: geminiTarget,
     },
+    codex: {
+      available: codexAvailable,
+      drained: codexDrained,
+      why: codexWhy,
+      waitUntil: codexWaitUntil,
+      target: codexTarget,
+    },
     models,
     ...(rawUsage ? { raw: rawUsage } : {}),
   };
@@ -1506,6 +1594,9 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
   const ownRepo = isTokyoBeansRepo(item.repo);
   const claudeOk = budget.claude.available === true && budget.claude.target !== null;
   const geminiOk = ownRepo && budget.gemini.available === true && budget.gemini.target !== null;
+  const codexOk = ownRepo && budget.codex?.available === true && budget.codex?.target !== null;
+  const codexWhy = budget.codex?.why ?? "Codex usage unknown";
+  const codexWait = budget.codex?.waitUntil ?? null;
 
   const makeChoice = (teammate, target, reason) => ({
     runnable: true,
@@ -1518,7 +1609,7 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
     codexStartCheckRequired: target.providerInstanceId !== "claudeAgent",
   });
 
-  // Non-TOKYO-BEANS repos may NEVER run on Gemini.
+  // Non-TOKYO-BEANS repos may NEVER run on Gemini or Codex.
   if (!ownRepo) {
     if (claudeOk) {
       return makeChoice("claude", budget.claude.target, `non-TOKYO-BEANS repo requires Claude (${budget.claude.why})`);
@@ -1547,21 +1638,52 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
     };
   }
 
-  // Claude's codex-start-gate denies launching Gemini into a fresh worktree, so a Claude caller
+  // Claude's codex-start-gate denies launching Gemini/Codex into a fresh worktree, so a Claude caller
   // stays on Claude when Claude has capacity instead of emitting a launch hint its own gate rejects.
   if (caller === "claude") {
     if (claudeOk) {
       return makeChoice(
         "claude",
         budget.claude.target,
-        `caller=claude cannot launch Gemini into a fresh worktree under codex-start-gate; launching Claude (${budget.claude.why})`,
+        `caller=claude cannot launch Gemini or Codex into a fresh worktree under codex-start-gate; launching Claude (${budget.claude.why})`,
       );
     }
     return {
       runnable: false,
       waitUntil: budget.claude.waitUntil,
       waitCandidates: [budget.claude.waitUntil],
-      reason: `caller=claude cannot launch Gemini into a fresh worktree under codex-start-gate and Claude is unavailable (${budget.claude.why})`,
+      reason: `caller=claude cannot launch Gemini or Codex into a fresh worktree under codex-start-gate and Claude is unavailable (${budget.claude.why})`,
+    };
+  }
+
+  if (item.preferredTeammate === "codex") {
+    if (codexOk) {
+      return makeChoice(
+        "codex",
+        budget.codex.target,
+        `preferredTeammate=codex on TOKYO-BEANS/* (${codexWhy})`,
+      );
+    }
+    if (geminiOk) {
+      return makeChoice(
+        "gemini",
+        budget.gemini.target,
+        `preferredTeammate=codex unavailable (${codexWhy}); failing over to Gemini (${budget.gemini.why})`,
+      );
+    }
+    if (claudeOk) {
+      return makeChoice(
+        "claude",
+        budget.claude.target,
+        `preferredTeammate=codex unavailable (${codexWhy}); failing over to Claude (${budget.claude.why})`,
+      );
+    }
+    const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true ? [codexWait] : [])];
+    return {
+      runnable: false,
+      waitUntil: earliestWait(...waitCandidates),
+      waitCandidates,
+      reason: `Codex (${codexWhy}), Gemini (${budget.gemini.why}), and Claude (${budget.claude.why}) are unavailable`,
     };
   }
 
@@ -1573,6 +1695,13 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
         `preferredTeammate=gemini on TOKYO-BEANS/* (${budget.gemini.why})`,
       );
     }
+    if (codexOk) {
+      return makeChoice(
+        "codex",
+        budget.codex.target,
+        `preferredTeammate=gemini unavailable (${budget.gemini.why}); failing over to Codex (${codexWhy})`,
+      );
+    }
     if (claudeOk) {
       return makeChoice(
         "claude",
@@ -1580,17 +1709,19 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
         `preferredTeammate=gemini unavailable (${budget.gemini.why}); failing over to Claude (${budget.claude.why})`,
       );
     }
+    const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true ? [codexWait] : [])];
     return {
       runnable: false,
-      waitUntil: earliestWait(budget.claude.waitUntil, budget.gemini.waitUntil),
-      waitCandidates: [budget.claude.waitUntil, budget.gemini.waitUntil],
-      reason: `both Gemini (${budget.gemini.why}) and Claude (${budget.claude.why}) are unavailable`,
+      waitUntil: earliestWait(...waitCandidates),
+      waitCandidates,
+      reason: budget.codex?.drained === true
+        ? `Gemini (${budget.gemini.why}), Codex (${codexWhy}), and Claude (${budget.claude.why}) are unavailable`
+        : `both Gemini (${budget.gemini.why}) and Claude (${budget.claude.why}) are unavailable`,
     };
   }
 
   // preferredTeammate === "auto" on TOKYO-BEANS/*: Neon-first while Gemini has capacity,
-  // with automatic failover to Claude when Gemini is drained or unavailable.
-  // Non-TOKYO-BEANS/* repos and preferredTeammate === "claude" slices already routed above.
+  // failing over to Codex Astra on own repos before Claude when Gemini is drained/unavailable.
   if (geminiOk) {
     return makeChoice(
       "gemini",
@@ -1598,6 +1729,16 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
       claudeOk
         ? `Neon-first on TOKYO-BEANS/* (${budget.gemini.why}; activeLanes=${activeLanes})`
         : `Claude unavailable (${budget.claude.why}); Gemini takes TOKYO-BEANS/* slice (${budget.gemini.why})`,
+    );
+  }
+
+  if (codexOk) {
+    return makeChoice(
+      "codex",
+      budget.codex.target,
+      budget.gemini.drained === true
+        ? `Gemini drained (${budget.gemini.why}); failing over to Codex (${codexWhy})`
+        : `Gemini unavailable (${budget.gemini.why}); failing over to Codex (${codexWhy})`,
     );
   }
 
@@ -1611,11 +1752,14 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
     );
   }
 
+  const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true ? [codexWait] : [])];
   return {
     runnable: false,
-    waitUntil: earliestWait(budget.claude.waitUntil, budget.gemini.waitUntil),
-    waitCandidates: [budget.claude.waitUntil, budget.gemini.waitUntil],
-    reason: `both Claude (${budget.claude.why}) and Gemini (${budget.gemini.why}) are unavailable`,
+    waitUntil: earliestWait(...waitCandidates),
+    waitCandidates,
+    reason: budget.codex?.drained === true
+      ? `Claude (${budget.claude.why}), Gemini (${budget.gemini.why}), and Codex (${codexWhy}) are unavailable`
+      : `both Claude (${budget.claude.why}) and Gemini (${budget.gemini.why}) are unavailable`,
   };
 }
 
@@ -1788,6 +1932,9 @@ export function pickNextSlice({
       geminiAvailable: budget.gemini.available,
       geminiModel: budget.gemini.target?.model ?? null,
       geminiWhy: budget.gemini.why,
+      codexAvailable: budget.codex?.available ?? false,
+      codexModel: budget.codex?.target?.model ?? null,
+      codexWhy: budget.codex?.why ?? "Codex usage unknown",
     },
   };
 
@@ -2039,7 +2186,7 @@ const USAGE = [
   "Usage:",
   "  work-queue.mjs validate [--file <path>] [--json]",
   "  work-queue.mjs status   [--file <path>] [--json]",
-  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
+  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
   "  work-queue.mjs mark     <id> <status> [--file <path>] [--note \"...\"] [--clear-note] [--json]",
   "  work-queue.mjs add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text> [--files <p,q>] [--depends-on <ids>] [--status ready] [--preferred-teammate auto] [--target-machine spine] [--priority <N>] [--note \"...\"] [--init] [--file <path>] [--json]",
 ].join("\n");

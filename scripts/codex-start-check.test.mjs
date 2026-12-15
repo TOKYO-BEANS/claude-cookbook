@@ -674,7 +674,7 @@ test("the call the Codex page writes down passes the hook and is checked", () =>
   assert.ok(page.includes("`Repository: TOKYO-BEANS/<repo>`"));
   for (const runtimeMode of ["full-access", "approval-required"]) {
     assert.ok(page.includes(`\`runtimeMode: "${runtimeMode}"\``), runtimeMode);
-    for (const model of ["gpt-5.6-sol", "gpt-6-astra"]) {
+    for (const model of ["gpt-6.3-astra"]) {
       assert.ok(page.includes(`\`${model}\``), model);
       const { out, check } = gate(hookInput("delegate_task", { task: BRIEF, target: { providerInstanceId: "codex", model }, runtimeMode, role: "review", mode: "wait" }));
       assert.equal(out, null);
@@ -779,8 +779,9 @@ test("the hook denies a Codex start in a checkout it cannot check", () => {
     hookInput("delegate_task", { task: BRIEF, target: { ...codex, environmentId: "vps" } }),
     hookInput("delegate_task", { task: BRIEF, target: { ...codex, projectId: "p2" } }),
     hookInput("create_threads", { threads: [{ prompt: BRIEF, target: { ...codex, projectId: "p2" } }] }),
-    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { provider: "codex", model: "gpt-6-astra" } }),
-    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { instanceId: "codex", model: "gpt-6-astra" }, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/work/checkout" } }),
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { provider: "codex", model: "gpt-6.3-astra" }, workspaceStrategy: { type: "worktree" } }),
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { instanceId: "codex", model: "gpt-6.3-astra" }, workspaceStrategy: { type: "existing_worktree", worktreePath: "C:/elsewhere" } }),
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { provider: "codex", model: "gpt-6.2-sol" } }),
     hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { model: "gpt-6-astra" } }),
   ];
   for (const input of cases) {
@@ -1250,6 +1251,29 @@ test("t3_thread_launch to Antigravity is allowed ONLY on this thread's own check
   );
   assert.equal(wtOk.out, null);
   assert.deepEqual(wtOk.check.calls, [{ repo: "claude-cookbook", checkout: wt }]);
+
+  // Codex GPT-6.3 Astra follows identical same-checkout rules for 3-way failover; non-Astra Codex slugs and fresh worktrees stay denied.
+  const astraModel = { provider: "codex", instanceId: "codex", model: "gpt-6.3-astra", options: { reasoningEffort: "high" } };
+  const astraRootOk = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: astraModel }),
+    spy(),
+    { CLAUDE_PROJECT_DIR: s.checkout },
+  );
+  assert.equal(astraRootOk.out, null);
+  const astraWtOk = gate(
+    hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: astraModel, workspaceStrategy: { type: "existing_worktree", worktreePath: wt } }),
+    spy(),
+    { CLAUDE_PROJECT_DIR: wt },
+  );
+  assert.equal(astraWtOk.out, null);
+  // Fresh worktree, non-Astra model, and cross-project launches remain denied
+  for (const badLaunch of [
+    { title: "t", message: BRIEF, modelSelection: astraModel, workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true } },
+    { title: "t", message: BRIEF, modelSelection: { provider: "codex", instanceId: "codex", model: "gpt-6.2-sol" } },
+    { title: "t", message: BRIEF, modelSelection: astraModel, projectId: "other-project" },
+  ]) {
+    denied(gate(hookInput("t3_thread_launch", badLaunch), spy(), { CLAUDE_PROJECT_DIR: s.checkout }).out, DENIALS.checkout);
+  }
 });
 
 test("GraphQL batch blob fetch cuts multi-file checks to 1 call, and parent symlinks without worktrees still pass", (t) => {
