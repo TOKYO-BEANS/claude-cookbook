@@ -254,7 +254,7 @@ test("lifecycle watching, dates and ignored", () => {
 });
 
 test("a bold first choice must name a listed tool", () => {
-  const skill = skillText.replace("**Graphify**", "**Sourcegraph**");
+  const skill = skillText.replace("**graphifyy**", "**Sourcegraph**");
   assert.ok(errors({ skillText: skill }).some((e) => /"Sourcegraph" names no tool/.test(e)));
 });
 
