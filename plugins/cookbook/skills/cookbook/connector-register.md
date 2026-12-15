@@ -10,7 +10,7 @@ Per-session Claude Code loads (job, usage, route) via "Connecting a new app or s
 
 | Server | Kind | Job | Calls (folders) | Tool names | Route & decision |
 |---|---|---|---|---|---|
-| graphify | user, HTTP | code graph: symbols, callers, impact, tests | 685 (5) | 28 | 2-day warm backup only until 17 Dec 2026 (owner 15 Dec 2026 Spine-primary switch; offline `graphifyy --code-only` is primary for `TOKYO-BEANS/*`; never ask to grant access to new repos; zero cancellations until Stop #1 yes after burn-in) |
+| graphify | user, HTTP | code graph: symbols, callers, impact, tests | 685 (5) | 28 | Warm backup only until owner Stop #1 decision (review 17 Dec 2026; owner 15 Dec 2026 Spine-primary switch; offline `graphifyy --code-only` is primary for `TOKYO-BEANS/*`; never ask to grant access to new repos) |
 | firecrawl | user, HTTP | hosted scrape, search, crawl, map, agent | 273 (11) | 31 | MCP + `firecrawl` CLI (scripts). Keep: page-extraction; crawl & agent have ask rules. Deferred 16 Nov (`"alwaysLoad": false`): was 5 full-loaded tools (11,407 tokens/session) -> 1,376 now, every tool via tool search |
 | Firecrawl | claude.ai connector | search, developer, research indexes | 1 (1) | 10 | Disconnected 3 Nov: dup of user `firecrawl` (same tools); connectors used only in Claude Code |
 | parallel-search | plugin, HTTP | web search/fetch; since 0.12.0 (14 Nov 2026) research (needs sign-in, not set up), typed decisions, verticals, image search | 383 (17) | 8 (2 pre-0.12.0) | Plugin MCP; `parallel-cli` (extract, research). Keep: default research. 2->8 names after move to `mcp.parallel.ai/mcp/claude`; `web_search`, `web_fetch` kept names |

@@ -9,7 +9,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 
 - Recipes: `recipes/` beside this file (1 `Read` each). Rationale: [build](options/plan-and-build.md), [check](options/check.md), [ship](options/ship.md), [reach outside](options/reach-outside.md), [keep healthy](options/keep-healthy.md).
 - `catalog.json` lists stack tools: add/change/retire in `catalog.json`, map & recipe in 1 PR; run `npm test`. Delete retired tools (git history is record).
-- **Spine-primary (owner 15 Dec 2026):** Spine (`spine.nofix.dev`) + local `graphifyy` own `TOKYO-BEANS/*`; GitHub, Depot & Graphify Pro = **2-day warm backup until 17 Dec 2026** ("backup" below; zero new GitHub/Depot tooling/polish; zero cancellations until owner Stop #1 yes).
+- **Spine-primary (owner 15 Dec 2026):** Spine (`spine.nofix.dev`) + local `graphifyy` own `TOKYO-BEANS/*`; GitHub, Depot & Graphify Pro = **warm backup until owner Stop #1 decision (review 17 Dec 2026)** ("backup" below; zero new GitHub/Depot tooling/polish).
 
 ## The map
 
@@ -37,7 +37,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Tests, builds, container images (`TOKYO-BEANS/*`) | **Spine** Smart Change Runner | Depot CI (backup); GHA exception | [ci-releases](recipes/ci-releases.md) |
 | Rule holding for every input (small pure decision code) | **fast-check** property test | example tests | [property-tests](recipes/property-tests.md) |
 | Proof rule holds for every input (post property tests; Spine build, Depot backup) | **Lean** model + proofs | property tests | [lean](recipes/lean.md) |
-| Every change / PR review | **Spine** AI Change Reviewer (Claude Opus + Gemini 4 Neon failover) | Depot `ai-review` (backup); non-author fallback | [ai-review](recipes/ai-review.md) |
+| Every change / PR review | **Spine** AI Change Reviewer (Spine); **Depot** `ai-review` req on GitHub PRs | non-author fallback | [ai-review](recipes/ai-review.md) |
 | Commit range review, no PR | **sa-review** | `cookbook:review` subagent | [workflows](recipes/workflows.md) |
 | Whole repo structure: where to deepen | **architecture-review** | `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |
 | Scan our code (SAST) | **Spine** Atlas Guard Change-Gate | Depot `codeql` (backup) | [codeql](recipes/codeql.md) |
@@ -47,7 +47,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Dependency updates | **Spine** Dep Watch | Dependabot (backup) | [security](recipes/security.md) |
 | Open CodeQL alerts & Semgrep findings | **sa-triage** | — | [workflows](recipes/workflows.md) |
 | Vet outside code before install | vetting scripts: **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Depot** sandbox (`--vet` only) | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
-| Live site visual check (customer-visible change) | **Spine** Site Inspector / site check script | none: no recorded/approved check or pass -> ask owner | [visual-check](recipes/visual-check.md) |
+| Live site visual check (customer-visible change) | site's recorded check (or **Spine** Site Inspector if recorded & approved) | none: no recorded/approved check or pass -> ask owner | [visual-check](recipes/visual-check.md) |
 | Agent config: permissions, hooks, MCP servers | **AgentShield** on sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
 | Claude setup & instruction file health | **doctor-plus** | Claude Code `/doctor` | [add-ons](recipes/add-ons.md) |
 | **Ship** | | | |

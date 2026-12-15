@@ -9,7 +9,7 @@ Owner 15 Dec 2026 Spine-primary switch: **Spine's local rootless sandbox (`bin/s
 - **Scope & fail-closed checks:** verifies git `origin` belongs to `TOKYO-BEANS/*` and checks `assertNoEscapingSymlinks` before mounting; NEVER falls back to unsandboxed host execution; NEVER injects host secrets; **refuses `--vet` & non-`TOKYO-BEANS/*` repos fail-closed (exit `75`)** so untrusted outside code stays isolated in Depot vetting sandboxes. Because `--network none` & `:ro /workspace` disallow `npm ci` inside the container, a repo whose Spine profile lacks a required locked dependency `:ro` volume uses `sandbox-run.mjs` until that volume is mounted.
 - **Required repo checks:** run on Spine Smart Change Runner ([ci-releases.md](ci-releases.md)); hosting stays on Cloudflare.
 
-## Depot Sandboxes (vetting `--vet` & 2-day warm backup to 17 Dec 2026)
+## Depot Sandboxes (vetting `--vet` & warm backup until Stop #1, review 17 Dec 2026)
 
 Ubuntu 24.04 cloud sandboxes via Depot API, billed on org plan at USD 0.00005/vCPU-s (replaced boat 26 Nov 2026). Use ONLY for: (1) untrusted third-party pre-install vetting (`--vet`, [vetting-sandbox.md](vetting-sandbox.md)); (2) warm backup (until explicit owner Stop #1 decision recorded in Cookbook) where a repo's Spine profile does not yet mount all required locked dependencies (incl. existing `--claude` jobs if needed: `sandbox-claude.mjs`, Opus 5.5 high on plan token, owner 27 Nov 2026, [its page](sandboxes-claude.md)). Whole suitable T3 chats when laptop nears limits: [boat](sandboxes-boat-chat.md). Setup & hooks: [sandboxes-setup.md](sandboxes-setup.md).
 

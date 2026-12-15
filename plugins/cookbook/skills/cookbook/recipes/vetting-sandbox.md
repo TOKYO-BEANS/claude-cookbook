@@ -1,6 +1,6 @@
 # Vetting outside code: the sandbox step
 
-Mandatory in every vetting: run outside code once in a **Depot sandbox** (`--vet`) before install, after the 3 scanners (`connecting.md`). Not a choice (why: use left to judgement did not happen). Applies to all install/update recipes here & in `stack-updates`, even if omitted (REA). Since owner 15 Dec 2026 Spine-primary switch, Depot Sandboxes are reserved strictly for this untrusted pre-install vetting (plus 2-day warm backup to 17 Dec where a host profile is rolling out); own `TOKYO-BEANS/*` repo tests run in Spine's local rootless `bin/spine-sandbox.mjs`, which refuses `--vet` fail-closed (exit `75`).
+Mandatory in every vetting: run outside code once in a **Depot sandbox** (`--vet`) before install, after the 3 scanners (`connecting.md`). Not a choice (why: use left to judgement did not happen). Applies to all install/update recipes here & in `stack-updates`, even if omitted (REA). Since owner 15 Dec 2026 Spine-primary switch, Depot Sandboxes are reserved strictly for this untrusted pre-install vetting (plus warm backup until owner Stop #1 decision, review 17 Dec 2026, where a Spine profile lacks required locked dependency `:ro` volumes); own `TOKYO-BEANS/*` repo tests run in Spine's local rootless `bin/spine-sandbox.mjs`, which refuses `--vet` fail-closed (exit `75`).
 
 Scripts: `stack-updates` skill's `scripts/vetting` dir (tests: repo `scripts/vetting.test.mjs`). Same-named files in `~/.local/share/vetting/_tools` only invoke installed plugin's copy.
 
