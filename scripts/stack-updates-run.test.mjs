@@ -1245,7 +1245,7 @@ test("recipeText: every recipe the real catalog names is found; setup and eviden
     assert.equal(text.match(/^# /gm).length, 1, t.id + ": one page only");
   }
   // The page that says how the tool is used goes; the page with this PC's paths and key names does not.
-  const sandboxes = recipeText(pages, "Sandboxes (Spine primary, Depot vetting)");
+  const sandboxes = recipeText(pages, "Sandboxes (Spine primary, Depot backup)");
   assert.match(sandboxes, /Every job goes through the script/);
   assert.doesNotMatch(sandboxes, /The state folder|\.local\/share\/sandbox-run/);
 });

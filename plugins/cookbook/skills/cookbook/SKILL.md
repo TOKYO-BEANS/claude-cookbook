@@ -46,7 +46,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Malicious packages at install | **Spine** Dep Watch **Aikido** feed (offline `:ro` CI); Safe Chain in GH/Depot CI | — | [security](recipes/security.md) |
 | Dependency updates | **Spine** Dep Watch | Dependabot (backup) | [security](recipes/security.md) |
 | Open CodeQL alerts & Semgrep findings | **sa-triage** | — | [workflows](recipes/workflows.md) |
-| Vet outside code before install | vetting scripts: **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Depot** sandbox (`--vet` only) | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
+| Vet outside code before install | **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Spine** `--vet` sandbox (Depot backup) | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
 | Live site visual check (customer-visible) | site's recorded check (or **Spine** Site Inspector if recorded & approved) | none: no approved check/pass -> ask owner | [visual-check](recipes/visual-check.md) |
 | Agent config: permissions, hooks, MCP servers | **AgentShield** on sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
 | Claude setup & instruction file health | **doctor-plus** | Claude Code `/doctor` | [add-ons](recipes/add-ons.md) |

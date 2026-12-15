@@ -11,7 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitleaksForTests } from "./gitleaks-for-tests.mjs";
-import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, client, commandArgs, dataFiles, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, repoKey, scan, spentIn, stage, takeSlot, unnamed, valueHash } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
+import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, SPINE_VET_CONTAINER_USER, SPINE_VET_IMAGE, SPINE_VET_KILL_GRACE_MS, SPINE_VET_MARGIN_SECONDS, SPINE_VET_MAX_TIMEOUT, SPINE_VET_PROBE_SCRIPT, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, buildSanitizedSpineEnv, buildSpineVetArgs, client, commandArgs, dataFiles, detectSpineShadowVettingConfig, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, parseVetProbeCommand, repoKey, resolveSpineVetScript, scan, spentIn, stage, takeSlot, unnamed, validateSpineVetReport, valueHash } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 
 const args = (...a) => parseArgs(a);
 // What the gate reads: nothing running, nothing under way, nothing spent this month.
@@ -758,9 +758,9 @@ test("an upload that cannot be unpacked: the command never runs, exit 75, and th
   assert.ok(kinds(w).includes("stop"));
 });
 
-test("--vet: the folder as it is, no list, no copy and no scan, and the probe runs in it", async () => {
+test("--vet with explicit --backend depot warm backup: the folder as it is, no list, no copy and no scan, and the probe runs in it", async () => {
   const w = world({ permit: () => { throw new Error("not asked"); }, stage: () => { throw new Error("not asked"); }, scan: () => { throw new Error("not asked"); } });
-  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], w.deps), 0);
+  assert.equal(await main(["--backend", "depot", "--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], w.deps), 0);
   assert.deepEqual(kinds(w), ["api", "slot", "list", "vet", "pack", "create", "up", "write", "run", "run", "stop", "get", "list"]);
   assert.deepEqual(w.calls[4], ["pack", "/v/sandbox"]);
   assert.equal(w.calls[5][1].resources.vcpus, 2);
@@ -1265,4 +1265,448 @@ test("takeSlot treats an empty peer slot file as LIMITS.runVcpuSeconds instead o
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+function makeSpineReport(over = {}) {
+  const base = {
+    schemaVersion: 1,
+    verdict: "pass",
+    exitCode: 0,
+    startedAt: "2026-12-15T11:00:00.000Z",
+    finishedAt: "2026-12-15T11:00:01.000Z",
+    durationMs: 1000,
+    targetDir: "/v/sandbox",
+    staging: { entriesCopied: 4, bytesCopied: 512, skippedVcsDirs: [], readOnlyMount: true },
+    preRun: {
+      status: "pass",
+      age: { status: "skipped", minAgeHours: 24, checkedAt: "2026-12-15T11:00:00.000Z", packages: [] },
+      manifest: { status: "pass", manifests: ["package.json"], lockfiles: ["package-lock.json"], uninspectedLockfiles: [], lifecycleScripts: [], lockfilePackagesCount: 1, lockfileMissingIntegrity: [], lockfileInstallScriptPackages: [], suspiciousResolvedUrls: [], dataShapedFiles: [], errors: [] },
+      gitleaks: { status: "pass", findingsCount: 0, allowedCount: 0, filesScanned: 3, scannedNodeModulesCopy: true, findings: [] },
+      osv: { status: "pass", packagesScanned: 1, vulnerabilitiesCount: 0, findings: [] },
+    },
+    sandbox: {
+      status: "pass",
+      backend: "docker",
+      image: SPINE_VET_IMAGE,
+      network: false,
+      containerUser: SPINE_VET_CONTAINER_USER,
+      hardeningVerified: true,
+      hardeningBoundary: "direct-docker-verified",
+      exitCode: 0,
+      timedOut: false,
+      aborted: false,
+      stdoutTruncated: false,
+      stderrTruncated: false,
+      durationMs: 400,
+      stdout: "SANDBOX left-pad | Spine rootless (network=none, uid=65534) | node v26.15.0 | install exit 0 | start exit 0 (left-pad --version)\nSANDBOX start output: left-pad 1.0.0\n",
+      stderr: "",
+      artifacts: {},
+    },
+    reasons: [],
+  };
+  return {
+    ...base,
+    ...over,
+    staging: { ...base.staging, ...(over.staging ?? {}) },
+    preRun: { ...base.preRun, ...(over.preRun ?? {}) },
+    sandbox: { ...base.sandbox, ...(over.sandbox ?? {}) },
+  };
+}
+
+test("--vet defaults to Spine primary backend, validates Spine-vet flags, and rejects mis-scoped backend flags", () => {
+  const def = args("--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad");
+  assert.equal(def.backend, "spine");
+  const depot = args("--backend", "depot", "--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad");
+  assert.equal(depot.backend, "depot");
+  const full = args(
+    "--type", "small", "--timeout", "900", "--vet", "sandbox",
+    "--published-at", "2026-12-01T00:00:00Z", "--pkg-name", "@scope/demo", "--pkg-version", "1.2.3",
+    "--include-trivy", "--allow-install-scripts",
+    "--", "bash", "sandbox-probe.sh", "@scope/demo",
+  );
+  assert.equal(full.backend, "spine");
+  assert.equal(full.publishedAt, "2026-12-01T00:00:00Z");
+  assert.equal(full.pkgName, "@scope/demo");
+  assert.equal(full.pkgVersion, "1.2.3");
+  assert.equal(full.includeTrivy, true);
+  assert.equal(full.allowInstallScripts, true);
+
+  assert.match(args("--backend", "bogus", "--timeout", "60", "--", "x").error, /--backend is spine or depot/);
+  assert.match(args("--backend", "spine", "--timeout", "60", "--push", ".", "--", "npm", "test").error, /--backend spine is for --vet only/);
+  assert.match(args("--published-at", "2026-12-01T00:00:00Z", "--timeout", "60", "--", "x").error, /require --vet on the Spine backend/);
+  assert.match(args("--backend", "depot", "--include-trivy", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /require --vet on the Spine backend/);
+  assert.match(args("--pkg-name", "left-pad", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /require --published-at/);
+  assert.match(args("--pkg-version", "1.0.0", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /require --published-at/);
+  assert.match(args("--published-at", "not-a-date", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /ISO-8601/);
+  assert.match(args("--timeout", String(SPINE_VET_MAX_TIMEOUT + 1), "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /at most 3600 seconds/);
+});
+
+test("parseVetProbeCommand, buildSanitizedSpineEnv, and buildSpineVetArgs enforce strict offline non-secret invariants", () => {
+  assert.deepEqual(parseVetProbeCommand(["bash", "sandbox-probe.sh", "@scope/pkg-1.0"]), { kind: "pkg", pkg: "@scope/pkg-1.0" });
+  assert.deepEqual(parseVetProbeCommand(["bash", "sandbox-probe.sh", "--cmd", "true", "./jj --version"]), { kind: "cmd", installCmd: "true", startCmd: "./jj --version" });
+  for (const bad of [
+    ["bash", "sandbox-probe.sh"],
+    ["bash", "sandbox-probe.sh", "pkg;rm -rf /"],
+    ["bash", "sandbox-probe.sh", "../escape"],
+    ["bash", "sandbox-probe.sh", "--cmd"],
+    ["bash", "sandbox-probe.sh", "--cmd", "true"],
+    ["bash", "sandbox-probe.sh", "--cmd", "true", "   "],
+    ["bash", "sandbox-probe.sh", "--cmd", "echo a\nb", "echo ok"],
+    ["bash", "sandbox-probe.sh", "--cmd", "true", "a\0b"],
+    ["bash", "sandbox-probe.sh", "a", "b"],
+  ]) {
+    assert.ok(parseVetProbeCommand(bad).error, JSON.stringify(bad));
+  }
+
+  const sanitized = buildSanitizedSpineEnv({
+    PATH: "/usr/bin:/bin",
+    HOME: "/home/agent",
+    XDG_RUNTIME_DIR: "/run/user/1002",
+    DEPOT_TOKEN: "secret1",
+    GITHUB_TOKEN: "secret2",
+    CLAUDE_CODE_OAUTH_TOKEN: "secret3",
+    AWS_SECRET_ACCESS_KEY: "secret4",
+    ANTHROPIC_API_KEY: "secret5",
+    OPENAI_API_KEY: "secret6",
+    GEMINI_API_KEY: "secret7",
+  });
+  assert.equal(sanitized.PATH, "/usr/bin:/bin");
+  assert.equal(sanitized.XDG_RUNTIME_DIR, "/run/user/1002");
+  for (const leaked of ["DEPOT_TOKEN", "GITHUB_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"]) {
+    assert.equal(Object.hasOwn(sanitized, leaked), false, `${leaked} must never reach Spine vetting subprocess`);
+  }
+
+  const run = args("--type", "small", "--timeout", "900", "--vet", "sandbox", "--published-at", "2026-12-01T00:00:00Z", "--include-trivy", "--", "bash", "sandbox-probe.sh", "left-pad");
+  const spineArgs = buildSpineVetArgs(run, "/v/sandbox", parseVetProbeCommand(run.command));
+  assert.ok(!spineArgs.includes("--network"), "Spine vetting args must NEVER enable --network");
+  assert.ok(spineArgs.includes("--json"));
+  assert.ok(spineArgs.includes("--published-at"));
+  assert.ok(!spineArgs.includes("--no-publish-age"));
+  assert.ok(spineArgs.includes("--include-trivy"));
+  assert.equal(spineArgs[spineArgs.indexOf("--image") + 1], SPINE_VET_IMAGE);
+  assert.equal(spineArgs.at(-1), SPINE_VET_PROBE_SCRIPT);
+  assert.ok(Buffer.byteLength(SPINE_VET_PROBE_SCRIPT, "utf8") < 4096, "probe command must stay under Spine MAX_VETTING_COMMAND_BYTES");
+
+  // Verify the inline JS inside SPINE_VET_PROBE_SCRIPT parses cleanly under node --check.
+  const body = SPINE_VET_PROBE_SCRIPT.replace(/^node -e '/, "").replace(/'$/, "");
+  const check = spawnSync(process.execPath, ["--input-type=commonjs", "--check"], { input: body, encoding: "utf8" });
+  assert.equal(check.status, 0, check.stderr);
+});
+
+test("validateSpineVetReport enforces fail-closed invariants on every verdict and hardening field", () => {
+  assert.deepEqual(validateSpineVetReport(makeSpineReport(), 0), { ok: true, exitCode: 0, reason: "" });
+  assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "fail", exitCode: 1, reasons: ["gitleaks: 1 secret"] }), 1).exitCode, 1);
+  // Confirmed fail overrides a bogus exit 0.
+  assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "fail", exitCode: 1 }), 0).exitCode, 1);
+  // Remote backend with remote-daemon-policy passes cleanly.
+  assert.deepEqual(
+    validateSpineVetReport(makeSpineReport({ sandbox: { backend: "remote", hardeningVerified: false, hardeningBoundary: "remote-daemon-policy" } }), 0),
+    { ok: true, exitCode: 0, reason: "" },
+  );
+  // Any broken isolation invariant on a claimed pass fails closed with exit 1 + hardeningViolation (needs owner review, never retryable NOT_STARTED).
+  for (const broken of [
+    makeSpineReport({ sandbox: { network: true } }),
+    makeSpineReport({ sandbox: { containerUser: "0:0" } }),
+    makeSpineReport({ staging: { readOnlyMount: false } }),
+    makeSpineReport({ sandbox: { image: "node:latest" } }),
+    makeSpineReport({ sandbox: { backend: "custom" } }),
+    makeSpineReport({ sandbox: { backend: "docker", hardeningVerified: false } }),
+    makeSpineReport({ sandbox: { backend: "remote", hardeningBoundary: "custom-executor" } }),
+  ]) {
+    const v = validateSpineVetReport(broken, 0);
+    assert.equal(v.ok, false);
+    assert.equal(v.exitCode, 1, JSON.stringify(v));
+    assert.equal(v.hardeningViolation, true, JSON.stringify(v));
+    assert.match(v.reason, /hardening contradiction/);
+  }
+  // Isolation violations take precedence even when the container timed out or returned no-result.
+  const timedOutUnhardened = validateSpineVetReport(
+    makeSpineReport({ verdict: "no-result", exitCode: TIMED_OUT, sandbox: { status: "no-result", backend: "docker", network: true, timedOut: true } }),
+    TIMED_OUT,
+  );
+  assert.equal(timedOutUnhardened.ok, false);
+  assert.equal(timedOutUnhardened.exitCode, 1);
+  assert.equal(timedOutUnhardened.hardeningViolation, true);
+  // Pre-launch setup failure (container never ran: hardeningBoundary="none", exitCode=null) is retryable NOT_STARTED (75), not a hardening contradiction.
+  const noSocket = validateSpineVetReport(
+    makeSpineReport({
+      verdict: "no-result",
+      exitCode: NOT_STARTED,
+      sandbox: { status: "no-result", backend: "docker", hardeningVerified: false, hardeningBoundary: "none", exitCode: null },
+      reasons: ["sandbox: rootless Docker socket not configured"],
+    }),
+    NOT_STARTED,
+  );
+  assert.equal(noSocket.ok, false);
+  assert.equal(noSocket.exitCode, NOT_STARTED);
+  assert.equal(noSocket.hardeningViolation, undefined);
+  // Non-isolation report contradictions fail closed with NOT_STARTED (75).
+  for (const broken of [
+    makeSpineReport({ preRun: { status: "no-result" } }),
+    makeSpineReport({ sandbox: { status: "no-result" } }),
+    makeSpineReport({ sandbox: { exitCode: 1 } }),
+    makeSpineReport({ exitCode: 75 }),
+  ]) {
+    const v = validateSpineVetReport(broken, 0);
+    assert.equal(v.ok, false);
+    assert.equal(v.exitCode, NOT_STARTED, JSON.stringify(v));
+  }
+  assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "no-result", exitCode: 124, sandbox: { timedOut: true } }), 124).exitCode, TIMED_OUT);
+  assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "no-result", exitCode: 130, sandbox: { aborted: true } }), 130).exitCode, INTERRUPTED);
+  assert.equal(validateSpineVetReport(null, 0).exitCode, NOT_STARTED);
+  assert.equal(validateSpineVetReport(null, 124).exitCode, TIMED_OUT);
+});
+
+test("--vet primary Spine path: zero Depot calls, propagates pass/fail/no-result/timeout cleanly without silent Depot fallback", async () => {
+  const noDepot = {
+    key: async () => { throw new Error("depot-org key must not be read for Spine --vet"); },
+    api: () => { throw new Error("Depot API must not be called for Spine --vet"); },
+    slot: () => { throw new Error("Depot slot must not be taken for Spine --vet"); },
+    record: () => { throw new Error("Depot ledger must not be written for Spine --vet"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+  };
+
+  // Pass path: emits sanitized SANDBOX lines + SANDBOX-RUN: spinevet... stopped; matching pinned-sandbox.sh.
+  const seenInvocations = [];
+  const passWorld = world({
+    ...noDepot,
+    spineVet: async (scriptPath, spineArgs, opts) => {
+      seenInvocations.push({ scriptPath, spineArgs, opts });
+      return { exitCode: 0, stdout: JSON.stringify(makeSpineReport()), stderr: "" };
+    },
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], passWorld.deps), 0);
+  assert.equal(seenInvocations.length, 1);
+  assert.equal(seenInvocations[0].scriptPath, "/spine/scripts/spine-vet-sandbox.mjs");
+  assert.ok(!seenInvocations[0].spineArgs.includes("--network"));
+  assert.match(passWorld.out.join("\n"), /SANDBOX left-pad \| Spine rootless/);
+  assert.match(passWorld.out.join("\n"), /SANDBOX spine pre-run \(pass\)/);
+  assert.match(passWorld.out.at(-1), /^SANDBOX-RUN: spinevet[0-9a-f]{8} stopped; .* USD 0\.0000$/);
+
+  // Fail path (finding): stops install with exit 1 and never calls Depot.
+  const failWorld = world({
+    ...noDepot,
+    spineVet: async () => ({ exitCode: 1, stdout: JSON.stringify(makeSpineReport({ verdict: "fail", exitCode: 1, reasons: ["gitleaks: 1 secret finding(s)"] })), stderr: "" }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], failWorld.deps), 1);
+  assert.match(failWorld.out.at(-1), /verdict=fail.*gitleaks/);
+
+  // Missing Spine CLI: fails closed with exit 75 and names explicit --backend depot warm backup.
+  const missingWorld = world({ ...noDepot, resolveSpineVetScript: () => null });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], missingWorld.deps), NOT_STARTED);
+  assert.match(missingWorld.out.join("\n"), /not started: no result.*--backend depot/);
+
+  // Unhardened claimed pass (network=true): fails closed with exit 1 + needs owner review (never NOT_STARTED / --backend depot).
+  const unhardenedWorld = world({
+    ...noDepot,
+    spineVet: async () => ({ exitCode: 0, stdout: JSON.stringify(makeSpineReport({ sandbox: { network: true } })), stderr: "" }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], unhardenedWorld.deps), 1);
+  assert.match(unhardenedWorld.out.join("\n"), /hardening contradiction \(network was not disabled\): needs owner review/);
+  assert.doesNotMatch(unhardenedWorld.out.join("\n"), /--backend depot/);
+
+  // Timeout: returns 124.
+  const timeoutWorld = world({
+    ...noDepot,
+    spineVet: async () => ({ exitCode: TIMED_OUT, stdout: JSON.stringify(makeSpineReport({ verdict: "no-result", exitCode: TIMED_OUT, sandbox: { status: "no-result", timedOut: true } })), stderr: "" }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], timeoutWorld.deps), TIMED_OUT);
+
+  // Interrupt: returns 130 even if the child exits with code 1 after SIGTERM.
+  let triggerInterrupt;
+  const interruptWorld = world({
+    ...noDepot,
+    onSignal: (end) => { triggerInterrupt = end; return () => {}; },
+    spineVet: async (_script, _args, opts) => new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve({ exitCode: 1, stdout: "", stderr: "" }));
+      setImmediate(() => triggerInterrupt("interrupted"));
+    }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], interruptWorld.deps), INTERRUPTED);
+  assert.match(interruptWorld.out.join("\n"), /SANDBOX-RUN: interrupted/);
+  assert.match(interruptWorld.out.at(-1), /^SANDBOX-RUN: spinevet[0-9a-f]{8} stopped; interrupted$/);
+
+  // Interrupt escalated to SIGKILL warns that the container may still be running and returns 130.
+  let triggerSigkillInterrupt;
+  const sigkillInterruptWorld = world({
+    ...noDepot,
+    onSignal: (end) => { triggerSigkillInterrupt = end; return () => {}; },
+    spineVet: async (_script, _args, opts) => new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve({ exitCode: null, signal: "SIGKILL", forceKilled: true, stdout: "", stderr: "" }));
+      setImmediate(() => triggerSigkillInterrupt("interrupted"));
+    }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], sigkillInterruptWorld.deps), INTERRUPTED);
+  assert.match(sigkillInterruptWorld.out.join("\n"), /interrupted; the Spine vetting container may still be running/);
+
+  // Interrupt after a hardening violation report surfaces exit 1 (needs owner review) instead of masking it as 130.
+  let triggerHardeningInterrupt;
+  const hardeningInterruptWorld = world({
+    ...noDepot,
+    onSignal: (end) => { triggerHardeningInterrupt = end; return () => {}; },
+    spineVet: async (_script, _args, opts) => new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve({
+        exitCode: 130,
+        stdout: JSON.stringify(makeSpineReport({ verdict: "no-result", exitCode: 130, sandbox: { status: "no-result", network: true, aborted: true } })),
+        stderr: "",
+      }));
+      setImmediate(() => triggerHardeningInterrupt("interrupted"));
+    }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], hardeningInterruptWorld.deps), 1);
+  assert.match(hardeningInterruptWorld.out.join("\n"), /hardening contradiction \(network was not disabled\): needs owner review/);
+});
+
+test("resolveSpineVetScript ignores symlinks and missing paths; detectSpineShadowVettingConfig requires matching profile", { skip: process.platform === "win32" }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "sandbox-spine-resolve-"));
+  try {
+    const real = join(dir, "real.mjs");
+    const link = join(dir, "link.mjs");
+    writeFileSync(real, "// ok\n");
+    symlinkSync(real, link);
+    assert.equal(resolveSpineVetScript([join(dir, "missing.mjs"), link]), null, "symlinks must not be accepted as Spine vetting CLI");
+    assert.equal(resolveSpineVetScript([link, real]), real);
+    assert.equal(detectSpineShadowVettingConfig({ socketPath: join(dir, "none.sock"), snapshotDir: dir, policyPath: real }), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("SPINE_VET_PROBE_SCRIPT fails closed (exit 3) when a package has no runnable bin or --cmd has no start command", { skip: process.platform === "win32" }, () => {
+  const ws = mkdtempSync(join(tmpdir(), "spine-probe-nobin-"));
+  try {
+    mkdirSync(join(ws, "node_modules", "no-bin-pkg"), { recursive: true });
+    writeFileSync(join(ws, "node_modules", "no-bin-pkg", "package.json"), JSON.stringify({ name: "no-bin-pkg", version: "1.0.0" }));
+    const body = SPINE_VET_PROBE_SCRIPT.replace(/^node -e '/, "").replace(/'$/, "").replaceAll("/workspace", ws);
+    const noBin = spawnSync(process.execPath, ["-e", body], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, VET_MODE: "pkg", VET_PACKAGE: "no-bin-pkg" },
+    });
+    assert.equal(noBin.status, 3, noBin.stdout + noBin.stderr);
+    assert.match(noBin.stdout, /start exit none \(no result: no runnable bin\)/);
+    assert.ok(SPINE_VET_PROBE_SCRIPT.includes("SANDBOX files outside /tmp: not measured (enforced read-only rootfs and /workspace:ro)"));
+    assert.match(noBin.stdout, /SANDBOX files outside \/tmp: not measured \(enforced read-only rootfs/);
+    assert.match(noBin.stdout, /SANDBOX processes left running: (?:not measured|\d+)/);
+
+    const noStart = spawnSync(process.execPath, ["-e", body], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, VET_MODE: "cmd", VET_INSTALL_CMD: "true", VET_START_CMD: "" },
+    });
+    assert.equal(noStart.status, 3, noStart.stdout + noStart.stderr);
+    assert.match(noStart.stdout, /start exit none \(no result: no start command\)/);
+
+    // Long scoped package names must not truncate `| install exit ... | start exit ...` on the header line.
+    const longPkg = "@very-long-scope-name-for-testing/typescript-language-server-super-long-package-name";
+    mkdirSync(join(ws, "node_modules", longPkg), { recursive: true });
+    writeFileSync(join(ws, "node_modules", longPkg, "package.json"), JSON.stringify({ name: longPkg, version: "1.0.0" }));
+    const longRes = spawnSync(process.execPath, ["-e", body], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, VET_MODE: "pkg", VET_PACKAGE: longPkg },
+    });
+    assert.equal(longRes.status, 3, longRes.stdout + longRes.stderr);
+    const header = longRes.stdout.split("\n")[0];
+    assert.ok(header.length <= 200, `header exceeded 200 chars: ${header.length}`);
+    assert.match(header, /\| install exit 0 \| start exit none \(no result: no runnable bin\)$/);
+  } finally {
+    rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("runSpineVet enforces a host-side deadline timer and waits for teardown before reporting stopped (exit 124)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  // Case 1: Child exits after abort -> waits and reports stopped.
+  let abortedClean = false;
+  const cleanWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise((resolveRun) => {
+      signal.addEventListener("abort", () => {
+        abortedClean = true;
+        resolveRun({ exitCode: null, stdout: "", stderr: "" });
+      }, { once: true });
+    }),
+  });
+  const pendingClean = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], cleanWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  assert.equal(await pendingClean, TIMED_OUT);
+  assert.equal(abortedClean, true);
+  assert.match(cleanWorld.out.join("\n"), /ran past its timeout of 10 seconds and was stopped/);
+  assert.match(cleanWorld.out.at(-1), /^SANDBOX-RUN: spinevet[0-9a-f]{8} stopped; timed out after 10 seconds$/);
+
+  // Case 2: Child never settles even after abort -> waits through kill grace, then warns container may still be running.
+  let abortedHung = false;
+  const hungWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise(() => {
+      signal.addEventListener("abort", () => { abortedHung = true; }, { once: true });
+    }),
+  });
+  const pendingHung = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], hungWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(SPINE_VET_KILL_GRACE_MS);
+  assert.equal(await pendingHung, TIMED_OUT);
+  assert.equal(abortedHung, true);
+  assert.match(hungWorld.out.join("\n"), /may still be running: check rootless docker ps -f label=spine\.runner=1/);
+
+  // Case 3: Child exits only via SIGKILL (forceKilled) -> warns container may still be running.
+  const killedWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise((resolveRun) => {
+      signal.addEventListener("abort", () => {
+        resolveRun({ exitCode: null, signal: "SIGKILL", forceKilled: true, stdout: "", stderr: "" });
+      }, { once: true });
+    }),
+  });
+  const pendingKilled = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], killedWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  assert.equal(await pendingKilled, TIMED_OUT);
+  assert.match(killedWorld.out.join("\n"), /may still be running: check rootless docker ps -f label=spine\.runner=1/);
+
+  // Case 4: Host-side deadline timeout where child emits a hardening contradiction report during SIGTERM teardown -> exit 1 (needs owner review), not 124.
+  const timedOutBreachWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise((resolveRun) => {
+      signal.addEventListener("abort", () => {
+        resolveRun({
+          exitCode: TIMED_OUT,
+          stdout: JSON.stringify(makeSpineReport({ verdict: "no-result", exitCode: TIMED_OUT, sandbox: { status: "no-result", network: true, timedOut: true } })),
+          stderr: "",
+        });
+      }, { once: true });
+    }),
+  });
+  const pendingBreach = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], timedOutBreachWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  assert.equal(await pendingBreach, 1);
+  assert.match(timedOutBreachWorld.out.at(-1), /hardening contradiction \(network was not disabled\): needs owner review/);
+
+  // Case 5: Hung child during SIGINT/SIGTERM interrupt settles after SPINE_VET_KILL_GRACE_MS (not waiting for run.timeout + margin).
+  let triggerHungInterrupt;
+  const hungInterruptWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    onSignal: (end) => { triggerHungInterrupt = end; return () => {}; },
+    spineVet: () => new Promise(() => {}),
+  });
+  const pendingHungInterrupt = main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], hungInterruptWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  triggerHungInterrupt("interrupted");
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(SPINE_VET_KILL_GRACE_MS);
+  assert.equal(await pendingHungInterrupt, INTERRUPTED);
+  assert.match(hungInterruptWorld.out.at(-1), /interrupted; the Spine vetting container may still be running/);
 });

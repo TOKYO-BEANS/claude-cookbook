@@ -13,7 +13,7 @@
 | AI review of every change / PR | **Spine AI Change Reviewer** (Spine Changes: Claude Opus + locked-down Gemini 4 Neon failover; [ai-review.md](ai-review.md)) | Depot `ai-review` job (required on GitHub PR merges; [ai-review.md](ai-review.md)) |
 | Live site visual & speed gates | Site's recorded check script (or **Spine Site Inspector** where recorded & approved in project `CLAUDE.md`; [visual-check.md](visual-check.md)) | — |
 | Fix findings, failed checks, conflicts | Claude / Gemini (`sa-*` workflows, Change fixes) | — |
-| Vet outside code before install | Local Gitleaks, OSV-Scanner, Trivy -> 1 **Depot** sandbox run (`--vet` ONLY, [connecting.md](connecting.md), [vetting-sandbox.md](vetting-sandbox.md); NEVER part of CI) | — |
+| Vet outside code before install | Local Gitleaks, OSV-Scanner, Trivy -> **Spine** vetting sandbox (`sandbox-run.mjs --vet`, default `--backend spine`, [connecting.md](connecting.md), [vetting-sandbox.md](vetting-sandbox.md); NEVER part of CI) | **Depot** sandbox (`--backend depot`) |
 
 - Default setup (where active) uses Depot runners in private repos & GitHub's in public. NEVER re-enable it for a moved repo. Runners, AI Scan, costs & Advanced Security purchase (30 Nov 2026): [security-costs.md](security-costs.md).
 - Renaming/retiring a required check MUST update `Stack Atlas checks` ruleset in same change (why: else every PR waits on a check that never reports). Standard writes ruleset after repo CI runs on default branch, w/ CodeQL rule in place before Semgrep drops code rules.
