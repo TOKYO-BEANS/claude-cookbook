@@ -7,7 +7,10 @@
 //
 //   node intake.mjs plan --fit standard|hard|neon --repo TOKYO-BEANS/<name> --provider claude|other [--base origin/<branch>] [--claude-only]
 //   node intake.mjs plan --fit standard|hard|neon --here --model <this chat's model id> [--claude-only]
-//   (--claude-only: a job Gemini must not run, i.e. a Claude-only tool, untrusted content, a fork or a dependency;
+//   (--claude-only: a job Gemini must not run, i.e. a Claude-only tool, general security audit,
+//    untrusted repo/fork/download, or reading texts/; scripted stack-updates vetting via
+//    pinned-vet.sh/binary-vet.sh/pinned-install.sh omits --claude-only so it runs Opus high when
+//    Claude has room and fails over to Gemini flagship high when Claude is spent;
 //    --provider is this chat's own (claude, or other for Gemini and Codex): never guessed, since a
 //    wrong guess drops the start check from a non-Claude start)
 //   node intake.mjs attachments [--thread <id>]     the files of this chat's messages, to forward
@@ -186,9 +189,13 @@ export function planHere({ fit, decision, model, claudeOnly = false }) {
   // unknown budget keeps the chat it is in, as every job does).
   if (claudeOnly && !(named && family(named) === "claude") && (!onClaude || isObject(decision))) return waiting({ fit, decision, why: "this job must not run on Gemini and Claude has no known capacity now: do not start it here; say so and when" });
   if (!isObject(decision)) return { action: "stay", fit, why: "model budget unknown: keep this chat's model and say so" };
-  const target = named;
+  // Claude drained while Gemini has capacity: non-claudeOnly jobs (incl. scripted stack-updates vetting)
+  // fail over to Gemini flagship high instead of staying on a drained Claude model.
+  const spare = !claudeOnly && isObject(decision.byFit) && decision.byFit.neon && family(decision.byFit.neon) === "gemini" ? decision.byFit.neon : null;
+  const failover = named === null && spare !== null;
+  const target = named ?? spare;
   if (!target) return { action: "stay", fit, why: "the budget names no model for this fit now: keep this chat's model" };
-  if (target.model === model) return { action: "stay", fit, why: `${target.label} is the fit: work here` };
+  if (target.model === model) return { action: "stay", fit, why: failover ? `Claude has no capacity now: stay on ${target.label} for our own repository` : `${target.label} is the fit: work here` };
   // A Codex chat is neither family: any model the budget names is another provider's for it,
   // so it hands over and never switches in place.
   const mine = onClaude ? "claude" : model.startsWith("gemini-") ? "gemini" : "other";
@@ -197,7 +204,8 @@ export function planHere({ fit, decision, model, claudeOnly = false }) {
     const how = fit === "hard" ? "then queue the job to this chat (t3_thread_send, mode queue) and end the turn, so the whole job runs on it" : "and keep working: later turns run on it";
     return { action: "configure", fit, modelSelection: selection(target), why: `${target.label} fits: t3_thread_configure with this modelSelection, ${how}` };
   }
-  return { action: "takeover", fit, modelSelection: selection(target), workspaceStrategy: { type: "existing_worktree", worktreePath: "<this chat's checkout>" }, why: `${target.label} fits: t3_thread_launch on this checkout (recipes/model-budget.md, cross-provider takeover), then settle this chat` };
+  const lead = failover ? `Claude has no capacity now: failover to ${target.label}` : `${target.label} fits`;
+  return { action: "takeover", fit, modelSelection: selection(target), workspaceStrategy: { type: "existing_worktree", worktreePath: "<this chat's checkout>" }, why: `${lead}: t3_thread_launch on this checkout (recipes/model-budget.md, cross-provider takeover), then settle this chat` };
 }
 
 // What a brief written by intake must hold, so the job's chat can stand on it alone and the
@@ -276,7 +284,7 @@ export const INBOX_TEXT = [
   "",
   "- Do NOT do the job in this chat, and change no file here.",
   "- Load the `cookbook` skill and read its `recipes/intake.md` now; follow it step by step.",
-  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; standard for Claude/ops/security/untrusted; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini must not run it), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
+  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini must not run it — omit `--claude-only` for scripted stack-updates vetting so it fails over to Gemini when Claude is spent), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");

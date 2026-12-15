@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { RESPONSE_LIMIT, TEXT_LIMIT, readLatest, releaseNotes, releaseText } from "../plugins/cookbook/skills/stack-updates/scripts/lib/feeds.mjs";
+import { RELEASES_JQ, RESPONSE_LIMIT, TEXT_LIMIT, readLatest, releaseNotes, releaseText } from "../plugins/cookbook/skills/stack-updates/scripts/lib/feeds.mjs";
 import { CHANGELOG_HOSTS } from "../plugins/cookbook/skills/stack-updates/scripts/lib/tables.mjs";
 
 const fx = (name) => readFileSync(new URL(`./fixtures/stack-updates/feeds/${name}`, import.meta.url), "utf8");
@@ -22,12 +22,13 @@ function fakeFetcher(table = {}) {
   fetcher.calls = calls;
   return fetcher;
 }
-// gh answering from a table of "api <endpoint>" -> stdout, recording every call.
+// gh answering from a table of "api <endpoint>" -> stdout (matching full args first,
+// then "api <endpoint>" when extra flags like `--jq` are passed), recording every call.
 function fakeGh(table = {}) {
   const calls = [];
   const gh = async (args) => {
     calls.push(args);
-    const hit = table[args.join(" ")];
+    const hit = table[args.join(" ")] ?? table[args.slice(0, 2).join(" ")];
     return hit === undefined ? { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" } : { code: 0, stdout: hit, stderr: "" };
   };
   gh.calls = calls;
@@ -237,7 +238,7 @@ test("release text is returned as data: nothing in it is acted on", async () => 
   const d = deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(evil) } });
   const text = await releaseText({ kind: "github", repository: "o/r" }, "1.0.0", "2.0.0", d);
   assert.match(text, /evil\.example/);
-  assert.deepEqual(d.gh.calls, [["api", "repos/o/r/releases?per_page=30"]]);
+  assert.deepEqual(d.gh.calls, [["api", "repos/o/r/releases?per_page=30", "--jq", RELEASES_JQ]]);
   assert.equal(d.fetcher.calls.length, 0);
 });
 
@@ -285,6 +286,51 @@ test("releaseNotes: a read that failed carries its reason; a feed with no notes 
   assert.deepEqual(empty, { text: "", whole: true });
   // releaseText is its text.
   assert.equal(await releaseText({ kind: "github", repository: "o/r" }, "1.0.0", "2.0.0", deps()), "");
+});
+
+test("releases: component-prefixed stable tags (rust-v0.177.4), slim jq projection, and truncated/timedOut errors", async () => {
+  const codexRels = [
+    { tag_name: "rust-v0.179.0-alpha.3", draft: false, prerelease: true, published_at: "2026-12-15T00:00:00Z", body: "alpha" },
+    { tag_name: "rust-v0.177.4", draft: false, prerelease: false, published_at: "2026-12-12T22:05:00Z", body: "Fixes a crash." },
+    { tag_name: "rust-v0.177.3", draft: false, prerelease: false, published_at: "2026-12-11T10:00:00Z", body: "Adds a flag." },
+    { tag_name: "build-0.177.5", draft: false, prerelease: false, published_at: "2026-12-13T00:00:00Z", body: "unprefixed-without-v ignored" },
+  ];
+  const d = deps({ gh: { "api repos/openai/codex/releases?per_page=30": JSON.stringify(codexRels) } });
+  const notes = await releaseNotes({ kind: "github", repository: "openai/codex" }, "0.177.3", "0.177.4", d);
+  assert.equal(notes.whole, true);
+  assert.match(notes.text, /rust-v0\.177\.4/);
+  assert.match(notes.text, /Fixes a crash/);
+  assert.doesNotMatch(notes.text, /rust-v0\.177\.3|alpha|ignored/);
+  assert.deepEqual(d.gh.calls, [["api", "repos/openai/codex/releases?per_page=30", "--jq", RELEASES_JQ]]);
+  // readLatest accepts component-prefixed stable tags and still rejects prereleases or non-`-v` prefixes.
+  const latestOk = await readLatest({ kind: "github", repository: "openai/codex" }, deps({ gh: { "api repos/openai/codex/releases/latest": JSON.stringify({ tag_name: "rust-v0.177.4", draft: false, prerelease: false }) } }));
+  assert.deepEqual(latestOk, { ok: true, version: "0.177.4", source: "https://github.com/openai/codex/releases/tag/rust-v0.177.4" });
+  for (const bad of ["rust-v0.179.0-alpha.3", "build-0.177.4", "v1.0.0-rc1-v0.0.1"]) {
+    const r = await readLatest({ kind: "github", repository: "openai/codex" }, deps({ gh: { "api repos/openai/codex/releases/latest": JSON.stringify({ tag_name: bad, draft: false, prerelease: false }) } }));
+    assert.equal(r.ok, false, bad);
+  }
+  // Mixed monorepo page of 30: unrelated `sdk-v0.1.0` must NOT trigger reachesBack (`whole: true`) or leak into notes.
+  const monorepo = [
+    { tag_name: "rust-v0.177.4", draft: false, prerelease: false, published_at: "2026-12-12T22:05:00Z", body: "Rust CLI fix." },
+    ...Array.from({ length: 28 }, (_, i) => ({ tag_name: `rust-v0.178.0-alpha.${i + 1}`, draft: false, prerelease: true, published_at: "2026-12-13T00:00:00Z", body: "alpha" })),
+    { tag_name: "sdk-v0.1.0", draft: false, prerelease: false, published_at: "2026-12-01T00:00:00Z", body: "SDK notes must stay out." },
+  ];
+  const monoNotes = await releaseNotes({ kind: "github", repository: "openai/codex" }, "0.177.3", "0.177.4", deps({ gh: { "api repos/openai/codex/releases?per_page=30": JSON.stringify(monorepo) } }));
+  assert.equal(monoNotes.whole, false, "unrelated component prefix must not satisfy reachesBack");
+  assert.match(monoNotes.text, /Rust CLI fix/);
+  assert.doesNotMatch(monoNotes.text, /SDK notes/);
+  // Ambiguous multi-prefix match at `to` fails closed (never mixes prefixes or claims whole).
+  const ambig = [
+    { tag_name: "rust-v1.0.0", draft: false, prerelease: false, body: "rust" },
+    { tag_name: "py-v1.0.0", draft: false, prerelease: false, body: "py" },
+  ];
+  const ambigNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "0.9.0", "1.0.0", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(ambig) } }));
+  assert.equal(ambigNotes.text, "");
+  // Truncated and timed-out gh runs report clear causes instead of "exit null".
+  const trunc = await releaseNotes({ kind: "github", repository: "o/r" }, "1.0.0", "1.1.0", { fetcher: fakeFetcher(), gh: async () => ({ code: null, stdout: "", stderr: "", truncated: true }) });
+  assert.deepEqual(trunc, { text: "", error: "Response exceeded the size limit" });
+  const slow = await releaseNotes({ kind: "github", repository: "o/r" }, "1.0.0", "1.1.0", { fetcher: fakeFetcher(), gh: async () => ({ code: null, stdout: "", stderr: "", timedOut: true }) });
+  assert.deepEqual(slow, { text: "", error: "gh api timed out" });
 });
 
 // ---- final review fixes --------------------------------------------------------
