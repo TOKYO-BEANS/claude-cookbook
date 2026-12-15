@@ -10,7 +10,9 @@ Everything Codex reads goes to OpenAI under owner's ChatGPT sign-in.
 - **Per question:** brief + files child reads to answer it.
 - **Nothing fences reading:** Child can read any file owner's account can: unattended has full access; supervised sandbox is read-only, not fenced (only 1st command seen to wait for a click, 16 November 2026). Rules below rely on session & checks, not a wall.
 
-## Before the call: no check, no consult
+## Before a read-only consult: no check, no consult
+
+Applies to read-only [codex-consult](codex-consult.md) runs (full own-repo peer threads follow `codex-start-check.mjs` + `TOKYO-BEANS/*` rules per [codex](codex.md) & [codex-decisions](codex-decisions.md)):
 
 - **Scan:** Run `gitleaks dir --no-banner --redact <path>` over checkout. A finding stops consult & is its own security finding. Gitleaks unable to run also stops consult.
 - **Ignored files:** Run `git status --short --ignored`. Any ignored file that can hold a secret (`.env`, key/token file) -> ask owner first, even after clean scan.
@@ -29,7 +31,7 @@ Dates & wording: [codex-decisions](codex-decisions.md).
 
 ## Models
 
-- Answering models: Codex page. Refused on ChatGPT sign-in (16 November 2026): `gpt-6-luna` & `gpt-6.1-sol` ("model is not supported when using Codex with a ChatGPT account"), though capabilities list shows them.
+- Answering models: newest flagship Astra (`gpt-6.3-astra`, `reasoningEffort: "high"` / `"xhigh"`, or explicit `"persistent"` for goal-driven long runs; NEVER `sol`, `terra`, `luna`, `mini`, `nano`, or `low`/`medium` effort). Refused on ChatGPT sign-in (16 Nov 2026): `gpt-6-luna` & `gpt-6.1-sol` ("model is not supported when using Codex with a ChatGPT account").
 - On refusal: stop that consult and report ONLY two things: model tried & exact refusal text. NEVER paste config file contents into chat, report, or evidence. NEVER switch model unasked.
 
 ## Cost and no Codex

@@ -25,15 +25,16 @@ const M = DEFAULT_MODELS;
 const NOW = Date.parse("2026-12-10T12:00:00Z");
 const DAY = 86400000;
 const REPO = "TOKYO-BEANS/example-shop";
-const FLAGSHIPS = [M.opus.model, M.fable.model, M.gemini.model];
+const FLAGSHIPS = [M.opus.model, M.fable.model, M.gemini.model, M.codex.model];
 
-// The budget's answer in the shape decide() gives it, for one state of the two providers.
-const byFit = ({ claude, fable, gemini }) => ({
+// The budget's answer in the shape decide() gives it, for one state of the three providers.
+const byFit = ({ claude, fable, gemini, codex = false }) => ({
   standard: claude ? M.opus : null,
   hard: claude ? (fable ? M.fable : M.opus) : null,
-  neon: gemini ? { ...M.gemini, scope: "tokyo-beans-only" } : claude ? M.opus : null,
+  neon: gemini ? { ...M.gemini, scope: "tokyo-beans-only" } : codex ? { ...M.codex, scope: "tokyo-beans-only" } : claude ? M.opus : null,
+  astra: codex ? { ...M.codex, scope: "tokyo-beans-only" } : claude ? (fable ? M.fable : M.opus) : gemini ? { ...M.gemini, scope: "tokyo-beans-only" } : null,
 });
-const STATES = [true, false].flatMap((claude) => [true, false].flatMap((fable) => [true, false].map((gemini) => ({ claude, fable, gemini }))));
+const STATES = [true, false].flatMap((claude) => [true, false].flatMap((fable) => [true, false].flatMap((gemini) => [true, false].map((codex) => ({ claude, fable, gemini, codex })))));
 const decisionOf = (s) => ({ byFit: byFit(s), why: "test", claude: { wait: s.claude ? null : { until: NOW + DAY } } });
 
 test("planLaunch: every fit, provider and budget state gives a flagship at high in a fresh worktree, or a wait", () => {
@@ -45,35 +46,37 @@ test("planLaunch: every fit, provider and budget state gives a flagship at high 
         assert.ok(["launch", "wait"].includes(p.action), at);
         if (p.action === "wait") {
           // Nothing can run: for a Claude intake that is whenever Claude has no capacity (it
-          // cannot reach Gemini); for another intake only when Gemini has none either.
-          assert.equal(provider === "claude" ? s.claude : s.claude || s.gemini, false, at);
+          // cannot reach Gemini/Codex); for another intake only when neither Gemini nor Codex has capacity.
+          assert.equal(provider === "claude" ? s.claude : s.claude || s.gemini || s.codex, false, at);
           assert.equal(p.modelSelection, undefined, at);
           continue;
         }
         assert.ok(FLAGSHIPS.includes(p.modelSelection.model), at);
-        assert.ok(["high"].includes(p.modelSelection.options.effort ?? p.modelSelection.options.thought_level), at);
+        assert.ok(["high"].includes(p.modelSelection.options.effort ?? p.modelSelection.options.thought_level ?? p.modelSelection.options.reasoningEffort), at);
         assert.deepEqual(p.workspaceStrategy, WORKTREE, at);
         assert.equal(p.brief[0], `Repository: ${REPO}`, at);
         assert.match(p.brief[1], new RegExp(`^Fit: ${fit} -> \\S`), at);
         assert.deepEqual(lintBrief([...p.brief, "Intake: dispatched from abc12345; do not re-dispatch", "## Outcome", "x", "## Owner's words", "> x"].join("\n")).filter((k) => k !== "repository"), [], at);
         // The Codex start gate: a Claude chat never starts another provider in another project.
         if (provider === "claude") assert.equal(p.modelSelection.provider, "claudeAgent", at);
-        const relays = provider === "claude" && fit === "neon" && s.gemini && s.claude;
+        const relays = provider === "claude" && s.claude && ((fit === "neon" && (s.gemini || s.codex)) || (fit === "astra" && s.codex));
         assert.equal(p.relay !== null, relays, at);
         if (relays) {
           assert.equal(p.modelSelection.model, M.opus.model, at);
-          assert.equal(p.relay.model, M.gemini.model, at);
-          assert.match(p.brief[1], /first step, unless you are Gemini 4 Neon high already: hand this checkout, this brief word for word and its attachments \(intake\.mjs attachments\) to Gemini 4 Neon high/, at);
+          const expectedRelay = fit === "astra" ? M.codex : (s.gemini ? M.gemini : M.codex);
+          assert.equal(p.relay.model, expectedRelay.model, at);
+          assert.ok(p.brief[1].includes(`first step, unless you are ${expectedRelay.label} already: hand this checkout, this brief word for word and its attachments (intake.mjs attachments) to ${expectedRelay.label}`), at);
         }
-        // Failover: with Claude drained, an intake that is not Claude runs our job on Gemini.
-        const failover = provider === "other" && !s.claude && s.gemini;
+        // Failover: with Claude drained, an intake that is not Claude runs hard->Codex first (else Gemini), standard->Gemini first (else Codex).
+        const failover = provider === "other" && !s.claude && (s.gemini || s.codex);
         if (fit === "hard" && !failover) assert.equal(p.modelSelection.model, s.fable ? M.fable.model : M.opus.model, at);
         if (fit === "standard" && !failover) assert.equal(p.modelSelection.model, M.opus.model, at);
-        if (failover) assert.equal(p.modelSelection.model, M.gemini.model, at);
-        const direct = provider === "other" && s.gemini && (fit === "neon" || !s.claude);
+        if (failover && (fit === "hard" || fit === "astra")) assert.equal(p.modelSelection.model, s.codex ? M.codex.model : M.gemini.model, at);
+        if (failover && (fit === "standard" || fit === "neon")) assert.equal(p.modelSelection.model, s.gemini ? M.gemini.model : M.codex.model, at);
+        const direct = provider === "other" && p.modelSelection.provider !== "claudeAgent";
         assert.equal(p.startCheck, direct, at);
         assert.equal(p.brief.some((l) => l.includes("codex-start-check.mjs")), direct, at);
-        if (direct) assert.equal(p.modelSelection.provider, "antigravity", at);
+        if (direct) assert.ok(["antigravity", "codex"].includes(p.modelSelection.provider), at);
       }
     }
   }
@@ -138,6 +141,21 @@ test("planHere: stay when the model fits or the budget names none; switch inside
   assert.equal(planHere({ fit: "standard", decision: claudeSpent, model: M.gemini.model }).action, "stay");
   const launchVet = planLaunch({ fit: "standard", decision: claudeSpent, provider: "other", repo: REPO });
   assert.deepEqual([launchVet.action, launchVet.modelSelection.model, launchVet.startCheck], ["launch", M.gemini.model, true]);
+  // 3-provider planHere failover: when both Gemini & Codex have capacity and Claude is spent,
+  // standard -> Gemini, hard -> Codex Astra; when Codex is also spent, hard -> Gemini.
+  const claudeSpentBothPeers = decisionOf({ claude: false, fable: false, gemini: true, codex: true });
+  assert.deepEqual([planHere({ fit: "standard", decision: claudeSpentBothPeers, model: M.opus.model }).action, planHere({ fit: "standard", decision: claudeSpentBothPeers, model: M.opus.model }).modelSelection.model], ["takeover", M.gemini.model]);
+  assert.deepEqual([planHere({ fit: "hard", decision: claudeSpentBothPeers, model: M.opus.model }).action, planHere({ fit: "hard", decision: claudeSpentBothPeers, model: M.opus.model }).modelSelection.model], ["takeover", M.codex.model]);
+  assert.deepEqual([planHere({ fit: "hard", decision: claudeSpent, model: M.opus.model }).action, planHere({ fit: "hard", decision: claudeSpent, model: M.opus.model }).modelSelection.model], ["takeover", M.gemini.model]);
+  // --no-codex (scripted stack-updates vetting): fails over to Gemini when Claude is spent,
+  // and NEVER routes to Codex when both Claude & Gemini are spent.
+  const onlyCodex = decisionOf({ claude: false, fable: false, gemini: false, codex: true });
+  assert.equal(planLaunch({ fit: "standard", decision: onlyCodex, provider: "other", repo: REPO, noCodex: true }).action, "wait");
+  assert.equal(planLaunch({ fit: "standard", decision: claudeSpentBothPeers, provider: "other", repo: REPO, noCodex: true }).modelSelection.model, M.gemini.model);
+  assert.equal(planHere({ fit: "standard", decision: onlyCodex, model: M.opus.model, noCodex: true }).action, "stay");
+  assert.equal(planHere({ fit: "standard", decision: onlyCodex, model: M.codex.model, noCodex: true }).action, "wait");
+  assert.equal(planLaunch({ fit: "astra", decision: onlyCodex, provider: "other", repo: REPO, noCodex: true }).action, "error");
+  assert.equal(planHere({ fit: "astra", decision: onlyCodex, model: M.opus.model, noCodex: true }).action, "error");
   assert.equal(planHere({ fit: "hard", decision: all, model: "Not A Model" }).action, "error");
   assert.equal(planHere({ fit: "x", decision: all, model: M.opus.model }).action, "error");
   // Every state: a step never names a model outside the three, and a stay names none.
@@ -160,26 +178,33 @@ test("--claude-only: a job Gemini must not run never gets Gemini, from any intak
       for (const model of FLAGSHIPS) {
         const p = planHere({ fit, decision: decisionOf(s), model, claudeOnly: true });
         const at = JSON.stringify({ s, fit, model });
-        if (model === M.gemini.model) assert.equal(p.action, s.claude ? "takeover" : "wait", at);
+        if (model === M.gemini.model || model === M.codex.model) assert.equal(p.action, s.claude ? "takeover" : "wait", at);
         else if (!s.claude) assert.equal(p.action, "wait", `${at}: a Claude chat with no Claude capacity does not go on`);
         if (p.modelSelection) assert.equal(p.modelSelection.provider, "claudeAgent", at);
       }
     }
   }
   assert.equal(planHere({ fit: "standard", decision: null, model: M.gemini.model, claudeOnly: true }).action, "wait", "unknown budget is never enough left");
+  assert.equal(planHere({ fit: "standard", decision: null, model: M.codex.model, claudeOnly: true }).action, "wait", "unknown budget is never enough left on Codex");
   assert.equal(planHere({ fit: "standard", decision: null, model: M.opus.model, claudeOnly: true }).action, "stay");
   // Unknown budget: a launch names no model, so the new chat would keep the intake chat's own.
   const blind = planLaunch({ fit: "standard", decision: null, provider: "other", repo: REPO, claudeOnly: true });
   assert.deepEqual([blind.action, blind.modelSelection], ["wait", undefined], "a non-Claude intake never launches a Claude-only job blind");
   assert.equal(planLaunch({ fit: "standard", decision: null, provider: "claude", repo: REPO, claudeOnly: true }).action, "launch");
   assert.equal(planLaunch({ fit: "neon", decision: null, repo: REPO, claudeOnly: true }).action, "error");
+  assert.equal(planLaunch({ fit: "astra", decision: null, repo: REPO, claudeOnly: true }).action, "error");
   assert.equal(planLaunch({ fit: "neon", decision: decisionOf(STATES[0]), repo: REPO, claudeOnly: true }).action, "error");
+  assert.equal(planLaunch({ fit: "astra", decision: decisionOf(STATES[0]), repo: REPO, claudeOnly: true }).action, "error");
   assert.equal(planHere({ fit: "neon", decision: decisionOf(STATES[0]), model: M.opus.model, claudeOnly: true }).action, "error");
-  // A Codex chat is neither Claude nor Gemini: it hands over to either, and never switches in place.
+  assert.equal(planHere({ fit: "astra", decision: decisionOf(STATES[0]), model: M.opus.model, claudeOnly: true }).action, "error");
+  // A Codex chat hands over to Claude/Gemini for standard/hard/neon, configures in-place to Astra on fit=astra, and stays on gpt-6.3-astra.
   for (const fit of ["standard", "hard", "neon"]) {
     const p = planHere({ fit, decision: decisionOf(STATES[0]), model: "gpt-6.1-sol" });
     assert.deepEqual([p.action, p.modelSelection.model], ["takeover", byFit(STATES[0])[fit].model], fit);
   }
+  const upgradeAstra = planHere({ fit: "astra", decision: decisionOf(STATES[0]), model: "gpt-6.1-sol" });
+  assert.deepEqual([upgradeAstra.action, upgradeAstra.modelSelection.model], ["configure", M.codex.model]);
+  assert.equal(planHere({ fit: "astra", decision: decisionOf(STATES[0]), model: M.codex.model }).action, "stay");
   assert.equal(planHere({ fit: "standard", decision: decisionOf(STATES[0]), model: undefined }).action, "error", "a missing --model is an error, not a crash");
 });
 
@@ -423,6 +448,18 @@ test("intake plan preserves fresh Gemini quota and resolved flagship slug when C
   const claudeRes = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO, "--provider", "claude"], now: NOW, usage: drainedUsage });
   assert.equal(claudeRes.code, 0);
   assert.equal(JSON.parse(claudeRes.out).modelSelection, null);
+
+  // One drained peer + one incomplete peer (available: null) with unknown Claude -> wait (never blind launch on drained model).
+  const mixedPeers = planLaunch({
+    fit: "neon",
+    decision: null,
+    gemini: { available: false, drained: true, wait: { until: resetAt }, why: "Gemini spent" },
+    codex: { available: null, drained: null, wait: null, why: "Codex usage incomplete" },
+    provider: "other",
+    repo: REPO,
+  });
+  assert.equal(mixedPeers.action, "wait");
+  assert.equal(mixedPeers.until, resetAt);
 });
 
 test("hook, one call: the state is kept per session, and an error of its own stops nothing", () => {

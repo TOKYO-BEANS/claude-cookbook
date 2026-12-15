@@ -54,7 +54,7 @@
 //   arrive together cannot each see room.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -346,9 +346,18 @@ export function detectSpineShadowVettingConfig({
     const sockSt = lstatSync(socketPath);
     if (sockSt.isSymbolicLink() || !sockSt.isSocket()) return null;
     if (!statSync(snapshotDir).isDirectory()) return null;
-    const polSt = lstatSync(policyPath);
-    if (polSt.isSymbolicLink() || !polSt.isFile()) return null;
-    const parsed = JSON.parse(readFileSync(policyPath, "utf8"));
+    let fd;
+    let rawPolicy;
+    try {
+      const flags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0);
+      fd = openSync(policyPath, flags);
+      const polSt = fstatSync(fd);
+      if (!polSt.isFile()) return null;
+      rawPolicy = readFileSync(fd, "utf8");
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+    const parsed = JSON.parse(rawPolicy);
     if (!parsed?.profiles || !Object.hasOwn(parsed.profiles, profile)) return null;
     return { socketPath, snapshotDir, profile };
   } catch {

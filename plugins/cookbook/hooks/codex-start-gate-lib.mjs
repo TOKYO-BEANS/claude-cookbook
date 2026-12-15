@@ -10,7 +10,7 @@ import { REASONS, checkStart, plainRepoName } from "../skills/cookbook/scripts/c
 export const DENIALS = {
   refused: "Codex is not started here:",
   brief: "Codex is not started: the brief needs exactly one line of the form Repository: TOKYO-BEANS/<name>, at the start of a line, with the plain repository name from the task.",
-  checkout: "Not started: an agent that is not plainly Claude starts only in this thread's own checked TOKYO-BEANS/* checkout (no separate worktree, other project, other machine, scratch folder, or unknown field; t3_thread_launch is allowed only for Antigravity with an explicit gemini-* model on this exact checked checkout).",
+  checkout: "Not started: an agent that is not plainly Claude starts only in this thread's own checked TOKYO-BEANS/* checkout (no separate worktree, other project, other machine, scratch folder, or unknown field; t3_thread_launch is allowed only for Antigravity with an explicit gemini-* model or Codex with an explicit gpt-*-astra model on this exact checked checkout).",
   unread: "Codex is not started: the start check's hook could not read this call.",
   fallback: "A piece this stops goes to a cookbook:review subagent (recipes/codex.md).",
 };
@@ -52,6 +52,14 @@ function plainlyAntigravity(target) {
   return typeof target.model === "string" && /^gemini-[a-z0-9.-]{1,60}$/.test(target.model);
 }
 
+// Codex running an explicit flagship Astra model (for automatic Claude->Codex failover via t3_thread_launch).
+function plainlyCodex(target) {
+  if (!isObject(target) || !Object.keys(target).every((key) => TARGET_KEYS.has(key))) return false;
+  const ids = [target.providerInstanceId, target.driverKind].filter(given);
+  if (!ids.length || !ids.every((id) => typeof id === "string" && /^codex(_[0-9a-f-]{1,64})?$/.test(id))) return false;
+  return typeof target.model === "string" && /^gpt-\d{1,3}(?:[.-]\d{1,3}){0,2}-astra$/.test(target.model);
+}
+
 function normPath(p) {
   if (typeof p !== "string" || !p || /[\0\r\n]/.test(p) || /^[\\/]{2}/.test(p)) return null;
   const win = /^[A-Za-z]:[\\/]/.test(p);
@@ -80,11 +88,11 @@ export function isRootCheckout(checkout) {
   return Boolean(gst && gst.isDirectory());
 }
 
-// Antigravity t3_thread_launch may target ONLY this thread's own checked checkout:
+// Antigravity (gemini-*) and Codex (gpt-*-astra) t3_thread_launch may target ONLY this thread's own checked checkout:
 // - `existing_worktree` whose worktreePath equals this thread's checkout (works in worktrees & root)
 // - omitted or `{ type: "root" }` ONLY when this thread's checkout IS the repo root (verified by isRoot)
 // New worktrees (`type: "worktree"`) are never allowed here because they do not exist on disk yet to check.
-function allowedAntigravityWorkspace(ws, checkout, isRoot) {
+function allowedOwnCheckoutWorkspace(ws, checkout, isRoot) {
   if (ws === undefined) return isRoot(checkout);
   if (!isObject(ws)) return false;
   if (ws.type === "root") return onlyKeys(ws, ["type"]) && isRoot(checkout);
@@ -116,7 +124,7 @@ function startsOf(tool, toolInput, checkout, isRoot) {
   const plain = isObject(selection) && Object.keys(selection).every((key) => ["provider", "instanceId", "model", "options"].includes(key));
   const target = plain ? { providerInstanceId: selection.instanceId, driverKind: selection.provider, model: selection.model } : selection;
   const launchElsewhere = given(toolInput.environmentId) || given(toolInput.projectId) || (given(toolInput.scratch) && toolInput.scratch !== false);
-  const here = !launchElsewhere && plain && plainlyAntigravity(target) && allowedAntigravityWorkspace(toolInput.workspaceStrategy, checkout, isRoot);
+  const here = !launchElsewhere && plain && (plainlyAntigravity(target) || plainlyCodex(target)) && allowedOwnCheckoutWorkspace(toolInput.workspaceStrategy, checkout, isRoot);
   return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here }];
 }
 

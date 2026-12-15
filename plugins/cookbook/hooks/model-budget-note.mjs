@@ -64,13 +64,15 @@ export async function runNote({ rawInput, home = homedir(), now = Date.now(), re
           writeFileSync(seenFile, JSON.stringify({ key: "unknown", at: now, resets: state.resets, lostAt: state.lostAt }));
         }
       } else {
-        const d = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, models });
+        const d = decide(r.usage, now, { gemini: r.gemini?.usage ?? null, codex: r.codex?.usage ?? null, models });
         // Every input of the advice text is in the key, so a change of advice is always said,
         // and unmentioned families never trigger spurious "Model budget changed" notices.
         const base = [d.model, d.redeem?.id ?? "", d.wait?.until ?? "", d.held ? "held" : ""];
+        const peerModel = d.model === "gemini" || d.model === "codex";
         const fableFlag = d.redeem ? d.fable?.afterRedeem : d.fable?.available;
-        const fableState = d.model !== "wait" && d.model !== "gemini" ? (fableFlag ? "fable-ok" : "fable-cap") : "";
-        const gemState = !d.redeem && d.model !== "wait" && d.model !== "gemini" && d.gemini?.available === true ? "gem-ok" : "";
+        const fableState = d.model !== "wait" && !peerModel ? (fableFlag ? "fable-ok" : "fable-cap") : "";
+        const gemState = !d.redeem && d.failover?.from !== "antigravity" && d.model !== "wait" && !peerModel && d.gemini?.available === true ? "gem-ok" : "";
+        const cdxState = !d.redeem && d.failover?.from !== "codex" && d.model !== "wait" && !peerModel && d.codex?.available === true ? "cdx-ok" : "";
         const shownFamilies = new Set();
         if (d.redeem) {
           if (!d.held) shownFamilies.add("opus");
@@ -82,24 +84,29 @@ export async function runNote({ rawInput, home = homedir(), now = Date.now(), re
               shownFamilies.add(d.model);
             }
           }
-        } else if (d.model === "gemini") {
-          shownFamilies.add("gemini");
+        } else if (peerModel) {
+          shownFamilies.add(d.model);
         } else if (d.model !== "wait") {
           shownFamilies.add("opus");
           if (d.fable?.available) shownFamilies.add("fable");
-          if (!d.failover && d.gemini?.available === true) shownFamilies.add("gemini");
+          if (d.failover?.from !== "antigravity" && d.gemini?.available === true) shownFamilies.add("gemini");
+          if (d.failover?.from !== "codex" && d.codex?.available === true) shownFamilies.add("codex");
         }
-        const customSlugs = ["opus", "fable", "gemini"]
+        const customSlugs = ["opus", "fable", "gemini", "codex"]
           .filter((k) => shownFamilies.has(k) && models[k]?.model && models[k].model !== DEFAULT_MODELS[k].model)
           .map((k) => `${k}:${models[k].model}`);
         const redeemKind = d.redeem ? `kind:${d.redeem.kind}` : "";
+        const waitDrained = d.model === "wait"
+          ? [d.gemini?.drained ? "gem-spent" : "", d.codex?.drained ? "cdx-spent" : ""].filter(Boolean).join("+")
+          : "";
         const extra = [
           fableState,
           gemState,
+          cdxState,
           !d.redeem && d.failover ? `${d.failover.from}>${d.failover.to}:${d.failover.model}` : "",
           ...customSlugs,
           redeemKind,
-          d.model === "wait" && d.gemini?.drained ? "both" : "",
+          waitDrained,
         ].filter(Boolean);
         const key = [...base, ...extra].join("|");
         const said = advice(d, models);

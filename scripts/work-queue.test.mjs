@@ -568,7 +568,8 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     assert.equal(claudeCaller.model, "claude-opus-5-5");
     assert.equal(claudeCaller.codexStartCheckRequired, false);
     assert.equal(selectTeammate(item, fitFirstOnPace, 0, { caller: "gemini" }).teammate, "gemini");
-    assert.throws(() => selectTeammate(item, fitFirstOnPace, 0, { caller: "codex" }), /caller must be one of/);
+    assert.equal(selectTeammate(item, fitFirstOnPace, 0, { caller: "codex" }).teammate, "gemini");
+    assert.throws(() => selectTeammate(item, fitFirstOnPace, 0, { caller: "cursor" }), /caller must be one of/);
 
     // Opus (ahead of pace): auto TOKYO-BEANS/* still picks Neon-first from lane 0
     const opusBudget = interpretBudget({
@@ -655,7 +656,7 @@ describe("work-queue.mjs budget routing & teammate selection", () => {
     assert.equal(claudeCallerWait.runnable, false);
     assert.equal(claudeCallerWait.waitUntil, 2000);
     assert.throws(
-      () => pickNextSlice({ queue: makeQueue([]), maxLanes: 4, activeLanes: 4, boardClaims: [], budget: claudeSpentGeminiOk, caller: "codex" }),
+      () => pickNextSlice({ queue: makeQueue([]), maxLanes: 4, activeLanes: 4, boardClaims: [], budget: claudeSpentGeminiOk, caller: "cursor" }),
       /caller must be one of/,
     );
 
@@ -2708,5 +2709,72 @@ describe("work-queue.mjs normalized raw quota telemetry (extractQuotaUsageRaw & 
       const budget = interpretBudget(empty);
       assert.equal(Object.hasOwn(budget, "raw"), false, `Expected raw to be omitted for ${JSON.stringify(empty)}`);
     }
+  });
+
+  it("supports 3-provider Codex GPT-6.3 Astra routing, failover, raw quota telemetry, and external-repo restriction", () => {
+    const resetMs = Date.parse("2026-12-20T00:00:00Z");
+    const codexRaw = {
+      source: "live",
+      usage: { week: { used: 100, resetsAt: resetMs } },
+      gemini: { usage: { week: { used: 100 }, session: { used: 100 } } },
+      codex: { usage: { week: { used: 2 }, session: { used: 8 } } },
+      decision: {
+        model: "codex",
+        held: true,
+        claude: { available: false, model: "wait", why: "week spent", wait: { until: resetMs }, target: null },
+        gemini: { available: false, drained: true, why: "Gemini spent", wait: { until: resetMs - 1000 }, target: null },
+        codex: {
+          available: true,
+          drained: false,
+          why: "Codex has capacity",
+          wait: null,
+          target: { providerInstanceId: "codex", model: "gpt-6.3-astra", label: "GPT-6.3 Astra high", options: { reasoningEffort: "high" } },
+        },
+      },
+    };
+    const b = interpretBudget(codexRaw);
+    assert.equal(b.codex.available, true);
+    assert.equal(b.codex.target.model, "gpt-6.3-astra");
+    assert.deepEqual(b.raw.codex, { usage: { week: { used: 2 }, session: { used: 8 } } });
+
+    // auto & codex on TOKYO-BEANS/* route to Codex Astra when Gemini is drained
+    const ownAuto = makeItem({ id: "own-auto", repo: "TOKYO-BEANS/claude-cookbook", preferredTeammate: "auto" });
+    const ownCdx = makeItem({ id: "own-cdx", repo: "TOKYO-BEANS/claude-cookbook", preferredTeammate: "codex" });
+    assert.equal(selectTeammate(ownAuto, b, 0, { caller: "codex" }).teammate, "codex");
+    assert.equal(selectTeammate(ownAuto, b, 0, { caller: "codex" }).codexStartCheckRequired, true);
+    assert.equal(selectTeammate(ownCdx, b, 0, { caller: "gemini" }).model, "gpt-6.3-astra");
+
+    // caller=claude and non-TOKYO-BEANS/* NEVER route to Codex
+    assert.equal(selectTeammate(ownAuto, b, 0, { caller: "claude" }).runnable, false);
+    const ext = makeItem({ id: "ext-slice", repo: "external/repo", preferredTeammate: "auto" });
+    assert.equal(selectTeammate(ext, b, 0).runnable, false);
+
+    // validateQueue rejects preferredTeammate=codex on non-TOKYO-BEANS/* repos
+    const badQ = makeQueue([makeItem({ id: "ext-cdx", repo: "external/repo", preferredTeammate: "codex" })]);
+    const val = validateQueue(badQ);
+    assert.equal(val.ok, false);
+    assert.ok(val.errors.some((e) => /cannot be 'codex' for non-TOKYO-BEANS/.test(e)));
+
+    // pickNextSlice budget summary exposes codexAvailable/codexModel/codexWhy
+    const picked = pickNextSlice({ queue: makeQueue([ownCdx]), maxLanes: 4, boardClaims: [], budget: b });
+    assert.equal(picked.action, "launch");
+    assert.equal(picked.budget.codexAvailable, true);
+    assert.equal(picked.budget.codexModel, "gpt-6.3-astra");
+    assert.equal(picked.budget.codexWhy, "Codex has capacity");
+
+    // Codex waitUntil is honored in auto/gemini waitCandidates even when drained is null
+    const soonerCodexWait = interpretBudget({
+      source: "live",
+      decision: {
+        model: "wait",
+        held: true,
+        claude: { available: false, model: "wait", why: "spent", wait: { until: resetMs }, target: null },
+        gemini: { available: false, drained: true, why: "spent", wait: { until: resetMs - 1000 }, target: null },
+        codex: { available: null, drained: null, why: "incomplete", wait: { until: resetMs - 5000 }, target: null },
+      },
+    });
+    const waitAuto = selectTeammate(ownAuto, soonerCodexWait, 0);
+    assert.equal(waitAuto.runnable, false);
+    assert.equal(waitAuto.waitUntil, resetMs - 5000);
   });
 });
