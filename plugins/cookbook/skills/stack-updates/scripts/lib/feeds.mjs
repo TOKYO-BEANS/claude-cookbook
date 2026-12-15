@@ -149,7 +149,7 @@ const semverTagInfo = (tag) => {
   const m = typeof tag === "string" ? PREFIXED_STABLE.exec(tag) : null;
   return m ? { prefix: m[1], version: m[2] } : null;
 };
-const semverTag = (tag) => semverTagInfo(tag)?.version ?? null;
+const semverTag = (tag) => stable(tag);
 const windowsTag = (tag) => /^v(\d+\.\d+\.\d+)\.windows\.\d+$/.exec(tag)?.[1] ?? null;
 const windowsTagInfo = (tag) => {
   const version = windowsTag(tag);
@@ -347,8 +347,9 @@ function pickPrefix(entries, hi) {
     const hiPrefixes = new Set(entries.filter((e) => compare(e.version, hi) === 0).map((e) => e.prefix));
     if (hiPrefixes.size === 1) return [...hiPrefixes][0];
     if (hiPrefixes.size > 1) return null; // ambiguous multi-component match at `to`: fail closed
+    // `to` is not on this page: only accept when the page holds a single tag family.
+    return prefixes.size === 1 ? [...prefixes][0] : null;
   }
-  if (prefixes.has("")) return "";
   return prefixes.size === 1 ? [...prefixes][0] : null;
 }
 

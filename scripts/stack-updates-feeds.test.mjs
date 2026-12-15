@@ -302,10 +302,8 @@ test("releases: component-prefixed stable tags (rust-v0.177.4), slim jq projecti
   assert.match(notes.text, /Fixes a crash/);
   assert.doesNotMatch(notes.text, /rust-v0\.177\.3|alpha|ignored/);
   assert.deepEqual(d.gh.calls, [["api", "repos/openai/codex/releases?per_page=30", "--jq", RELEASES_JQ]]);
-  // readLatest accepts component-prefixed stable tags and still rejects prereleases or non-`-v` prefixes.
-  const latestOk = await readLatest({ kind: "github", repository: "openai/codex" }, deps({ gh: { "api repos/openai/codex/releases/latest": JSON.stringify({ tag_name: "rust-v0.177.4", draft: false, prerelease: false }) } }));
-  assert.deepEqual(latestOk, { ok: true, version: "0.177.4", source: "https://github.com/openai/codex/releases/tag/rust-v0.177.4" });
-  for (const bad of ["rust-v0.179.0-alpha.3", "build-0.177.4", "v1.0.0-rc1-v0.0.1"]) {
+  // githubLatest stays on plain v?x.y.z tags (rejects component-prefixed subpackage tags like sdk-v0.1.0 and prereleases).
+  for (const bad of ["rust-v0.177.4", "sdk-v0.1.0", "rust-v0.179.0-alpha.3", "build-0.177.4", "v1.0.0-rc1-v0.0.1"]) {
     const r = await readLatest({ kind: "github", repository: "openai/codex" }, deps({ gh: { "api repos/openai/codex/releases/latest": JSON.stringify({ tag_name: bad, draft: false, prerelease: false }) } }));
     assert.equal(r.ok, false, bad);
   }
@@ -319,6 +317,13 @@ test("releases: component-prefixed stable tags (rust-v0.177.4), slim jq projecti
   assert.equal(monoNotes.whole, false, "unrelated component prefix must not satisfy reachesBack");
   assert.match(monoNotes.text, /Rust CLI fix/);
   assert.doesNotMatch(monoNotes.text, /SDK notes/);
+  // Mixed plain + prefixed page when `to` is absent from the page fails closed (never falls back to plain family).
+  const mixedAbsent = [
+    { tag_name: "v1.2.0", draft: false, prerelease: false, body: "Plain tag notes must not leak." },
+    { tag_name: "rust-v0.177.3", draft: false, prerelease: false, body: "Older rust tag." },
+  ];
+  const absentNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "0.177.0", "0.177.4", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(mixedAbsent) } }));
+  assert.equal(absentNotes.text, "");
   // Ambiguous multi-prefix match at `to` fails closed (never mixes prefixes or claims whole).
   const ambig = [
     { tag_name: "rust-v1.0.0", draft: false, prerelease: false, body: "rust" },

@@ -284,7 +284,7 @@ export const INBOX_TEXT = [
   "",
   "- Do NOT do the job in this chat, and change no file here.",
   "- Load the `cookbook` skill and read its `recipes/intake.md` now; follow it step by step.",
-  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini must not run it — omit `--claude-only` for scripted stack-updates vetting so it fails over to Gemini when Claude is spent), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
+  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini must not run it — omit `--claude-only` for scripted stack-updates vetting so non-Claude intake or project chats fail over to Gemini when Claude is spent; a Claude intake chat still waits because the start gate restricts cross-project Gemini starts), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");
