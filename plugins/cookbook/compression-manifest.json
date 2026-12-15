@@ -868,16 +868,16 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/vetting-sandbox-report.md": {
-      "compressed_sha": "7f821281a8859eb3",
-      "bytes": 3174,
-      "est_tokens": 794,
+      "compressed_sha": "ef6a467ce19cbca2",
+      "bytes": 3348,
+      "est_tokens": 837,
       "audited": true,
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/vetting-sandbox.md": {
-      "compressed_sha": "64128131a011a123",
-      "bytes": 4970,
-      "est_tokens": 1243,
+      "compressed_sha": "af38ee3d792c9aaa",
+      "bytes": 5061,
+      "est_tokens": 1266,
       "audited": true,
       "updated_at": "2026-12-15"
     },

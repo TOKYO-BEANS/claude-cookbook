@@ -94,6 +94,7 @@ export const SPINE_VET_IMAGE =
   "node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff";
 export const SPINE_VET_MAX_TIMEOUT = 3600;
 export const SPINE_VET_MARGIN_SECONDS = LIFETIME_MARGIN_MINUTES * 60;
+export const SPINE_VET_KILL_GRACE_MS = 6000;
 export const SPINE_VET_CONTAINER_USER = "65534:65534";
 export const SPINE_VET_LIMITS = Object.freeze({
   small: Object.freeze({ cpus: "2", memory: "1g", pidsLimit: 256, tmpfsSize: "256m" }),
@@ -134,6 +135,8 @@ export const SPINE_VET_PROBE_SCRIPT = [
   'const mode=process.env.VET_MODE||"",pkg=process.env.VET_PACKAGE||"(command)",inst=process.env.VET_INSTALL_CMD||"",start=process.env.VET_START_CMD||"";',
   'fs.mkdirSync("/tmp/vet-home",{recursive:true});',
   'const env={PATH:process.env.PATH||"/usr/local/bin:/usr/bin:/bin",HOME:"/tmp/vet-home",NPM_CONFIG_CACHE:"/tmp/vet-home/.npm",LC_ALL:"C"};',
+  'const pids=()=>{try{return fs.readdirSync("/proc").filter((x)=>/^\\d+$/.test(x));}catch{return null;}};',
+  'const before=pids(),beforeSet=new Set(before||[]);',
   'const copyDir=(src,dst)=>{fs.mkdirSync(dst,{recursive:true});for(const e of fs.readdirSync(src,{withFileTypes:true})){if(e.name==="sandbox-probe.sh")continue;const s=path.join(src,e.name),d=path.join(dst,e.name);if(e.isDirectory())copyDir(s,d);else if(e.isSymbolicLink())fs.symlinkSync(fs.readlinkSync(s),d);else if(e.isFile()){fs.copyFileSync(s,d);fs.chmodSync(d,fs.statSync(s).mode&0o777);}}};',
   'let ci=0,st="none",label="no command",out="";',
   'if(mode==="pkg"){',
@@ -148,10 +151,12 @@ export const SPINE_VET_PROBE_SCRIPT = [
   '  if(inst&&inst!=="true"){const r=cp.spawnSync("/bin/sh",["-c",inst],{cwd:work,env,encoding:"utf8",timeout:600000});ci=r.status===null?1:r.status;if(ci!==0)out=(r.stdout||"")+" "+(r.stderr||"");}',
   '  if(ci===0&&start){label="start command";const r=cp.spawnSync("/bin/sh",["-c",start],{cwd:work,env,encoding:"utf8",timeout:60000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}else if(ci===0){label="no result: no start command";}',
   '}else{process.exit(2);}',
+  'const after=pids(),left=after&&before?after.filter((p)=>!beforeSet.has(p)&&p!==String(process.pid)).map((p)=>{try{return clean(fs.readFileSync("/proc/"+p+"/cmdline","utf8").replace(/\\0+/g," ")||("pid "+p));}catch{return "pid "+p;}}):null;',
   'console.log(clean("SANDBOX "+pkg+" | Spine rootless (network=none, uid=65534) | node "+process.version+" | install exit "+ci+" | start exit "+st+" ("+label+")"));',
-  'console.log("SANDBOX network: none (enforced by Spine rootless container)");',
-  'console.log("SANDBOX files the outside code wrote outside /tmp: 0 (read-only rootfs and /workspace:ro)");',
-  'console.log("SANDBOX processes left running: 0 (container PID namespace destroyed on exit)");',
+  'console.log("SANDBOX network: none (enforced by Spine --network none; packet capture not measured)");',
+  'console.log("SANDBOX files outside /tmp: not measured (enforced read-only rootfs and /workspace:ro)");',
+  'console.log("SANDBOX processes left running: "+(left===null?"not measured":String(left.length)));',
+  'if(left)for(const l of left.slice(0,6))console.log("  "+l);',
   'console.log(clean("SANDBOX start output: "+out.split(/\\r?\\n/).slice(0,2).join(" ")));',
   'process.exit(ci!==0?1:st==="none"?3:typeof st==="number"&&st!==0?st:0);',
   "'",
@@ -943,7 +948,6 @@ const REAL = {
         killTimer = setTimeout(() => {
           try { child.kill("SIGKILL"); } catch { /* already exited */ }
         }, 5000);
-        killTimer.unref?.();
       }
     };
     const clearTimers = () => {
@@ -1046,23 +1050,33 @@ async function runSpineVet(run, deps, stop) {
   const unhook = deps.onSignal(() => end("interrupted"));
   const deadlineMs = (run.timeout + SPINE_VET_MARGIN_SECONDS) * 1000;
   let timer = null;
+  let graceTimer = null;
   const startedAt = deps.now();
   try {
     if (cut.signal.aborted) return stop("interrupted");
     deps.say(`${SAY}: ${runId} started (Spine rootless vetting, ${run.type}, network=none, USD 0.0000)`);
     const invoke = deps.spineVet ?? REAL.spineVet;
+    const invokePromise = Promise.resolve(invoke(scriptPath, spineArgs, { env, signal: cut.signal }));
     const deadlinePromise = new Promise((resolveDeadline) => {
       timer = setTimeout(() => {
         end("timeout");
         resolveDeadline({ exitCode: TIMED_OUT, stdout: "", stderr: "", deadlineExceeded: true });
       }, deadlineMs);
     });
-    const res = await Promise.race([
-      invoke(scriptPath, spineArgs, { env, signal: cut.signal }),
-      deadlinePromise,
-    ]);
+    const res = await Promise.race([invokePromise, deadlinePromise]);
     if (why === "timeout" || res?.deadlineExceeded) {
-      deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
+      // Wait up to SPINE_VET_KILL_GRACE_MS for SIGTERM/SIGKILL teardown to finish before reporting stopped.
+      const settled = await Promise.race([
+        invokePromise.then(() => true, () => true),
+        new Promise((resolveGrace) => {
+          graceTimer = setTimeout(() => resolveGrace(false), SPINE_VET_KILL_GRACE_MS);
+        }),
+      ]);
+      if (settled) {
+        deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
+      } else {
+        deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and may still be running: check rootless docker ps -f label=spine.runner=1`);
+      }
       return TIMED_OUT;
     }
     if (res?.error) {
@@ -1120,6 +1134,7 @@ async function runSpineVet(run, deps, stop) {
     return verdict.exitCode;
   } finally {
     if (timer) clearTimeout(timer);
+    if (graceTimer) clearTimeout(graceTimer);
     unhook();
   }
 }

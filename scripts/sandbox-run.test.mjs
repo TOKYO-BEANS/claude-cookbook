@@ -11,7 +11,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gitleaksForTests } from "./gitleaks-for-tests.mjs";
-import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, SPINE_VET_CONTAINER_USER, SPINE_VET_IMAGE, SPINE_VET_MARGIN_SECONDS, SPINE_VET_MAX_TIMEOUT, SPINE_VET_PROBE_SCRIPT, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, buildSanitizedSpineEnv, buildSpineVetArgs, client, commandArgs, dataFiles, detectSpineShadowVettingConfig, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, parseVetProbeCommand, repoKey, resolveSpineVetScript, scan, spentIn, stage, takeSlot, unnamed, validateSpineVetReport, valueHash } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
+import { AS_CHECKOUT, CALL_SECONDS, CLAUDE_KEY, CLAUDE_VAR, MASK, masker, LIFETIME_MARGIN_MINUTES, NAME_LOOKUPS, SIGNALS, SPINE_VET_CONTAINER_USER, SPINE_VET_IMAGE, SPINE_VET_KILL_GRACE_MS, SPINE_VET_MARGIN_SECONDS, SPINE_VET_MAX_TIMEOUT, SPINE_VET_PROBE_SCRIPT, heldCost, vetFolder, DATA_SHAPED, INTERRUPTED, LIMITS, NOT_STARTED, RATE_USD, SIZES, TIMED_OUT, WORK, billed, buildSanitizedSpineEnv, buildSpineVetArgs, client, commandArgs, dataFiles, detectSpineShadowVettingConfig, envelope, frames, gate, listEntry, main, monthOf, normalKey, notStopped, onList, pack, parseArgs, parseVetProbeCommand, repoKey, resolveSpineVetScript, scan, spentIn, stage, takeSlot, unnamed, validateSpineVetReport, valueHash } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 
 const args = (...a) => parseArgs(a);
 // What the gate reads: nothing running, nothing under way, nothing spent this month.
@@ -1498,6 +1498,9 @@ test("SPINE_VET_PROBE_SCRIPT fails closed (exit 3) when a package has no runnabl
     });
     assert.equal(noBin.status, 3, noBin.stdout + noBin.stderr);
     assert.match(noBin.stdout, /start exit none \(no result: no runnable bin\)/);
+    assert.ok(SPINE_VET_PROBE_SCRIPT.includes("SANDBOX files outside /tmp: not measured (enforced read-only rootfs and /workspace:ro)"));
+    assert.match(noBin.stdout, /SANDBOX files outside \/tmp: not measured \(enforced read-only rootfs/);
+    assert.match(noBin.stdout, /SANDBOX processes left running: (?:not measured|\d+)/);
 
     const noStart = spawnSync(process.execPath, ["-e", body], {
       encoding: "utf8",
@@ -1510,22 +1513,44 @@ test("SPINE_VET_PROBE_SCRIPT fails closed (exit 3) when a package has no runnabl
   }
 });
 
-test("runSpineVet enforces a host-side deadline timer when spineVet never resolves (exit 124)", async (t) => {
+test("runSpineVet enforces a host-side deadline timer and waits for teardown before reporting stopped (exit 124)", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  let aborted = false;
-  const w = world({
+  // Case 1: Child exits after abort -> waits and reports stopped.
+  let abortedClean = false;
+  const cleanWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise((resolveRun) => {
+      signal.addEventListener("abort", () => {
+        abortedClean = true;
+        resolveRun({ exitCode: null, stdout: "", stderr: "" });
+      }, { once: true });
+    }),
+  });
+  const pendingClean = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], cleanWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  assert.equal(await pendingClean, TIMED_OUT);
+  assert.equal(abortedClean, true);
+  assert.match(cleanWorld.out.join("\n"), /ran past its timeout of 10 seconds and was stopped/);
+
+  // Case 2: Child never settles even after abort -> waits through kill grace, then warns container may still be running.
+  let abortedHung = false;
+  const hungWorld = world({
     key: async () => { throw new Error("depot-org key must not be read"); },
     resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
     detectSpineShadowVettingConfig: () => null,
     spineVet: (_script, _args, { signal }) => new Promise(() => {
-      signal.addEventListener("abort", () => { aborted = true; }, { once: true });
+      signal.addEventListener("abort", () => { abortedHung = true; }, { once: true });
     }),
   });
-  const pending = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], w.deps);
+  const pendingHung = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], hungWorld.deps);
   await new Promise((r) => setImmediate(r));
   t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
-  const code = await pending;
-  assert.equal(code, TIMED_OUT);
-  assert.equal(aborted, true, "deadline timer must abort the hung Spine subprocess");
-  assert.match(w.out.join("\n"), /ran past its timeout of 10 seconds and was stopped/);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(SPINE_VET_KILL_GRACE_MS);
+  assert.equal(await pendingHung, TIMED_OUT);
+  assert.equal(abortedHung, true);
+  assert.match(hungWorld.out.join("\n"), /may still be running: check rootless docker ps -f label=spine\.runner=1/);
 });

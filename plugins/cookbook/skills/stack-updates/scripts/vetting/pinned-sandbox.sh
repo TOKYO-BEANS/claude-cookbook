@@ -12,11 +12,19 @@
 # code; this shows what it does when it runs. This PC installs with --ignore-scripts,
 # so the run is a signal about the package, not a rehearsal of the install here.
 # A run that did not start or did not finish is "no result", never a clean one.
-# VETTING_SHARE names another share folder than ~/.local/share, and VETTING_RUNNER another
-# runner than sandbox-run.mjs (the tests use both).
+# VETTING_SHARE names another share folder than ~/.local/share, VETTING_RUNNER another
+# runner than sandbox-run.mjs (the tests use both), and VETTING_BACKEND=spine|depot selects
+# the sandbox backend explicitly (default: unset -> sandbox-run.mjs uses Spine primary).
 set -uo pipefail
 MODE=pkg; [ "${1:-}" = "--cmd" ] && { MODE=cmd; shift; }
 if [ "$MODE" = cmd ]; then FOLDER="$1"; VER="$2"; START="$3"; else FOLDER="$1"; PKG="$2"; VER="$3"; fi
+BACKEND_ARGS=()
+if [ -n "${VETTING_BACKEND:-}" ]; then
+  case "$VETTING_BACKEND" in
+    spine|depot) BACKEND_ARGS=(--backend "$VETTING_BACKEND") ;;
+    *) echo "SANDBOX: no result (VETTING_BACKEND must be spine or depot)"; exit 2 ;;
+  esac
+fi
 SHARE="${VETTING_SHARE:-$HOME/.local/share}"
 V="$SHARE/vetting/$FOLDER-$VER"
 TOOLS="$(cd "$(dirname "$0")" && pwd)"
@@ -50,7 +58,7 @@ else
   PROBE=("$PKG")
 fi
 cd "$V" || exit 1
-"${RUN[@]}" --type small --timeout 900 --vet sandbox \
+"${RUN[@]}" "${BACKEND_ARGS[@]}" --type small --timeout 900 --vet sandbox \
   -- bash sandbox-probe.sh "${PROBE[@]}" > "$V/out/sandbox.log" 2>&1
 code=$?
 # The probe bounds its own report (about 45 lines at most); past 80 the rest is named, so
@@ -61,8 +69,15 @@ lines=$(echo "$shown" | wc -l)
 [ "$lines" -le 80 ] || echo "SANDBOX: $((lines - 80)) more report lines are in $V/out/sandbox.log"
 tail -1 "$V/out/sandbox.log" | tr -cd '\11\12\40-\176' | cut -c1-160
 # Only the runner's own last line counts: the lines above it hold text from outside code.
-tail -1 "$V/out/sandbox.log" | grep -qE '^SANDBOX-RUN: [a-z0-9]+ stopped;' \
-  || echo "SANDBOX: the sandbox may still be running: node sandbox-run.mjs --list, then --stop <id>"
+if ! tail -1 "$V/out/sandbox.log" | grep -qE '^SANDBOX-RUN: [a-z0-9]+ stopped;'; then
+  if [ "${VETTING_BACKEND:-}" = depot ] || grep -q "Depot" "$V/out/sandbox.log"; then
+    echo "SANDBOX: the sandbox may still be running: node sandbox-run.mjs --list, then --stop <id>"
+  elif grep -q "SANDBOX-RUN: spinevet" "$V/out/sandbox.log"; then
+    echo "SANDBOX: the Spine vetting container may still be running: check rootless docker ps -f label=spine.runner=1"
+  else
+    echo "SANDBOX: the sandbox may still be running: node sandbox-run.mjs --list, then --stop <id>"
+  fi
+fi
 # A run in which DNS was not watched cannot show which hosts were asked: not a quiet run.
 if grep -q "^SANDBOX dns capture failed" "$V/out/sandbox.log"; then
   echo "SANDBOX: no result (DNS was not watched); see $V/out/sandbox.log"

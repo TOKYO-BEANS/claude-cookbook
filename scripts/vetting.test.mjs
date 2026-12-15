@@ -1063,4 +1063,70 @@ test("pinned-sandbox.sh fails closed on start exit none and on a failed node_mod
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("pinned-sandbox.sh forwards VETTING_BACKEND=depot, rejects invalid values, and prints Spine cleanup hint on interrupted Spine run", { skip }, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "step-backend-"));
+  try {
+    const v = path.join(root, "share", "vetting", "tool-1.0.0");
+    mkdirSync(path.join(v, "lock"), { recursive: true });
+    mkdirSync(path.join(root, "stub"));
+    writeFileSync(path.join(v, "lock", "package.json"), "{}\n");
+    writeFileSync(path.join(v, "lock", "package-lock.json"), "{}\n");
+    writeFileSync(path.join(root, "run.log"), finished);
+    writeFileSync(
+      path.join(root, "stub", "sandbox-run.sh"),
+      'echo "$*" > "$STUB_ROOT/args.txt"\ncat "$STUB_ROOT/run.log"\nexit "${STUB_EXIT:-0}"\n',
+    );
+    const depot = await spawnAsync(
+      bash,
+      [
+        "-c",
+        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" VETTING_BACKEND=depot PATH="/usr/bin:/bin"; exec bash "$@"',
+        "step",
+        `${vetting}/pinned-sandbox.sh`,
+        "tool",
+        "some-cli",
+        "1.0.0",
+      ],
+      { cwd: root },
+    );
+    assert.equal(depot.status, 0, depot.stdout + depot.stderr);
+    assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), /^--backend depot --type small --timeout 900 --vet sandbox/m);
+
+    const bad = await spawnAsync(
+      bash,
+      [
+        "-c",
+        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" VETTING_BACKEND=bogus PATH="/usr/bin:/bin"; exec bash "$@"',
+        "step",
+        `${vetting}/pinned-sandbox.sh`,
+        "tool",
+        "some-cli",
+        "1.0.0",
+      ],
+      { cwd: root },
+    );
+    assert.equal(bad.status, 2, bad.stdout + bad.stderr);
+    assert.match(bad.stdout + bad.stderr, /VETTING_BACKEND must be spine or depot/);
+
+    writeFileSync(path.join(root, "run.log"), "SANDBOX-RUN: spinevet1234abcd started (Spine rootless vetting, small, network=none, USD 0.0000)\n");
+    const cutSpine = await spawnAsync(
+      bash,
+      [
+        "-c",
+        'export STUB_ROOT="$PWD" STUB_EXIT=124 VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="/usr/bin:/bin"; exec bash "$@"',
+        "step",
+        `${vetting}/pinned-sandbox.sh`,
+        "tool",
+        "some-cli",
+        "1.0.0",
+      ],
+      { cwd: root },
+    );
+    assert.equal(cutSpine.status, 1, cutSpine.stdout + cutSpine.stderr);
+    assert.match(cutSpine.stdout + cutSpine.stderr, /check rootless docker ps -f label=spine\.runner=1/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 });
