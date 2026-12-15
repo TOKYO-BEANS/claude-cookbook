@@ -893,13 +893,18 @@ test("the hook as a program: a Claude start prints nothing, an unchecked Codex s
 
 test("hooks.json runs the gate before the three T3 tools that start an agent, and a failed hook blocks", () => {
   const groups = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse;
-  // Four groups, all pinned whole: the gate first, then the owner-answers hook
-  // (recipes/parallel-chats.md), the sandbox route (recipes/sandboxes.md) and the intake brief
-  // check (recipes/intake.md), which can only deny or stay silent and never block on failure.
-  assert.equal(groups.length, 4);
+  // Five groups, all pinned whole: the gate first, then the owner-answers hook
+  // (recipes/parallel-chats.md), the sandbox route (recipes/sandboxes.md), the intake brief
+  // check (recipes/intake.md), and the provider-guard preflight (recipes/provider-guardrails.md),
+  // which can only deny or stay silent and never block on failure.
+  assert.equal(groups.length, 5);
   assert.deepEqual(groups[3], {
     matcher: "mcp__.+__(create_threads|t3_thread_launch)",
     hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/intake.mjs"', timeout: 10 }],
+  });
+  assert.deepEqual(groups[4], {
+    matcher: "mcp__.+__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
+    hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/provider-guard.mjs"', timeout: 10 }],
   });
   assert.equal(groups.filter((g) => JSON.stringify(g).includes("codex-start-gate")).length, 1);
   assert.deepEqual(groups[1], {
