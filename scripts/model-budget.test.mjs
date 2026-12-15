@@ -1816,6 +1816,25 @@ test("3-provider Codex GPT-6.3 Astra: parseCodex, codexStatus, resolveModels, de
   assert.match(advice(astraToGem), /Codex is spent; fail over on TOKYO-BEANS\/\* repos/);
   assert.match(advice(neonToCdx), /Gemini is spent; fail over on TOKYO-BEANS\/\* repos/);
 
+  // Cross-peer failover (neon->codex, astra->gemini) with pending Claude banked reset uses the peer immediately + mentions reset
+  const pendingWeekly = usage({ week: 99, fable: 100, grants: [grant({ id: "w1", gives_back_weekly: false, type: "weekly" })] });
+  const neonPeerRedeem = decide(pendingWeekly, NOW, { gemini: gemDrained, codex: cdxOk, fit: "neon" });
+  assert.equal(neonPeerRedeem.model, "codex");
+  assert.match(line(pendingWeekly, neonPeerRedeem, NOW, "UTC", gemDrained, cdxOk), /Use GPT-6\.3 Astra high:.*Also redeem the weekly reset/);
+  assert.match(advice(neonPeerRedeem), /use GPT-6\.3 Astra high \(Gemini is spent; fail over on TOKYO-BEANS\/\* repos; a banked weekly reset/);
+  assert.doesNotMatch(advice(neonPeerRedeem), /nothing runs/);
+
+  // fit=astra with Codex drained and pending Fable reset (!held): immediate target is Opus, post-redeem model is Fable
+  const pendingFable = usage({ week: 60, fable: 96, grants: [grant()] });
+  const astraRedeem = decide(pendingFable, NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  assert.equal(astraRedeem.model, "fable");
+  assert.equal(astraRedeem.target.model, "claude-opus-5-5");
+  assert.match(advice(astraRedeem), /after it, use Fable 5\.2 high/);
+
+  // fit=standard when Gemini is spent while Codex still has capacity mentions Codex alongside Claude in advice()
+  const stdGemSpentCdxOk = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemDrained, codex: cdxOk, fit: "standard" });
+  assert.match(advice(stdGemSpentCdxOk), /Gemini is spent; use GPT-6\.3 Astra high \(TOKYO-BEANS\/\*\), Opus 5\.5 high.*or Fable 5\.2 high/);
+
   // Primary peer unknown/stale + Claude & 3rd peer drained -> picks earliest reset including 3rd peer
   const neonUnknownGemDrainedCdx = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: null, codex: cdxDrained, fit: "neon" });
   assert.equal(neonUnknownGemDrainedCdx.model, "wait");

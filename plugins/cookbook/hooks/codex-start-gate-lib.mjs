@@ -88,11 +88,11 @@ export function isRootCheckout(checkout) {
   return Boolean(gst && gst.isDirectory());
 }
 
-// Antigravity t3_thread_launch may target ONLY this thread's own checked checkout:
+// Antigravity (gemini-*) and Codex (gpt-*-astra) t3_thread_launch may target ONLY this thread's own checked checkout:
 // - `existing_worktree` whose worktreePath equals this thread's checkout (works in worktrees & root)
 // - omitted or `{ type: "root" }` ONLY when this thread's checkout IS the repo root (verified by isRoot)
 // New worktrees (`type: "worktree"`) are never allowed here because they do not exist on disk yet to check.
-function allowedAntigravityWorkspace(ws, checkout, isRoot) {
+function allowedOwnCheckoutWorkspace(ws, checkout, isRoot) {
   if (ws === undefined) return isRoot(checkout);
   if (!isObject(ws)) return false;
   if (ws.type === "root") return onlyKeys(ws, ["type"]) && isRoot(checkout);
@@ -124,7 +124,7 @@ function startsOf(tool, toolInput, checkout, isRoot) {
   const plain = isObject(selection) && Object.keys(selection).every((key) => ["provider", "instanceId", "model", "options"].includes(key));
   const target = plain ? { providerInstanceId: selection.instanceId, driverKind: selection.provider, model: selection.model } : selection;
   const launchElsewhere = given(toolInput.environmentId) || given(toolInput.projectId) || (given(toolInput.scratch) && toolInput.scratch !== false);
-  const here = !launchElsewhere && plain && (plainlyAntigravity(target) || plainlyCodex(target)) && allowedAntigravityWorkspace(toolInput.workspaceStrategy, checkout, isRoot);
+  const here = !launchElsewhere && plain && (plainlyAntigravity(target) || plainlyCodex(target)) && allowedOwnCheckoutWorkspace(toolInput.workspaceStrategy, checkout, isRoot);
   return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here }];
 }
 

@@ -413,8 +413,8 @@ export function decide(u, now, { gemini = null, codex = null, models = DEFAULT_M
       wait = null;
       target = codexModel;
     } else if (claude.available) {
-      model = fableReady ? "fable" : "opus";
-      target = model === "fable" ? models.fable : models.opus;
+      model = fableAvailable ? "fable" : "opus";
+      target = redeem ? models.opus : (model === "fable" ? models.fable : models.opus);
       why = `${cdx.why}; use ${target.label}`;
       wait = null;
       if (cdx.drained === true) {
@@ -516,7 +516,7 @@ export function line(u, d, now, timeZone, geminiUsage = null, codexUsage = null)
   const reading = [claudeReading, gemParts.length ? `Gemini ${gemParts.join(", ")}` : null, cdxParts.length ? `Codex ${cdxParts.join(", ")}` : null].filter(Boolean).join("; ");
   const waitLabel = (w) => (w?.until != null ? weekday(w.until, timeZone) : "reset");
   let act;
-  if ((d.fit === "neon" && d.model === "gemini") || (d.fit === "astra" && d.model === "codex")) {
+  if ((d.fit === "neon" || d.fit === "astra") && (d.model === "gemini" || d.model === "codex")) {
     const alsoRedeem = d.redeem ? ` Also redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset) to refill Claude.` : "";
     act = `Use ${labelOf(M, d.model)}: ${d.why}.${alsoRedeem}`;
   } else if (d.redeem) {
@@ -588,10 +588,15 @@ export function line(u, d, now, timeZone, geminiUsage = null, codexUsage = null)
 // What a hook may put into a session: the action only, with no figures, times or counts.
 export function advice(d, models = null) {
   const M = models ?? d.models ?? DEFAULT_MODELS;
-  if ((d.fit === "neon" && d.model === "gemini") || (d.fit === "astra" && d.model === "codex")) {
-    return d.redeem
-      ? `Model budget: use ${labelOf(M, d.model)} (a banked ${KIND_LABEL[d.redeem.kind]} reset is also worth redeeming now: ask the owner to redeem it).`
-      : `Model budget: use ${labelOf(M, d.model)}.`;
+  if ((d.fit === "neon" || d.fit === "astra") && (d.model === "gemini" || d.model === "codex")) {
+    const peerNote = d.failover?.from === "antigravity"
+      ? "Gemini is spent; fail over on TOKYO-BEANS/* repos"
+      : d.failover?.from === "codex"
+        ? "Codex is spent; fail over on TOKYO-BEANS/* repos"
+        : "";
+    const redeemNote = d.redeem ? `a banked ${KIND_LABEL[d.redeem.kind]} reset is also worth redeeming now: ask the owner to redeem it` : "";
+    const notes = [peerNote, redeemNote].filter(Boolean).join("; ");
+    return notes ? `Model budget: use ${labelOf(M, d.model)} (${notes}).` : `Model budget: use ${labelOf(M, d.model)}.`;
   }
   const then = d.model === "wait"
     ? "nothing runs until the reset"
@@ -607,11 +612,21 @@ export function advice(d, models = null) {
   if (d.model === "wait") return "Model budget: nothing left until the reset. Stop at a safe point.";
   if (d.fit === "standard") {
     if (d.failover?.from === "antigravity") {
+      if (d.codex?.available === true) {
+        return d.fable?.available
+          ? `Model budget: Gemini is spent; use ${labelOf(M, "codex")} (TOKYO-BEANS/*), ${labelOf(M, "opus")} for standard work, or ${labelOf(M, "fable")} for hard jobs.`
+          : `Model budget: Gemini is spent and Fable guardrail active — use ${labelOf(M, "codex")} (TOKYO-BEANS/*) or ${labelOf(M, "opus")}.`;
+      }
       return d.fable?.available
         ? `Model budget: Gemini is spent; keep work on Claude — ${labelOf(M, "opus")} for standard work or ${labelOf(M, "fable")} for hard jobs.`
         : `Model budget: Gemini is spent and Fable guardrail active — use ${labelOf(M, "opus")}.`;
     }
     if (d.failover?.from === "codex") {
+      if (d.gemini?.available === true) {
+        return d.fable?.available
+          ? `Model budget: Codex is spent; use ${labelOf(M, "gemini")} (everyday TOKYO-BEANS/*), ${labelOf(M, "opus")} for standard work, or ${labelOf(M, "fable")} for hard jobs.`
+          : `Model budget: Codex is spent and Fable guardrail active — use ${labelOf(M, "gemini")} (everyday TOKYO-BEANS/*) or ${labelOf(M, "opus")}.`;
+      }
       return d.fable?.available
         ? `Model budget: Codex is spent; keep work on Claude — ${labelOf(M, "opus")} for standard work or ${labelOf(M, "fable")} for hard jobs.`
         : `Model budget: Codex is spent and Fable guardrail active — use ${labelOf(M, "opus")}.`;

@@ -71,8 +71,8 @@ export async function runNote({ rawInput, home = homedir(), now = Date.now(), re
         const peerModel = d.model === "gemini" || d.model === "codex";
         const fableFlag = d.redeem ? d.fable?.afterRedeem : d.fable?.available;
         const fableState = d.model !== "wait" && !peerModel ? (fableFlag ? "fable-ok" : "fable-cap") : "";
-        const gemState = !d.redeem && !d.failover && d.model !== "wait" && !peerModel && d.gemini?.available === true ? "gem-ok" : "";
-        const cdxState = !d.redeem && !d.failover && d.model !== "wait" && !peerModel && d.codex?.available === true ? "cdx-ok" : "";
+        const gemState = !d.redeem && d.failover?.from !== "antigravity" && d.model !== "wait" && !peerModel && d.gemini?.available === true ? "gem-ok" : "";
+        const cdxState = !d.redeem && d.failover?.from !== "codex" && d.model !== "wait" && !peerModel && d.codex?.available === true ? "cdx-ok" : "";
         const shownFamilies = new Set();
         if (d.redeem) {
           if (!d.held) shownFamilies.add("opus");
@@ -89,8 +89,8 @@ export async function runNote({ rawInput, home = homedir(), now = Date.now(), re
         } else if (d.model !== "wait") {
           shownFamilies.add("opus");
           if (d.fable?.available) shownFamilies.add("fable");
-          if (!d.failover && d.gemini?.available === true) shownFamilies.add("gemini");
-          if (!d.failover && d.codex?.available === true) shownFamilies.add("codex");
+          if (d.failover?.from !== "antigravity" && d.gemini?.available === true) shownFamilies.add("gemini");
+          if (d.failover?.from !== "codex" && d.codex?.available === true) shownFamilies.add("codex");
         }
         const customSlugs = ["opus", "fable", "gemini", "codex"]
           .filter((k) => shownFamilies.has(k) && models[k]?.model && models[k].model !== DEFAULT_MODELS[k].model)
