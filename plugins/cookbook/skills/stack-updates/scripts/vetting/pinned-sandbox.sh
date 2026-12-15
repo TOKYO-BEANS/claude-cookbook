@@ -58,7 +58,7 @@ else
   PROBE=("$PKG")
 fi
 cd "$V" || exit 1
-"${RUN[@]}" "${BACKEND_ARGS[@]}" --type small --timeout 900 --vet sandbox \
+"${RUN[@]}" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} --type small --timeout 900 --vet sandbox \
   -- bash sandbox-probe.sh "${PROBE[@]}" > "$V/out/sandbox.log" 2>&1
 code=$?
 # The probe bounds its own report (about 45 lines at most); past 80 the rest is named, so
