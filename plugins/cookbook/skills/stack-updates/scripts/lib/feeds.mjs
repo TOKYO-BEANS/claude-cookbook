@@ -340,17 +340,23 @@ const lowerBound = (v) => stable(v) ?? (/^v?(\d+\.\d+\.\d+)\.[0-9A-Za-z.]+$/.exe
 // Pick one component prefix family for a GitHub releases page so unrelated monorepo
 // subpackage tags (e.g. `sdk-v0.1.0` beside `rust-v0.177.4` or `v2.0.0`) never mix into
 // notes or falsely satisfy `reachesBack` (which controls `whole: true` for routine updates).
-function pickPrefix(entries, hi) {
+// Throws when multiple families or an unmatched prefixed family cannot be attributed safely,
+// so `releaseNotes` returns `{ text: "", error }` (fail-closed) rather than `{ text: "", whole: true }`.
+function pickPrefix(entries, lo, hi) {
+  if (entries.length === 0) return "";
   const prefixes = new Set(entries.map((e) => e.prefix));
-  if (prefixes.size === 0) return null;
   if (hi) {
     const hiPrefixes = new Set(entries.filter((e) => compare(e.version, hi) === 0).map((e) => e.prefix));
     if (hiPrefixes.size === 1) return [...hiPrefixes][0];
-    if (hiPrefixes.size > 1) return null; // ambiguous multi-component match at `to`: fail closed
-    // `to` is not on this page: only accept when the page holds a single tag family.
-    return prefixes.size === 1 ? [...prefixes][0] : null;
+    if (hiPrefixes.size > 1) throw new Error("Ambiguous release tag prefixes");
   }
-  return prefixes.size === 1 ? [...prefixes][0] : null;
+  if (lo) {
+    const loPrefixes = new Set(entries.filter((e) => compare(e.version, lo) === 0).map((e) => e.prefix));
+    if (loPrefixes.size === 1) return [...loPrefixes][0];
+    if (loPrefixes.size > 1) throw new Error("Ambiguous release tag prefixes");
+  }
+  if (prefixes.size === 1 && prefixes.has("")) return "";
+  throw new Error("Ambiguous release tag prefixes");
 }
 
 // Releases newer than `from` up to and including `to`, newest first.
@@ -367,8 +373,8 @@ async function releasesText(repo, parseInfo, from, to, { gh }, info = {}) {
       return parsed ? { r, prefix: parsed.prefix, version: parsed.version } : null;
     })
     .filter(Boolean);
-  const activePrefix = pickPrefix(stableEntries, hi);
-  const scoped = activePrefix === null ? [] : stableEntries.filter((e) => e.prefix === activePrefix);
+  const activePrefix = pickPrefix(stableEntries, lo, hi);
+  const scoped = stableEntries.filter((e) => e.prefix === activePrefix);
   const reachesBack = Boolean(lo) && scoped.some(({ version }) => compare(version, lo) <= 0);
   info.full = list.length >= 30 && !reachesBack;
   const picked = scoped

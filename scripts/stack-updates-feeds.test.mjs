@@ -317,20 +317,32 @@ test("releases: component-prefixed stable tags (rust-v0.177.4), slim jq projecti
   assert.equal(monoNotes.whole, false, "unrelated component prefix must not satisfy reachesBack");
   assert.match(monoNotes.text, /Rust CLI fix/);
   assert.doesNotMatch(monoNotes.text, /SDK notes/);
-  // Mixed plain + prefixed page when `to` is absent from the page fails closed (never falls back to plain family).
+  // Mixed plain + prefixed page when neither `from` nor `to` matches fails closed with error (never claims whole or leaks plain notes).
   const mixedAbsent = [
     { tag_name: "v1.2.0", draft: false, prerelease: false, body: "Plain tag notes must not leak." },
     { tag_name: "rust-v0.177.3", draft: false, prerelease: false, body: "Older rust tag." },
   ];
   const absentNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "0.177.0", "0.177.4", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(mixedAbsent) } }));
   assert.equal(absentNotes.text, "");
-  // Ambiguous multi-prefix match at `to` fails closed (never mixes prefixes or claims whole).
-  const ambig = [
-    { tag_name: "rust-v1.0.0", draft: false, prerelease: false, body: "rust" },
-    { tag_name: "py-v1.0.0", draft: false, prerelease: false, body: "py" },
+  assert.equal(absentNotes.error, "Ambiguous release tag prefixes");
+  assert.equal(absentNotes.whole, undefined);
+  // Single non-empty component prefix when neither `from` nor `to` matches also fails closed (unrelated component must not yield clean notes).
+  const unrelatedPrefixed = [
+    { tag_name: "sdk-v0.3.0", draft: false, prerelease: false, body: "Clean SDK notes." },
   ];
-  const ambigNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "0.9.0", "1.0.0", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(ambig) } }));
+  const unrelatedNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "0.2.0", "0.4.0", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(unrelatedPrefixed) } }));
+  assert.equal(unrelatedNotes.text, "");
+  assert.equal(unrelatedNotes.error, "Ambiguous release tag prefixes");
+  assert.equal(unrelatedNotes.whole, undefined);
+  // Ambiguous multi-prefix match at `to` fails closed with error (never returns `{ text: "", whole: true }` which would allow patch auto-install).
+  const ambig = [
+    { tag_name: "rust-v1.0.1", draft: false, prerelease: false, body: "BREAKING: removed auth flag" },
+    { tag_name: "py-v1.0.1", draft: false, prerelease: false, body: "py" },
+  ];
+  const ambigNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "1.0.0", "1.0.1", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(ambig) } }));
   assert.equal(ambigNotes.text, "");
+  assert.equal(ambigNotes.error, "Ambiguous release tag prefixes");
+  assert.equal(ambigNotes.whole, undefined);
   // Truncated and timed-out gh runs report clear causes instead of "exit null".
   const trunc = await releaseNotes({ kind: "github", repository: "o/r" }, "1.0.0", "1.1.0", { fetcher: fakeFetcher(), gh: async () => ({ code: null, stdout: "", stderr: "", truncated: true }) });
   assert.deepEqual(trunc, { text: "", error: "Response exceeded the size limit" });
