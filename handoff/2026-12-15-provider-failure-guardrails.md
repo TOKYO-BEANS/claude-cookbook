@@ -18,7 +18,11 @@ Date: 2026-12-15
 
 ## Verification
 
-- Pending sandbox `npm ci --ignore-scripts && npm test`, `node scripts/check.mjs --room`, `node scripts/agents.mjs`, live `provider-guard.mjs audit-threads --only-flagged` check, GitHub CI (`test`, `codeql`, `semgrep`), AI review, and post-merge release maintenance (will update with exact results before merge).
+- Depot sandbox (`zv13qkg3g85wng7`, 4 vCPU, 12.8 s): `npm ci --ignore-scripts && npm test` passed (`tests 1133`, `pass 1130`, `fail 0`, `skipped 3`, `5.87s`), including all 17 tests in `scripts/provider-guard.test.mjs` (12 preflight + 16 failure offline replay cases, SQLite fixture audit, hook cross-process persistence, and 4 seeded `fast-check` property suites) and the updated 5-group `PreToolUse` pin in `scripts/codex-start-check.test.mjs`.
+- `node scripts/check.mjs --room` passed (`SKILL.md: 13994 of 14000 bytes`, `recipes/gemini.md: 8500 of 8500`, `Context-density check: 140 files (2 exempt) | hard_errors=0 | drift_or_new=0 | needs_audit=0 | bloat_warnings=0`); `node scripts/agents.mjs` passed.
+- Independent semantic compression audit (Spec v2) and independent code/security review both verified **PASS** after fixing all initial findings (hook `res.buffer` read, linear `baseToolName` ReDoS fix, per-thread SHA-256 `pendingBgThreads`, read-tool prose false-positive guard, mixed-class global circuit breaker, and recipe branch parity).
+- Live read-only check `node plugins/cookbook/skills/cookbook/scripts/provider-guard.mjs audit-threads --only-flagged` exited `0`, inspecting local `statev2.sqlite` read-only and cleanly flagging only the 3 active/unsettled threads needing attention out of 600+ historical threads.
+- GitHub CI (`test`, `codeql`, `semgrep`), AI review, and post-merge `release-maintenance` verification run on PR merge (recorded in release log).
 
 ## Outstanding
 
