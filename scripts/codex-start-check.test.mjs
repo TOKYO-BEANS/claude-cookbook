@@ -903,7 +903,7 @@ test("hooks.json runs the gate before the three T3 tools that start an agent, an
     hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/intake.mjs"', timeout: 10 }],
   });
   assert.deepEqual(groups[4], {
-    matcher: "mcp__.+__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
+    matcher: "mcp__t3[-_]code__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
     hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/provider-guard.mjs"', timeout: 10 }],
   });
   assert.equal(groups.filter((g) => JSON.stringify(g).includes("codex-start-gate")).length, 1);

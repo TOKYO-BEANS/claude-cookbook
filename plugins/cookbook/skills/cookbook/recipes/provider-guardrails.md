@@ -5,7 +5,7 @@ Prevent recurring HTTP 400 `INVALID_ARGUMENT` loops, malformed/oversized `t3-cod
 ## 1. Preflight rules (before T3 MCP / thread launches)
 
 - **Script:** `node <skill folder>/scripts/provider-guard.mjs preflight [--provider antigravity|claudeAgent|codex] [--tool <name>] [--batch <n>] [--pending-bg <n>] [--input <json>]` (exit `0` ok, `1` blocked).
-- **Claude hook:** `hooks/provider-guard.mjs` (`PreToolUse` & `PostToolUse` on T3 MCP tools) runs automatically in Claude sessions. **Gemini (Antigravity) & Codex** run no ACP `PreToolUse` hooks -> follow ceilings below & run `provider-guard.mjs preflight` before large/batched launches.
+- **Claude hook:** `hooks/provider-guard.mjs` (`PreToolUse`, `PostToolUse`, & `PostToolUseFailure` on `mcp__t3[-_]code__*` tools) runs automatically in Claude sessions. **Gemini (Antigravity) & Codex** run no ACP `PreToolUse` hooks -> follow ceilings below & run `provider-guard.mjs preflight` before large/batched launches.
 - **Antigravity/Gemini hard ceilings** (why: parallel 2–3x `t3_thread_launch` bursts of ~2–5 KB nested JSON triggered mid-stream `streamGenerateContent` HTTP 400 `INVALID_ARGUMENT` loops):
   - **1 `t3_thread_launch` per turn** (NEVER batch `create_threads` or emit parallel `t3_thread_launch` calls in one assistant turn on Antigravity/Gemini).
   - **Brief size:** <=3,000 bytes soft / <=5,000 bytes hard (`<=3,500` / `<=6,000` bytes total serialized tool args). Move long specs to repo files & pass paths.

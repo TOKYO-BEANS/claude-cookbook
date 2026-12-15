@@ -3,8 +3,8 @@
 // provider-guard (plugins/cookbook/skills/cookbook/scripts/provider-guard.mjs
 // and plugins/cookbook/hooks/provider-guard*.mjs).
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,9 +30,11 @@ import {
   preflightToolCall,
 } from "../plugins/cookbook/skills/cookbook/scripts/provider-guard.mjs";
 import {
+  BG_FLAG_TTL_MS,
   MATCHER_RE,
   decidePostTool,
   decidePreTool,
+  extractErrorText,
   run as runHook,
 } from "../plugins/cookbook/hooks/provider-guard-lib.mjs";
 
@@ -373,15 +375,159 @@ describe("provider-guard: unit checks for payload, health, rollover, audit, and 
 });
 
 describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
-  test("hooks.json registers provider-guard.mjs on PreToolUse and PostToolUse with matching tool regex", () => {
+  test("classifyFailure treats uppercase INTERNAL as 5xx but ignores lowercase 'internal' prose, and preflight requires tool_call.arguments object", () => {
+    const prose = classifyFailure({ message: "internal configuration missing", provider: "antigravity" });
+    assert.equal(prose.failureClass, FAILURE_CLASSES.UNKNOWN);
+    assert.equal(prose.retryableSamePayload, false);
+
+    const grpc = classifyFailure({ message: "INTERNAL (code 500): backend failure", provider: "antigravity" });
+    assert.equal(grpc.failureClass, FAILURE_CLASSES.HTTP_5XX_INTERNAL);
+
+    const omittedArgs = preflightToolCall({
+      provider: "claudeAgent",
+      toolName: "mcp__t3-code__tool_call",
+      args: { name: "custom_deferred_tool" },
+    });
+    assert.equal(omittedArgs.ok, false);
+    assert.ok(omittedArgs.issues.some((i) => i.code === "tool_call_arguments_not_object"));
+  });
+
+  test("hooks.json registers provider-guard.mjs on PreToolUse, PostToolUse, and PostToolUseFailure scoped strictly to t3-code", () => {
     const cfg = JSON.parse(readFileSync(HOOKS_JSON_PATH, "utf8"));
     const pre = cfg.hooks.PreToolUse.find((e) => e.hooks.some((h) => h.command.includes("hooks/provider-guard.mjs")));
     const post = cfg.hooks.PostToolUse.find((e) => e.hooks.some((h) => h.command.includes("hooks/provider-guard.mjs")));
+    const fail = cfg.hooks.PostToolUseFailure.find((e) => e.hooks.some((h) => h.command.includes("hooks/provider-guard.mjs")));
     assert.ok(pre, "PreToolUse must register hooks/provider-guard.mjs");
     assert.ok(post, "PostToolUse must register hooks/provider-guard.mjs");
+    assert.ok(fail, "PostToolUseFailure must register hooks/provider-guard.mjs");
     assert.match("mcp__t3-code__t3_thread_launch", new RegExp(pre.matcher));
-    assert.match("mcp__t3-code__t3_thread_interrupt", new RegExp(post.matcher));
-    assert.match("mcp__t3-code__pull_request_read", MATCHER_RE);
+    assert.match("mcp__t3_code__t3_thread_interrupt", new RegExp(post.matcher));
+    assert.match("mcp__t3-code__t3_thread_send", new RegExp(fail.matcher));
+    assert.doesNotMatch("mcp__github__pull_request_read", new RegExp(pre.matcher));
+    assert.doesNotMatch("mcp__github__pull_request_read", MATCHER_RE);
+  });
+
+  test("decidePreTool ignores non-T3 servers like mcp__github__pull_request_read, warns on Gemini model even with non-matching instanceId, and blocks >4 rapid launches", () => {
+    // Non-T3 GitHub MCP tool must never be blocked
+    const ghRead = decidePreTool({
+      input: {
+        hook_event_name: "PreToolUse",
+        session_id: "sess-gh",
+        tool_name: "mcp__github__pull_request_read",
+        tool_input: { method: "get", owner: "ORG", repo: "repo", pullNumber: 12 },
+      },
+      now: 1_000,
+      state: {},
+    });
+    assert.equal(ghRead.output, null);
+
+    // Custom instanceId with gemini model must still emit the 5 KB soft note
+    const gemWarn = decidePreTool({
+      input: {
+        hook_event_name: "PreToolUse",
+        session_id: "sess-gem",
+        tool_name: "mcp__t3-code__t3_thread_launch",
+        tool_input: {
+          projectId: "mcp:p1",
+          title: "Big Gemini brief",
+          message: "x".repeat(5_200),
+          modelSelection: { instanceId: "custom-slot-1", model: "gemini-4-neon" },
+        },
+      },
+      now: 2_000,
+      state: {},
+    });
+    assert.ok(gemWarn.output?.hookSpecificOutput?.additionalContext?.includes(">5 KB"));
+
+    // Sliding 10s launch burst: 4 launches pass on Claude, 5th within window is denied
+    let st = {};
+    for (let i = 1; i <= 4; i++) {
+      const r = decidePreTool({
+        input: {
+          hook_event_name: "PreToolUse",
+          session_id: "sess-burst",
+          tool_name: "mcp__t3-code__t3_thread_launch",
+          tool_input: { projectId: "mcp:p1", title: `W${i}`, message: "brief" },
+        },
+        now: 10_000 + i * 500,
+        state: st,
+      });
+      assert.equal(r.output, null, `launch ${i} should pass`);
+      st = r.state;
+    }
+    const fifth = decidePreTool({
+      input: {
+        hook_event_name: "PreToolUse",
+        session_id: "sess-burst",
+        tool_name: "mcp__t3-code__t3_thread_launch",
+        tool_input: { projectId: "mcp:p1", title: "W5", message: "brief" },
+      },
+      now: 13_000,
+      state: st,
+    });
+    assert.equal(fifth.output?.hookSpecificOutput?.permissionDecision, "deny");
+    assert.ok(fifth.output.hookSpecificOutput.permissionDecisionReason.includes("parallel_launch_burst"));
+  });
+
+  test("extractErrorText handles top-level content-block arrays, PostToolUseFailure payloads, and TTL expiry of pendingBgThreads", () => {
+    // Top-level MCP content block array error
+    const arrErr = extractErrorText([
+      { type: "text", text: "Error: GitHub has no working credential for this host." },
+    ]);
+    assert.ok(arrErr.includes("GitHub has no working credential"));
+
+    // PostToolUseFailure with Claude Code error payload shape
+    let state = {};
+    const io = {
+      readState: () => state,
+      writeState: (_s, next) => {
+        state = next;
+      },
+    };
+    const env = { T3CODE_THREAD_ID: "mcp:t-ttl" };
+    const failOut = runHook({
+      input: {
+        hook_event_name: "PostToolUseFailure",
+        session_id: "sess-fail-event",
+        tool_name: "mcp__t3-code__t3_thread_send",
+        tool_input: { threadId: "mcp:t-ttl", freshContext: true, message: "rotate" },
+        error: "The current session is still running background agents or commands, and a fresh session would end them.",
+      },
+      env,
+      now: 1_000,
+      io,
+    });
+    assert.equal(failOut?.hookSpecificOutput?.hookEventName, "PostToolUseFailure");
+    assert.ok(failOut.hookSpecificOutput.additionalContext.includes("t3_thread_interrupt"));
+    assert.equal(Object.keys(state.pendingBgThreads).length, 1);
+
+    // Blocked immediately after failure
+    const blockedNow = runHook({
+      input: {
+        hook_event_name: "PreToolUse",
+        session_id: "sess-fail-event",
+        tool_name: "mcp__t3-code__t3_thread_send",
+        tool_input: { threadId: "mcp:t-ttl", freshContext: true, message: "retry" },
+      },
+      env,
+      now: 5_000,
+      io,
+    });
+    assert.equal(blockedNow?.hookSpecificOutput?.permissionDecision, "deny");
+
+    // Once past BG_FLAG_TTL_MS, stale flag expires and no longer blocks forever
+    const allowedAfterTtl = runHook({
+      input: {
+        hook_event_name: "PreToolUse",
+        session_id: "sess-fail-event",
+        tool_name: "mcp__t3-code__t3_thread_send",
+        tool_input: { threadId: "mcp:t-ttl", freshContext: true, message: "after bg finished" },
+      },
+      env,
+      now: 1_000 + BG_FLAG_TTL_MS + 1_000,
+      io,
+    });
+    assert.equal(allowedAfterTtl, null);
   });
 
   test("decidePreTool denies invalid pull_request_read with dual permissionDecisionReason + additionalContext", () => {
@@ -427,7 +573,7 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
     });
     assert.equal(benignRead, null);
     assert.equal(state.consecutiveFailures, 0);
-    assert.deepEqual(state.pendingBgThreads, []);
+    assert.deepEqual(state.pendingBgThreads, {});
 
     // 0b. t3_background_wait task_not_found must NOT block freshContext:true
     runHook({
@@ -445,7 +591,7 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
       now: 750,
       io,
     });
-    assert.deepEqual(state.pendingBgThreads, []);
+    assert.deepEqual(state.pendingBgThreads, {});
 
     // 1. PostToolUse sees active orphaned background task error on thread A
     const postErr = runHook({
@@ -464,7 +610,7 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
       io,
     });
     assert.ok(postErr?.hookSpecificOutput?.additionalContext?.includes("t3_thread_interrupt"));
-    assert.equal(state.pendingBgThreads.length, 1);
+    assert.equal(Object.keys(state.pendingBgThreads).length, 1);
     // State must contain zero error message text and zero raw thread IDs
     assert.equal(JSON.stringify(state).includes("still running"), false);
     assert.equal(JSON.stringify(state).includes("mcp:t-bg-a"), false);
@@ -509,7 +655,7 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
       now: 2200,
       io,
     });
-    assert.equal(state.pendingBgThreads.length, 1);
+    assert.equal(Object.keys(state.pendingBgThreads).length, 1);
 
     // 3. t3_thread_interrupt(stop: true) via tool_call wrapper succeeds on thread A -> clears thread A
     runHook({
@@ -524,7 +670,7 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
       now: 3000,
       io,
     });
-    assert.deepEqual(state.pendingBgThreads, []);
+    assert.deepEqual(state.pendingBgThreads, {});
 
     // 4. freshContext:true on thread A now passes PreToolUse
     const allowedA = runHook({
@@ -612,6 +758,36 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
         }).trim(),
         "",
       );
+    } finally {
+      rmSync(homeDir, { recursive: true, force: true });
+    }
+  });
+
+  test("concurrent hook subprocesses serialize session counter increments without lost updates", async () => {
+    const homeDir = mkdtempSync(join(tmpdir(), "pg-hook-race-"));
+    try {
+      const env = { ...process.env, HOME: homeDir, T3CODE_THREAD_ID: "mcp:race-thread" };
+      const payload = JSON.stringify({
+        hook_event_name: "PostToolUseFailure",
+        session_id: "race-session",
+        tool_name: "mcp__t3-code__t3_thread_launch",
+        tool_input: { projectId: "mcp:p1", title: "W" },
+        error: "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      });
+      const runOne = () =>
+        new Promise((resolve, reject) => {
+          const child = spawn(process.execPath, [HOOK_PATH], { env });
+          child.on("error", reject);
+          child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`exit ${code}`))));
+          child.stdin.end(payload);
+        });
+      await Promise.all([runOne(), runOne(), runOne(), runOne()]);
+      const dir = join(homeDir, ".local", "share", "claude-cookbook", "provider-guard", "sessions");
+      const files = readdirSync(dir).filter((f) => f.endsWith(".json"));
+      assert.equal(files.length, 1);
+      const saved = JSON.parse(readFileSync(join(dir, files[0]), "utf8"));
+      assert.equal(saved.consecutiveFailures, 4);
+      assert.equal(saved.sameClassStreak, 4);
     } finally {
       rmSync(homeDir, { recursive: true, force: true });
     }

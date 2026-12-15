@@ -279,14 +279,14 @@ export function preflightToolCall({
         if (!str(innerArgs.name).trim()) {
           push("tool_call_missing_name", "block", "`t3-code` `tool_call` requires a non-empty string `name`.", "Run `tool_search` first and pass the exact tool `name`.");
         }
-        if (innerArgs.arguments !== undefined && !isObject(innerArgs.arguments)) {
+        if (!isObject(innerArgs.arguments)) {
           push(
             "tool_call_arguments_not_object",
             "block",
             looksLikeDoubleEncodedObject(innerArgs.arguments)
               ? "`tool_call.arguments` was double-encoded as a JSON string instead of a JSON object."
               : "`tool_call.arguments` must be a JSON object.",
-            "Pass a plain JSON object for `arguments`, never a stringified JSON blob.",
+            "Pass a plain JSON object for `arguments`, never a stringified JSON blob or omitted value.",
           );
         }
       } else {
@@ -303,7 +303,7 @@ export function preflightToolCall({
       if (!str(args.name).trim()) {
         push("tool_call_missing_name", "block", "`tool_call` requires a non-empty string `name`.", "Run `tool_search` and pass the exact deferred tool `name`.");
       }
-      if (args.arguments !== undefined && !isObject(args.arguments)) {
+      if (!isObject(args.arguments)) {
         push(
           "tool_call_arguments_not_object",
           "block",
@@ -852,7 +852,8 @@ export function classifyFailure({ message = "", code = "", status = null, provid
   }
 
   if (
-    /Internal Server Error|Bad Gateway|Gateway Timeout|api_error|HTTP 500|code 500|HTTP 502|code 502|HTTP 504|code 504|\bINTERNAL\b/i.test(combined) ||
+    /Internal Server Error|Bad Gateway|Gateway Timeout|api_error|HTTP 500|code 500|HTTP 502|code 502|HTTP 504|code 504/i.test(combined) ||
+    /\bINTERNAL\b/.test(combined) ||
     httpStatus === 500 ||
     httpStatus === 502 ||
     httpStatus === 504

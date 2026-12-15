@@ -637,9 +637,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/provider-guardrails.md": {
-      "compressed_sha": "a0e81e5c380c2151",
-      "bytes": 6848,
-      "est_tokens": 1712,
+      "compressed_sha": "f87acdd1e98833d1",
+      "bytes": 6885,
+      "est_tokens": 1722,
       "audited": true,
       "updated_at": "2026-12-15"
     },

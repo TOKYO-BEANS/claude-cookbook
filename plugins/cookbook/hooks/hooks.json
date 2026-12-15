@@ -103,7 +103,7 @@
         ]
       },
       {
-        "matcher": "mcp__.+__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
+        "matcher": "mcp__t3[-_]code__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
         "hooks": [
           {
             "type": "command",
@@ -125,7 +125,7 @@
         ]
       },
       {
-        "matcher": "mcp__.+__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
+        "matcher": "mcp__t3[-_]code__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
         "hooks": [
           {
             "type": "command",
@@ -139,6 +139,18 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/model-budget-gate.sh\" \"${CLAUDE_PLUGIN_ROOT}\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "mcp__t3[-_]code__(create_threads|t3_thread_launch|t3_thread_send|t3_thread_interrupt|t3_background_wait|pull_request_read|pull_request_create|watch_pull_request|t3_thread_read|tool_call)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/provider-guard.mjs\"",
             "timeout": 10
           }
         ]
