@@ -257,6 +257,18 @@ export function validateSpineVetReport(report, exitCode) {
   const reasons = Array.isArray(report.reasons) ? report.reasons.map((r) => oneLine(r)).filter(Boolean) : [];
   const detail = reasons.length > 0 ? reasons.slice(0, 5).join("; ") : oneLine(report.sandbox?.reason ?? "");
 
+  // Defense-in-depth isolation check whenever a container actually executed (`status !== "not-run"` and `backend !== "none"`):
+  // an isolation violation means untrusted code ran without required isolation, even if it later timed out or returned no-result.
+  if (report.sandbox && report.sandbox.status !== "not-run" && report.sandbox.backend !== "none") {
+    const isolationBad = [];
+    if (report.sandbox.network !== false) isolationBad.push("network was not disabled");
+    if (report.sandbox.containerUser !== SPINE_VET_CONTAINER_USER) isolationBad.push(`containerUser=${oneLine(report.sandbox.containerUser)}`);
+    if (report.staging?.readOnlyMount !== true) isolationBad.push("workspace was not mounted read-only");
+    if (isolationBad.length > 0) {
+      return { ok: false, exitCode: 1, hardeningViolation: true, reason: `hardening contradiction (${isolationBad.join(", ")})` };
+    }
+  }
+
   // Confirmed failures always take precedence and stop install (exit 1).
   if (report.verdict === "fail" || code === 1 || report.exitCode === 1) {
     return { ok: false, exitCode: 1, reason: detail || "Spine vetting failed" };
@@ -275,8 +287,6 @@ export function validateSpineVetReport(report, exitCode) {
   }
 
   // Defense-in-depth fail-closed checks on a claimed "pass" report.
-  // An isolation/hardening violation means untrusted code ran without required isolation:
-  // never report it as retryable "not started" (exit 75) or suggest switching backends.
   const isolationBad = [];
   if (report.sandbox?.network !== false) isolationBad.push("network was not disabled");
   if (report.sandbox?.containerUser !== SPINE_VET_CONTAINER_USER) isolationBad.push(`containerUser=${oneLine(report.sandbox?.containerUser)}`);
@@ -395,6 +405,9 @@ export function parseArgs(argv) {
   const hasSpineVetFlag = publishedAt !== null || pkgName !== null || pkgVersion !== null || includeTrivy || allowInstallScripts;
   if (hasSpineVetFlag && (out.vet === null || backend === "depot")) {
     return { error: "--published-at, --pkg-name, --pkg-version, --include-trivy and --allow-install-scripts require --vet on the Spine backend" };
+  }
+  if ((pkgName !== null || pkgVersion !== null) && publishedAt === null) {
+    return { error: "--pkg-name and --pkg-version require --published-at" };
   }
   if (out.timeout === null) return { error: "--timeout <seconds> is required" };
   if (out.command.length === 0) return { error: "a command is required after --" };
@@ -948,10 +961,12 @@ const REAL = {
       }
     });
     let killTimer = null;
+    let forceKilled = false;
     const onAbort = () => {
       try { child.kill("SIGTERM"); } catch { /* already exited */ }
       if (!killTimer) {
         killTimer = setTimeout(() => {
+          forceKilled = true;
           try { child.kill("SIGKILL"); } catch { /* already exited */ }
         }, 5000);
       }
@@ -966,12 +981,14 @@ const REAL = {
     }
     child.on("error", (err) => {
       clearTimers();
-      resolveRun({ exitCode: null, stdout: "", stderr: "", error: err });
+      resolveRun({ exitCode: null, signal: null, forceKilled, stdout: "", stderr: "", error: err });
     });
-    child.on("close", (code) => {
+    child.on("close", (code, closeSignal) => {
       clearTimers();
       resolveRun({
         exitCode: code,
+        signal: closeSignal ?? null,
+        forceKilled,
         stdout: Buffer.concat(outChunks).toString("utf8"),
         stderr: Buffer.concat(errChunks).toString("utf8"),
       });
@@ -1071,14 +1088,18 @@ async function runSpineVet(run, deps, stop) {
     });
     const res = await Promise.race([invokePromise, deadlinePromise]);
     if (why === "timeout" || res?.deadlineExceeded) {
-      // Wait up to SPINE_VET_KILL_GRACE_MS for SIGTERM/SIGKILL teardown to finish before reporting stopped.
+      // Wait up to SPINE_VET_KILL_GRACE_MS for clean SIGTERM teardown; a SIGKILL-terminated CLI
+      // could not run container cleanup, so warn that the container may still be running.
       const settled = await Promise.race([
-        invokePromise.then(() => true, () => true),
+        invokePromise.then(
+          (r) => ({ exited: true, clean: !r?.forceKilled && r?.signal !== "SIGKILL" }),
+          () => ({ exited: true, clean: false }),
+        ),
         new Promise((resolveGrace) => {
-          graceTimer = setTimeout(() => resolveGrace(false), SPINE_VET_KILL_GRACE_MS);
+          graceTimer = setTimeout(() => resolveGrace({ exited: false, clean: false }), SPINE_VET_KILL_GRACE_MS);
         }),
       ]);
-      if (settled) {
+      if (settled.exited && settled.clean) {
         deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
       } else {
         deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and may still be running: check rootless docker ps -f label=spine.runner=1`);

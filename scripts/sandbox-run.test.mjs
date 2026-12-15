@@ -1335,6 +1335,8 @@ test("--vet defaults to Spine primary backend, validates Spine-vet flags, and re
   assert.match(args("--backend", "spine", "--timeout", "60", "--push", ".", "--", "npm", "test").error, /--backend spine is for --vet only/);
   assert.match(args("--published-at", "2026-12-01T00:00:00Z", "--timeout", "60", "--", "x").error, /require --vet on the Spine backend/);
   assert.match(args("--backend", "depot", "--include-trivy", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /require --vet on the Spine backend/);
+  assert.match(args("--pkg-name", "left-pad", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /require --published-at/);
+  assert.match(args("--pkg-version", "1.0.0", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /require --published-at/);
   assert.match(args("--published-at", "not-a-date", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /ISO-8601/);
   assert.match(args("--timeout", String(SPINE_VET_MAX_TIMEOUT + 1), "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /at most 3600 seconds/);
 });
@@ -1408,6 +1410,14 @@ test("validateSpineVetReport enforces fail-closed invariants on every verdict an
     assert.equal(v.hardeningViolation, true, JSON.stringify(v));
     assert.match(v.reason, /hardening contradiction/);
   }
+  // Isolation violations take precedence even when the container timed out or returned no-result.
+  const timedOutUnhardened = validateSpineVetReport(
+    makeSpineReport({ verdict: "no-result", exitCode: TIMED_OUT, sandbox: { status: "no-result", backend: "docker", network: true, timedOut: true } }),
+    TIMED_OUT,
+  );
+  assert.equal(timedOutUnhardened.ok, false);
+  assert.equal(timedOutUnhardened.exitCode, 1);
+  assert.equal(timedOutUnhardened.hardeningViolation, true);
   // Non-isolation report contradictions fail closed with NOT_STARTED (75).
   for (const broken of [
     makeSpineReport({ preRun: { status: "no-result" } }),
@@ -1563,4 +1573,21 @@ test("runSpineVet enforces a host-side deadline timer and waits for teardown bef
   assert.equal(await pendingHung, TIMED_OUT);
   assert.equal(abortedHung, true);
   assert.match(hungWorld.out.join("\n"), /may still be running: check rootless docker ps -f label=spine\.runner=1/);
+
+  // Case 3: Child exits only via SIGKILL (forceKilled) -> warns container may still be running.
+  const killedWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise((resolveRun) => {
+      signal.addEventListener("abort", () => {
+        resolveRun({ exitCode: null, signal: "SIGKILL", forceKilled: true, stdout: "", stderr: "" });
+      }, { once: true });
+    }),
+  });
+  const pendingKilled = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], killedWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  assert.equal(await pendingKilled, TIMED_OUT);
+  assert.match(killedWorld.out.join("\n"), /may still be running: check rootless docker ps -f label=spine\.runner=1/);
 });

@@ -70,12 +70,12 @@ lines=$(echo "$shown" | wc -l)
 tail -1 "$V/out/sandbox.log" | tr -cd '\11\12\40-\176' | cut -c1-160
 # Only the runner's own last line counts: the lines above it hold text from outside code.
 if ! tail -1 "$V/out/sandbox.log" | grep -qE '^SANDBOX-RUN: [a-z0-9]+ stopped;'; then
-  if [ "${VETTING_BACKEND:-}" = depot ] || grep -q "Depot" "$V/out/sandbox.log"; then
+  if [ "${VETTING_BACKEND:-spine}" = depot ]; then
     echo "SANDBOX: the sandbox may still be running: node sandbox-run.mjs --list, then --stop <id>"
-  elif grep -q "SANDBOX-RUN: spinevet" "$V/out/sandbox.log"; then
+  elif grep -qE '^SANDBOX-RUN: spinevet[0-9a-f]+' "$V/out/sandbox.log"; then
     echo "SANDBOX: the Spine vetting container may still be running: check rootless docker ps -f label=spine.runner=1"
   else
-    echo "SANDBOX: the sandbox may still be running: node sandbox-run.mjs --list, then --stop <id>"
+    echo "SANDBOX: the sandbox may still be running: check rootless docker ps -f label=spine.runner=1 (or node sandbox-run.mjs --list for --backend depot)"
   fi
 fi
 # A run in which DNS was not watched cannot show which hosts were asked: not a quiet run.

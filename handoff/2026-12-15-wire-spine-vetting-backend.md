@@ -52,4 +52,5 @@
 ## Outstanding
 
 - Host-side `vetting-sandbox` policy profile on VPS `spine` (`/etc/spine/command-runner-shadow-policy.json` / `infra/command-runner-policy.example.json` owned by Bucket 3) to allow unprivileged `agent` to invoke `SPINE_VET_PROBE_SCRIPT` through `/run/spine-shadow-runner/runner.sock` without direct rootless Docker socket access (laptop `mk` and VPS user `spine` already use direct rootless Docker in `--mode auto`).
+- Follow-up in `TOKYO-BEANS/spine`: extend `packages/runner/src/vetting-sandbox.ts` `runOsvVettingCheck` with Go/Rust binary plugins (and/or optional pre-scanned binary mode for `binary-vet.sh` targets whose lockfiles sit outside `$V/sandbox/`) so standalone release binaries run on Spine without `VETTING_BACKEND=depot` before Depot cancellation at Stop #1.
 - After the 2-day burn-in ends on **17 December 2026**, owner Stop #1 cancellation sign-off governs retiring Depot completely and removing the `--backend depot` warm-backup path and Depot catalog/recipe entries.
