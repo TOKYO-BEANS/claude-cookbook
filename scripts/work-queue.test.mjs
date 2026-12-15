@@ -29,6 +29,7 @@ import {
   countQueueActiveLanes,
   DEFAULT_SHARED_QUEUE_FILES,
   earliestFutureWait,
+  extractQuotaUsageRaw,
   findBoardOverlaps,
   interpretBudget,
   isSharedQueueFile,
@@ -43,6 +44,7 @@ import {
   normalizeRepo,
   parseBoardLookOutput,
   parseClaimWakeAtMs,
+  parseSliceAreaTag,
   parseWakeTimestampMs,
   pickNextSlice,
   resolveSharedQueueFiles,
@@ -2192,5 +2194,454 @@ describe("work-queue.mjs waiting-claim future-wake staleness", () => {
       assert.ok(Date.now() - start < 500, "lock timeout must not spin past deadline");
       rmSync(lockPath, { force: true });
     });
+  });
+});
+
+describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () => {
+  const HEALTHY_BUDGET = interpretBudget({
+    source: "live",
+    decision: {
+      model: "opus",
+      held: false,
+      why: "ok",
+      claude: {
+        model: "opus",
+        available: true,
+        why: "ok",
+        target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+      },
+      gemini: {
+        available: true,
+        drained: false,
+        why: "Gemini has capacity",
+        target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+      },
+    },
+  });
+
+  it("parseSliceAreaTag accepts valid slice:<id> / slice/<id> tags and fails closed on malformed inputs", () => {
+    const maxId = "a".repeat(80);
+    assert.equal(parseSliceAreaTag("slice:my-slice"), "my-slice");
+    assert.equal(parseSliceAreaTag("slice/my-slice"), "my-slice");
+    assert.equal(parseSliceAreaTag("SLICE:My-Slice-01"), "my-slice-01");
+    assert.equal(parseSliceAreaTag("  SLICE/01-ab  "), "01-ab");
+    assert.equal(parseSliceAreaTag("slice:ab"), "ab");
+    assert.equal(parseSliceAreaTag(`slice:${maxId}`), maxId);
+    assert.equal(parseSliceAreaTag(`slice/${maxId}`), maxId);
+
+    for (const bad of [
+      "slice",
+      "SLICE",
+      " slice ",
+      "slice:",
+      "slice/",
+      "slice: ",
+      "slice/ ",
+      "slice:*",
+      "slice/*",
+      "slice/**",
+      "slice:foo*",
+      "slice/foo*",
+      "slice/a/b",
+      "slice:a/b",
+      "slice/my-slice/",
+      "slice:my-slice/",
+      "/slice/my-slice",
+      "slice//my-slice",
+      "slice\\my-slice",
+      "slice:a",
+      "slice:-abc",
+      "slice:foo_bar",
+      "slice:foo.bar",
+      "slice:foo bar",
+      "slice:foo:bar",
+      `slice:${"a".repeat(81)}`,
+      "slices:my-slice",
+      "cookbook/slice",
+      "my-slice",
+      "",
+      null,
+      undefined,
+      123,
+      {},
+      [],
+    ]) {
+      assert.equal(parseSliceAreaTag(bad), null, `Expected null for ${JSON.stringify(bad)}`);
+    }
+  });
+
+  it("reserves slice and slice/* out of queue item areas in validateQueue and CLI add", () => {
+    for (const badArea of ["slice", "slice/my-slice", "slice/a/b", "slice:my-slice"]) {
+      const res = validateQueue(makeQueue([makeItem({ areas: [badArea] })]));
+      assert.equal(res.ok, false, `Expected '${badArea}' to fail validation`);
+      if (badArea.includes(":")) {
+        assert.match(res.errors.join("\n"), /invalid area tag/i);
+      } else {
+        assert.match(res.errors.join("\n"), /reserved slice-claim tag/i);
+      }
+    }
+
+    const mixed = validateQueue(makeQueue([makeItem({ areas: ["cookbook/work-queue", "slice/my-slice"] })]));
+    assert.equal(mixed.ok, false);
+    assert.match(mixed.errors.join("\n"), /reserved slice-claim tag/);
+
+    // Non-reserved lookalikes remain valid
+    for (const okArea of ["slices", "slice-tools", "cookbook/slice", "cookbook/slice/sub"]) {
+      const res = validateQueue(makeQueue([makeItem({ areas: [okArea] })]));
+      assert.equal(res.ok, true, `Expected '${okArea}' to pass validation: ${res.errors.join("; ")}`);
+    }
+
+    withTempDir((dir) => {
+      const queuePath = join(dir, "work-queue.json");
+      writeJsonAtomic(queuePath, makeQueue([]));
+      for (const badArea of ["slice", "slice/my-slice"]) {
+        const cli = runCli(
+          [
+            "add",
+            "--file",
+            queuePath,
+            "--id",
+            "slice-area-test",
+            "--title",
+            "Test",
+            "--repo",
+            "TOKYO-BEANS/claude-cookbook",
+            "--areas",
+            badArea,
+            "--brief",
+            "Must fail.",
+          ],
+          { cwd: dir },
+        );
+        assert.equal(cli.code, 1, `Expected CLI add with --areas ${badArea} to fail`);
+        assert.match(cli.out, /reserved slice-claim tag/i);
+      }
+    });
+  });
+
+  it("matches slice:<id> / slice/<id> strictly by exact normalized item.id across repos without prefix or generic slice fallthrough", () => {
+    const alpha = makeItem({
+      id: "alpha-task",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["cookbook/alpha"],
+      ownedFiles: ["scripts/alpha.mjs"],
+    });
+    const alphaNext = makeItem({
+      id: "alpha-task-2",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["cookbook/alpha-2"],
+      ownedFiles: ["scripts/alpha2.mjs"],
+    });
+    const shorter = makeItem({
+      id: "alpha",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["cookbook/short"],
+      ownedFiles: ["scripts/short.mjs"],
+    });
+
+    // Exact match across a different repo; both slice:<id> and slice/<id> deduplicate to one slice:<id> match
+    const crossRepoClaim = {
+      chat: "c-slice-cross",
+      repo: "TOKYO-BEANS/other-repo",
+      areas: ["SLICE:Alpha-Task", "slice/alpha-task"],
+      files: [],
+      state: "waiting",
+    };
+    const overlaps = findBoardOverlaps(alpha, [crossRepoClaim]);
+    assert.equal(overlaps.length, 1);
+    assert.deepEqual(overlaps[0].matches, ["slice:alpha-task"]);
+    assert.equal(claimOwnsItem(crossRepoClaim, alpha), true);
+
+    // Never prefix-matched in either direction
+    assert.equal(findBoardOverlaps(alphaNext, [crossRepoClaim]).length, 0);
+    assert.equal(findBoardOverlaps(shorter, [crossRepoClaim]).length, 0);
+    assert.equal(claimOwnsItem(crossRepoClaim, alphaNext), false);
+    assert.equal(claimOwnsItem(crossRepoClaim, shorter), false);
+
+    // Malformed / bare / wildcard / nested slice tags never fall through to generic `slice` area-prefix overlap,
+    // even against an unvalidated synthetic item whose areas list contains `slice` or `slice/*`.
+    const unvalidatedItem = {
+      ...alpha,
+      areas: ["slice", "slice/alpha-task", "cookbook/alpha"],
+    };
+    for (const badTag of ["slice", "slice/*", "slice/**", "slice:", "slice/", "slice/a/b", "slice:a/b", "slice:bad_id", "slice:other-task", "slice/other-task"]) {
+      const claim = { chat: "c-bad", repo: "TOKYO-BEANS/claude-cookbook", areas: [badTag], files: [] };
+      assert.equal(findBoardOverlaps(unvalidatedItem, [claim]).length, 0, `Expected 0 overlaps for ${badTag}`);
+      assert.equal(claimOwnsItem(claim, unvalidatedItem), false, `Expected claimOwnsItem=false for ${badTag}`);
+    }
+
+    // Board ingestion (normalizeBoardClaims) also preserves fail-closed rejection of slashed/backslashed slice tags
+    const nowMs = Date.parse("2026-12-15T10:00:00Z");
+    const { active: normalizedMalformed } = normalizeBoardClaims(
+      [
+        {
+          chat: "c-malformed-slice",
+          repo: "TOKYO-BEANS/claude-cookbook",
+          areas: ["slice/alpha-task/", "slice:alpha-task/", "/slice/alpha-task", "slice\\alpha-task"],
+          files: [],
+          updated: nowMs,
+        },
+      ],
+      nowMs,
+    );
+    assert.equal(normalizedMalformed.length, 1);
+    assert.equal(findBoardOverlaps(unvalidatedItem, normalizedMalformed).length, 0);
+    assert.equal(claimOwnsItem(normalizedMalformed[0], unvalidatedItem), false);
+  });
+
+  it("lets code-done waiting lanes drop shared ownedFiles while preventing duplicate launches and holding zero working lanes", () => {
+    const waitingLook = [
+      "Board (TOKYO-BEANS/Stack-Atlas, branch chat-board): 1 other active claim.",
+      "- waiting, updated 2 h ago, this machine. Says:",
+      "  chat c-wait-slice | machine spine",
+      "  repo TOKYO-BEANS/claude-cookbook | areas slice:gap-closure | files -",
+      "  what Code merged; waiting on soak epoch | why Prevent duplicate launch without blocking sibling files | ETA 2026-12-15 18:00Z | waiting on time: soak epoch",
+    ].join("\n");
+
+    const claims = parseBoardLookOutput(waitingLook, Date.parse("2026-12-15T10:00:00Z"));
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].state, "waiting");
+    assert.deepEqual(claims[0].areas, ["slice:gap-closure"]);
+
+    // Case 1: slice stays `ready` while waiting lane holds `slice:gap-closure` -> blocked from duplicate launch,
+    // while sibling slice sharing the previously-held file/area launches cleanly.
+    const gapReady = makeItem({
+      id: "gap-closure",
+      priority: 10,
+      areas: ["cookbook/shared-area"],
+      ownedFiles: ["scripts/shared.mjs"],
+      status: "ready",
+    });
+    const siblingReady = makeItem({
+      id: "gap-closure-followup",
+      priority: 20,
+      areas: ["cookbook/shared-area"],
+      ownedFiles: ["scripts/shared.mjs"],
+      status: "ready",
+    });
+    const pick1 = pickNextSlice({
+      queue: makeQueue([gapReady, siblingReady]),
+      maxLanes: 4,
+      boardClaims: claims,
+      budget: HEALTHY_BUDGET,
+    });
+    assert.equal(pick1.action, "launch");
+    assert.equal(pick1.item.id, "gap-closure-followup");
+    assert.equal(pick1.activeLanes, 0);
+    assert.equal(pick1.waitingBoardClaims, 1);
+    assert.equal(pick1.skipped.length, 1);
+    assert.equal(pick1.skipped[0].id, "gap-closure");
+    assert.match(pick1.skipped[0].reason, /slice:gap-closure/);
+
+    // Case 2: slice is `in-progress` and owned by the waiting `slice:gap-closure` claim -> 0 active working lanes,
+    // whereas an unclaimed `in-progress` slice with a similar prefix ID still counts as 1 working lane.
+    const gapInProgress = makeItem({
+      id: "gap-closure",
+      areas: ["cookbook/shared-area"],
+      ownedFiles: ["scripts/shared.mjs"],
+      status: "in-progress",
+    });
+    const unclaimedPrefix = makeItem({
+      id: "gap-closure-2",
+      areas: ["cookbook/other"],
+      ownedFiles: ["scripts/other.mjs"],
+      status: "in-progress",
+    });
+    assert.equal(claimOwnsItem(claims[0], gapInProgress), true);
+    assert.equal(claimOwnsItem(claims[0], unclaimedPrefix), false);
+    assert.equal(countQueueActiveLanes(makeQueue([gapInProgress]), claims), 0);
+    assert.equal(countQueueActiveLanes(makeQueue([gapInProgress, unclaimedPrefix]), claims), 1);
+
+    // Cross-repo working claim with slice:<id> counts as 1 active lane and does not double-count the in-progress item.
+    const crossWorking = {
+      chat: "c-work-cross",
+      repo: "TOKYO-BEANS/other-repo",
+      areas: ["slice/gap-closure"],
+      files: [],
+      state: "working",
+    };
+    assert.equal(countQueueActiveLanes(makeQueue([gapInProgress]), [crossWorking]), 1);
+  });
+
+  it("seeded property test: slice-ID tags match iff exact normalized item.id and never leak on malformed tags", () => {
+    let seed = 0x51c31d01;
+    const nextU32 = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return seed >>> 0;
+    };
+    const pick = (arr) => arr[nextU32() % arr.length];
+    const ids = ["ab", "alpha", "alpha-1", "alpha-10", "beta-slice", "gamma-02"];
+    const repos = ["TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/other-repo", ""];
+    const cov = { exactMatch: 0, differentId: 0, malformed: 0 };
+
+    for (let i = 0; i < 300; i += 1) {
+      const itemId = pick(ids);
+      const item = makeItem({ id: itemId, repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/disjoint"], ownedFiles: [] });
+      const mode = pick(["colon", "slash", "malformed"]);
+      let tag;
+      let expectedId = null;
+      if (mode === "malformed") {
+        tag = pick(["slice", "slice:", "slice/", "slice/*", `slice/${itemId}/sub`, `slice:${itemId}_x`, `slice/${itemId}/`]);
+        cov.malformed += 1;
+      } else {
+        const targetId = pick(ids);
+        const prefix = mode === "colon" ? pick(["slice:", "SLICE:"]) : pick(["slice/", "SLICE/"]);
+        tag = `${prefix}${targetId}`;
+        expectedId = targetId;
+        if (targetId === itemId) cov.exactMatch += 1;
+        else cov.differentId += 1;
+      }
+      assert.equal(parseSliceAreaTag(tag), expectedId, tag);
+      const claim = { chat: "c-prop", repo: pick(repos), areas: [tag], files: [] };
+      const ov = findBoardOverlaps(item, [claim]);
+      const owns = claimOwnsItem(claim, item);
+      const shouldMatch = expectedId !== null && expectedId === itemId;
+      assert.equal(ov.length, shouldMatch ? 1 : 0, `${tag} vs ${itemId}`);
+      assert.equal(owns, shouldMatch, `claimOwnsItem(${tag}, ${itemId})`);
+      if (shouldMatch) assert.deepEqual(ov[0].matches, [`slice:${itemId}`]);
+    }
+    assert.ok(cov.exactMatch > 0 && cov.differentId > 0 && cov.malformed > 0);
+  });
+});
+
+describe("work-queue.mjs normalized raw quota telemetry (extractQuotaUsageRaw & interpretBudget.raw)", () => {
+  it("preserves validated finite usage fields and strips unrelated extra properties", () => {
+    const resetMs = Date.parse("2026-12-20T00:00:00Z");
+    const rawPayload = {
+      source: "live",
+      at: Date.parse("2026-12-15T06:00:00Z"),
+      usage: {
+        week: { used: 42.5, resetsAt: resetMs, extra: "drop-me" },
+        fable: { used: 18, usedOfWeek: 9, allowanceOfWeek: 50 },
+        session: { used: 12, resetsAt: resetMs - 1000 },
+        grants: [{ id: "g1", kind: "weekly", left: 1, endsAt: null }],
+        credits: true,
+      },
+      gemini: {
+        at: Date.parse("2026-12-15T06:00:00Z"),
+        usage: {
+          week: { used: 15, resetsAt: resetMs },
+          session: { used: 0, resetsAt: resetMs - 5000 },
+        },
+      },
+      decision: {
+        model: "opus",
+        held: false,
+        why: "ok",
+        claude: {
+          model: "opus",
+          available: true,
+          why: "ok",
+          target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+        },
+        gemini: {
+          available: true,
+          drained: false,
+          why: "ok",
+          target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+        },
+      },
+    };
+
+    const expectedRaw = {
+      usage: {
+        week: { used: 42.5, resetsAt: resetMs },
+        fable: { used: 18 },
+      },
+      gemini: {
+        usage: {
+          week: { used: 15 },
+          session: { used: 0 },
+        },
+      },
+    };
+
+    assert.deepEqual(extractQuotaUsageRaw(rawPayload), expectedRaw);
+    const budget = interpretBudget(rawPayload);
+    assert.deepEqual(budget.raw, expectedRaw);
+    assert.equal(Object.hasOwn(budget.raw.usage, "session"), false);
+    assert.equal(Object.hasOwn(budget.raw.usage, "grants"), false);
+    assert.equal(Object.hasOwn(budget.raw.gemini.usage.week, "resetsAt"), false);
+  });
+
+  it("handles partial payloads, zero/-0 normalization, and exit-1 Gemini-only loadLiveBudget output", () => {
+    // Zero and -0 preserved as 0
+    assert.deepEqual(
+      extractQuotaUsageRaw({
+        usage: { week: { used: -0, resetsAt: 0 }, fable: { used: -0 } },
+        gemini: { usage: { week: { used: -0 }, session: { used: 0 } } },
+      }),
+      {
+        usage: { week: { used: 0, resetsAt: 0 }, fable: { used: 0 } },
+        gemini: { usage: { week: { used: 0 }, session: { used: 0 } } },
+      },
+    );
+
+    // Partial Claude week-only (used without resetsAt, and resetsAt without used)
+    assert.deepEqual(extractQuotaUsageRaw({ usage: { week: { used: 33 } } }), { usage: { week: { used: 33 } } });
+    assert.deepEqual(extractQuotaUsageRaw({ usage: { week: { resetsAt: 5000 } } }), { usage: { week: { resetsAt: 5000 } } });
+
+    // Exit-1 model-budget.mjs output (Claude unknown, Gemini usage present)
+    const exit1 = loadLiveBudget("unused", () => ({
+      status: 1,
+      stdout: JSON.stringify({
+        error: "no Claude sign-in found",
+        gemini: { usage: { week: { used: 21 }, session: { used: 7 } }, at: 1000 },
+        geminiStatus: {
+          available: true,
+          drained: false,
+          why: "Gemini has capacity",
+          wait: null,
+          target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+        },
+      }),
+      stderr: "",
+      error: null,
+    }));
+    assert.equal(exit1.claude.available, false);
+    assert.equal(exit1.gemini.available, true);
+    assert.deepEqual(exit1.raw, { gemini: { usage: { week: { used: 21 }, session: { used: 7 } } } });
+  });
+
+  it("filters out non-finite/negative/non-numeric/overflowing fields and omits interpretBudget().raw when none are valid", () => {
+    // Mixed valid + invalid keeps only valid fields
+    const mixed = extractQuotaUsageRaw({
+      usage: {
+        week: { used: 55, resetsAt: Number.NaN },
+        fable: { used: -1 },
+      },
+      gemini: {
+        usage: {
+          week: { used: Infinity },
+          session: { used: "12" },
+        },
+      },
+    });
+    assert.deepEqual(mixed, { usage: { week: { used: 55 } } });
+
+    // Overflowing resetsAt (> MAX_DATE_MS) rejected
+    assert.equal(extractQuotaUsageRaw({ usage: { week: { resetsAt: 1e20 } } }), null);
+
+    // All invalid or missing -> null and `raw` omitted on interpretBudget
+    for (const empty of [
+      null,
+      undefined,
+      "bad",
+      42,
+      [],
+      {},
+      { source: "live", decision: { model: "opus", held: false } },
+      {
+        usage: { week: { used: Number.NaN, resetsAt: -5 }, fable: { used: Infinity } },
+        gemini: { usage: { week: { used: -0.1 }, session: { used: null } } },
+      },
+      { usage: "not-an-object", gemini: { usage: [] } },
+    ]) {
+      assert.equal(extractQuotaUsageRaw(empty), null, JSON.stringify(empty));
+      const budget = interpretBudget(empty);
+      assert.equal(Object.hasOwn(budget, "raw"), false, `Expected raw to be omitted for ${JSON.stringify(empty)}`);
+    }
   });
 });

@@ -193,11 +193,11 @@
         "plugins/cookbook/skills/cookbook/recipes/work-queue.md"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Promote two work-queue.mjs capabilities into Cookbook's canonical script: (1) parseSliceAreaTag(value) and exact slice:<id> / slice/<id> board-claim matching in findBoardOverlaps and claimOwnsItem (never prefix-matched, never falling through to generic slice area-prefix overlaps), plus reserving slice and slice/* out of queue item areas in validateQueue() so code-done waiting lanes can release shared ownedFiles while preventing duplicate launches of their slice; (2) extractQuotaUsageRaw(raw) preserving normalized raw quota usage telemetry (usage.week, usage.fable, gemini.usage) on interpretBudget(raw).raw for status dashboards. Update recipes/work-queue.md within its byte budget (verify node scripts/check.mjs --room) and add unit tests in scripts/work-queue.test.mjs.",
       "priority": 10,
-      "note": "Queued by 15 Dec 2026 daily cross-repo harvest scan."
+      "note": "Shipped parseSliceAreaTag, exact slice:<id>/slice/<id> claims, reserved slice areas, and extractQuotaUsageRaw on interpretBudget().raw"
     },
     {
       "id": "visual-judge-fast-png-and-secret-redaction",

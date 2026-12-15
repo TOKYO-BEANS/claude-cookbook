@@ -931,11 +931,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/work-queue.md": {
-      "compressed_sha": "64c656b6282f1c54",
-      "bytes": 7789,
-      "est_tokens": 1948,
+      "compressed_sha": "97f5a061b94a8090",
+      "bytes": 7997,
+      "est_tokens": 2000,
       "audited": true,
-      "updated_at": "2026-12-12"
+      "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/workflows.md": {
       "compressed_sha": "c3d2cce74b97cb58",
