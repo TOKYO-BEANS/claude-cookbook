@@ -1678,7 +1678,7 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
         `preferredTeammate=codex unavailable (${codexWhy}); failing over to Claude (${budget.claude.why})`,
       );
     }
-    const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true ? [codexWait] : [])];
+    const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true || codexWait !== null ? [codexWait] : [])];
     return {
       runnable: false,
       waitUntil: earliestWait(...waitCandidates),
@@ -1709,7 +1709,7 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
         `preferredTeammate=gemini unavailable (${budget.gemini.why}); failing over to Claude (${budget.claude.why})`,
       );
     }
-    const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true ? [codexWait] : [])];
+    const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true || codexWait !== null ? [codexWait] : [])];
     return {
       runnable: false,
       waitUntil: earliestWait(...waitCandidates),
@@ -1752,7 +1752,7 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
     );
   }
 
-  const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true ? [codexWait] : [])];
+  const waitCandidates = [budget.claude.waitUntil, budget.gemini.waitUntil, ...(budget.codex?.drained === true || codexWait !== null ? [codexWait] : [])];
   return {
     runnable: false,
     waitUntil: earliestWait(...waitCandidates),

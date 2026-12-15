@@ -2761,5 +2761,20 @@ describe("work-queue.mjs normalized raw quota telemetry (extractQuotaUsageRaw & 
     assert.equal(picked.budget.codexAvailable, true);
     assert.equal(picked.budget.codexModel, "gpt-6.3-astra");
     assert.equal(picked.budget.codexWhy, "Codex has capacity");
+
+    // Codex waitUntil is honored in auto/gemini waitCandidates even when drained is null
+    const soonerCodexWait = interpretBudget({
+      source: "live",
+      decision: {
+        model: "wait",
+        held: true,
+        claude: { available: false, model: "wait", why: "spent", wait: { until: resetMs }, target: null },
+        gemini: { available: false, drained: true, why: "spent", wait: { until: resetMs - 1000 }, target: null },
+        codex: { available: null, drained: null, why: "incomplete", wait: { until: resetMs - 5000 }, target: null },
+      },
+    });
+    const waitAuto = selectTeammate(ownAuto, soonerCodexWait, 0);
+    assert.equal(waitAuto.runnable, false);
+    assert.equal(waitAuto.waitUntil, resetMs - 5000);
   });
 });

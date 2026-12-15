@@ -422,11 +422,12 @@ export function decide(u, now, { gemini = null, codex = null, models = DEFAULT_M
       }
     } else if (gem.available === true) {
       model = "gemini";
-      why = `${cdx.why}; use ${models.gemini.label} on TOKYO-BEANS/* repos`;
+      const reason = cdx.drained === true && claudeModel === "wait" ? `${cdx.why}; ${claudeWhy}` : cdx.why;
+      why = `${reason}; use ${models.gemini.label} on TOKYO-BEANS/* repos`;
       wait = null;
       target = models.gemini;
       if (cdx.drained === true) {
-        failover = peerFailover("codex", "antigravity", models.gemini, "tokyo-beans-only", `${cdx.why}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`);
+        failover = peerFailover("codex", "antigravity", models.gemini, "tokyo-beans-only", `${reason}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`);
       } else if (claudeModel === "wait") {
         failover = peerFailover("claudeAgent", "antigravity", models.gemini, "tokyo-beans-only", `${claudeWhy}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`);
       }

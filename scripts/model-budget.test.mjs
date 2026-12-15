@@ -1813,6 +1813,8 @@ test("3-provider Codex GPT-6.3 Astra: parseCodex, codexStatus, resolveModels, de
   assert.equal(astraToGem.model, "gemini");
   assert.equal(astraToGem.failover.from, "codex");
   assert.equal(astraToGem.failover.to, "antigravity");
+  assert.match(astraToGem.why, /Codex 5-hour limit is spent; the week is spent/);
+  assert.match(astraToGem.failover.why, /the week is spent/);
   assert.match(advice(astraToGem), /Codex is spent; fail over on TOKYO-BEANS\/\* repos/);
   assert.match(advice(neonToCdx), /Gemini is spent; fail over on TOKYO-BEANS\/\* repos/);
 
