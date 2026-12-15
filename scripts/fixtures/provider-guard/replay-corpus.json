@@ -1,0 +1,379 @@
+{
+  "schemaVersion": 1,
+  "description": "Anonymized offline replay corpus compiled from recurring local provider, MCP, and T3 Code harness failure signatures across Antigravity (Gemini), Claude, and Codex (zero transcripts, zero secrets, zero private project or client identifiers).",
+  "preflightCases": [
+    {
+      "id": "ag-parallel-launch-burst-3x",
+      "provider": "antigravity",
+      "kind": "batch",
+      "calls": [
+        {
+          "toolName": "call_mcp_tool",
+          "args": {
+            "ServerName": "t3-code",
+            "ToolName": "tool_call",
+            "Arguments": {
+              "name": "t3_thread_launch",
+              "arguments": {
+                "projectId": "mcp:proj-a",
+                "title": "Worker 1",
+                "workspaceStrategy": { "type": "worktree", "baseRef": "origin/main", "startFromOrigin": true },
+                "message": "Repository: ORG/repo-a\n## Outcome\nFinish slice 1 cleanly."
+              }
+            }
+          }
+        },
+        {
+          "toolName": "call_mcp_tool",
+          "args": {
+            "ServerName": "t3-code",
+            "ToolName": "tool_call",
+            "Arguments": {
+              "name": "t3_thread_launch",
+              "arguments": {
+                "projectId": "mcp:proj-a",
+                "title": "Worker 2",
+                "workspaceStrategy": { "type": "worktree", "baseRef": "origin/main", "startFromOrigin": true },
+                "message": "Repository: ORG/repo-a\n## Outcome\nFinish slice 2 cleanly."
+              }
+            }
+          }
+        },
+        {
+          "toolName": "call_mcp_tool",
+          "args": {
+            "ServerName": "t3-code",
+            "ToolName": "tool_call",
+            "Arguments": {
+              "name": "t3_thread_launch",
+              "arguments": {
+                "projectId": "mcp:proj-a",
+                "title": "Worker 3",
+                "workspaceStrategy": { "type": "worktree", "baseRef": "origin/main", "startFromOrigin": true },
+                "message": "Repository: ORG/repo-a\n## Outcome\nFinish slice 3 cleanly."
+              }
+            }
+          }
+        }
+      ],
+      "expectedOk": false,
+      "expectedCodes": ["parallel_launch_burst"]
+    },
+    {
+      "id": "ag-single-concise-launch-healthy",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "call_mcp_tool",
+      "args": {
+        "ServerName": "t3-code",
+        "ToolName": "tool_call",
+        "Arguments": {
+          "name": "t3_thread_launch",
+          "arguments": {
+            "projectId": "mcp:proj-a",
+            "title": "Single clean worker",
+            "workspaceStrategy": { "type": "worktree", "baseRef": "origin/main", "startFromOrigin": true },
+            "message": "Repository: ORG/repo-a\n## Outcome\nShip focused fix and verify tests."
+          }
+        }
+      },
+      "expectedOk": true,
+      "expectedCodes": []
+    },
+    {
+      "id": "ag-missing-tool-call-name",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "call_mcp_tool",
+      "args": {
+        "ServerName": "t3-code",
+        "ToolName": "tool_call",
+        "Arguments": {
+          "arguments": { "threadId": "mcp:thread-1" }
+        }
+      },
+      "expectedOk": false,
+      "expectedCodes": ["tool_call_missing_name"]
+    },
+    {
+      "id": "ag-double-encoded-arguments",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "call_mcp_tool",
+      "args": {
+        "ServerName": "t3-code",
+        "ToolName": "tool_call",
+        "Arguments": {
+          "name": "t3_thread_read",
+          "arguments": "{\"threadId\":\"mcp:thread-1\"}"
+        }
+      },
+      "expectedOk": false,
+      "expectedCodes": ["tool_call_arguments_not_object"]
+    },
+    {
+      "id": "ag-hallucinated-tool-name",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "mcp_t3-code_tool_call",
+      "args": { "name": "t3_thread_list", "arguments": {} },
+      "expectedOk": false,
+      "expectedCodes": ["hallucinated_tool_name"]
+    },
+    {
+      "id": "claude-pr-read-unknown-url",
+      "provider": "claudeAgent",
+      "kind": "single",
+      "toolName": "mcp__t3-code__pull_request_read",
+      "args": { "url": "https://github.com/ORG/repo-a/pull/42" },
+      "expectedOk": false,
+      "expectedCodes": ["pull_request_read_unknown_url", "pull_request_read_missing_target"]
+    },
+    {
+      "id": "claude-pr-read-healthy",
+      "provider": "claudeAgent",
+      "kind": "single",
+      "toolName": "mcp__t3-code__pull_request_read",
+      "args": { "repository": "ORG/repo-a", "number": 42 },
+      "expectedOk": true,
+      "expectedCodes": []
+    },
+    {
+      "id": "ag-pr-create-missing-body",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "t3-code.pull_request_create",
+      "args": { "head": "feat/demo", "title": "Add guardrails" },
+      "expectedOk": false,
+      "expectedCodes": ["pull_request_create_missing_body"]
+    },
+    {
+      "id": "claude-watch-pr-missing-target",
+      "provider": "claudeAgent",
+      "kind": "single",
+      "toolName": "mcp__t3-code__watch_pull_request",
+      "args": {},
+      "expectedOk": false,
+      "expectedCodes": ["watch_pr_missing_target"]
+    },
+    {
+      "id": "claude-watch-pr-healthy-url",
+      "provider": "claudeAgent",
+      "kind": "single",
+      "toolName": "mcp__t3-code__watch_pull_request",
+      "args": { "url": "https://github.com/ORG/repo-a/pull/42" },
+      "expectedOk": true,
+      "expectedCodes": []
+    },
+    {
+      "id": "fresh-context-blocked-by-pending-bg",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "t3_thread_send",
+      "pendingBackgroundTasks": 1,
+      "args": { "threadId": "mcp:thread-1", "freshContext": true, "message": "Continue." },
+      "expectedOk": false,
+      "expectedCodes": ["fresh_context_blocked_by_pending_bg"]
+    },
+    {
+      "id": "fresh-context-clean-no-pending-bg",
+      "provider": "antigravity",
+      "kind": "single",
+      "toolName": "t3_thread_send",
+      "pendingBackgroundTasks": 0,
+      "args": { "threadId": "mcp:thread-1", "freshContext": true, "message": "Continue." },
+      "expectedOk": true,
+      "expectedCodes": []
+    }
+  ],
+  "failureCases": [
+    {
+      "id": "ag-http-400-first-hit-healthy-session",
+      "provider": "antigravity",
+      "code": "BINVALID_ARGUMENT",
+      "status": 400,
+      "message": "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      "session": { "steps": 53, "tokens": 62000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "http_400_invalid_argument",
+      "expectedAction": "mutate_and_retry",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "ag-http-400-bloated-600-steps-orphaned-bg",
+      "provider": "antigravity",
+      "code": "BINVALID_ARGUMENT",
+      "status": 400,
+      "message": "transport error (InvalidArgument, HTTP 400): Request contains an invalid argument.: INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+      "session": { "steps": 600, "tokens": 381000, "pendingBackgroundTasks": 1, "oldestPendingBgMinutes": 59 },
+      "attempt": 3,
+      "expectedClass": "http_400_invalid_argument",
+      "expectedAction": "clear_bg_and_rollover",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "t3-orphaned-bg-blocks-fresh-context",
+      "provider": "antigravity",
+      "message": "OrchestratorMcpFailure: Unable to send to thread mcp:thread-1: The current session is still running background agents or commands, and a fresh session would end them. Wait for them to finish, or press Stop.",
+      "session": { "steps": 410, "tokens": 250000, "pendingBackgroundTasks": 1 },
+      "attempt": 1,
+      "expectedClass": "orphaned_background_task",
+      "expectedAction": "clear_bg_and_rollover",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "ag-validation-required-stop-for-owner",
+      "provider": "antigravity",
+      "code": "VALIDATION_REQUIRED",
+      "message": "Verify your Google account, then retry this turn.",
+      "session": { "steps": 12, "tokens": 8000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "auth_verification_required",
+      "expectedAction": "stop_for_owner",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "t3-missing-github-cred-cli-fallback",
+      "provider": "antigravity",
+      "message": "GitHub has no working credential for this host. Run `gh auth login`, or check the account and hosts in Settings.",
+      "session": { "steps": 150, "tokens": 90000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "missing_github_mcp_cred",
+      "expectedAction": "fallback_cli",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "ag-503-capacity-first-attempt-backoff",
+      "provider": "antigravity",
+      "status": 503,
+      "message": "API error (attempt 1): transport error (Unavailable, HTTP 503): No capacity available for model gemini-4-neon-high on the server: UNAVAILABLE (code 503)",
+      "session": { "steps": 253, "tokens": 110000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "http_503_529_capacity",
+      "expectedAction": "retry_with_backoff",
+      "expectedAllowSamePayload": true,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "ag-503-capacity-exhausted-failover",
+      "provider": "antigravity",
+      "status": 503,
+      "message": "UNAVAILABLE (code 503): No capacity available for model gemini-4-neon-high on the server",
+      "session": { "steps": 253, "tokens": 110000, "pendingBackgroundTasks": 0 },
+      "attempt": 3,
+      "expectedClass": "http_503_529_capacity",
+      "expectedAction": "failover_provider",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "claude-529-overloaded-backoff",
+      "provider": "claudeAgent",
+      "code": "api_error_529",
+      "status": 529,
+      "message": "Claude API overloaded. {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+      "session": { "steps": 120, "tokens": 70000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "http_503_529_capacity",
+      "expectedAction": "retry_with_backoff",
+      "expectedAllowSamePayload": true,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "claude-prompt-too-long-rollover",
+      "provider": "claudeAgent",
+      "status": 400,
+      "message": "invalid_request_error: Prompt is too long: 214500 tokens > 200000 maximum",
+      "session": { "steps": 520, "tokens": 214500, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "context_overflow",
+      "expectedAction": "rollover_fresh_context",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "claude-corrupt-thinking-block-400",
+      "provider": "claudeAgent",
+      "status": 400,
+      "message": "invalid_request_error: messages.14.content.0: Invalid `signature` in `thinking` block",
+      "session": { "steps": 180, "tokens": 95000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "claude_thinking_or_tool_pairing_400",
+      "expectedAction": "rollover_fresh_context",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "ag-429-quota-repeat-failover",
+      "provider": "antigravity",
+      "status": 429,
+      "message": "RESOURCE_EXHAUSTED (code 429): quota exceeded for model",
+      "session": { "steps": 80, "tokens": 45000, "pendingBackgroundTasks": 0 },
+      "attempt": 2,
+      "expectedClass": "http_429_quota_or_rate",
+      "expectedAction": "failover_provider",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "ag-tcp-reset-retry-once",
+      "provider": "antigravity",
+      "message": "stream reading error: read tcp [::1]:53542->[::1]:443: read: connection reset by peer",
+      "session": { "steps": 250, "tokens": 120000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "transport_disconnect_timeout",
+      "expectedAction": "retry_with_backoff",
+      "expectedAllowSamePayload": true,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "codex-deadline-timeout-exhausted",
+      "provider": "codex",
+      "message": "DEADLINE_EXCEEDED: Timed out after 60 seconds waiting for provider stream",
+      "session": { "steps": 310, "tokens": 160000, "pendingBackgroundTasks": 0 },
+      "attempt": 3,
+      "expectedClass": "transport_disconnect_timeout",
+      "expectedAction": "rollover_fresh_context",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    },
+    {
+      "id": "t3-linked-peer-unreachable",
+      "provider": "claudeAgent",
+      "message": "OrchestratorMcpFailure: orchestration_error: peer-host did not answer at https://relay.example.invalid",
+      "session": { "steps": 40, "tokens": 20000, "pendingBackgroundTasks": 0 },
+      "attempt": 1,
+      "expectedClass": "peer_unreachable",
+      "expectedAction": "fallback_cli",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "t3-server-shutdown-with-stale-bg",
+      "provider": "antigravity",
+      "message": "Cancelled because the server shut down before the provider work completed.",
+      "session": { "steps": 140, "tokens": 75000, "pendingBackgroundTasks": 1 },
+      "attempt": 1,
+      "expectedClass": "server_shutdown_interrupt",
+      "expectedAction": "clear_bg_and_rollover",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": false
+    },
+    {
+      "id": "ag-schema-missing-name-repeat",
+      "provider": "antigravity",
+      "message": "name is required.",
+      "session": { "steps": 40, "tokens": 20000, "pendingBackgroundTasks": 0 },
+      "attempt": 2,
+      "expectedClass": "tool_schema_or_args",
+      "expectedAction": "fallback_cli",
+      "expectedAllowSamePayload": false,
+      "expectedCircuitOpen": true
+    }
+  ]
+}
