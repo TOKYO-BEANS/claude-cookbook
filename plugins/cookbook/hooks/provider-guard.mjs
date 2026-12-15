@@ -83,9 +83,15 @@ try {
     const writeState = (session, state) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeJsonAtomic(file(session), state, 0o600);
+      wrote = true;
+    };
+    let wrote = false;
+    out = run({ input, env: process.env, io: { locked, readState, writeState } });
+    // Sweep expired session/lock files outside the per-session lock.
+    if (wrote) {
       const now = Date.now();
       for (const name of readdirSync(dir)) {
-        if (!name.endsWith(".json")) continue;
+        if (!name.endsWith(".json") && !name.endsWith(".lock")) continue;
         const p = join(dir, name);
         try {
           const st = lstatSync(p);
@@ -94,8 +100,7 @@ try {
           // cleaned by another session
         }
       }
-    };
-    out = run({ input, env: process.env, io: { locked, readState, writeState } });
+    }
   }
 } catch {
   out = null;

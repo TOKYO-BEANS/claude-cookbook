@@ -37,6 +37,7 @@ import {
   extractErrorText,
   run as runHook,
 } from "../plugins/cookbook/hooks/provider-guard-lib.mjs";
+import { decide as decideStartGate } from "../plugins/cookbook/hooks/codex-start-gate-lib.mjs";
 
 const CORPUS_PATH = fileURLToPath(new URL("./fixtures/provider-guard/replay-corpus.json", import.meta.url));
 const HOOK_PATH = fileURLToPath(new URL("../plugins/cookbook/hooks/provider-guard.mjs", import.meta.url));
@@ -390,6 +391,65 @@ describe("provider-guard: Claude Code plugin hook & hooks.json wiring", () => {
     });
     assert.equal(omittedArgs.ok, false);
     assert.ok(omittedArgs.issues.some((i) => i.code === "tool_call_arguments_not_object"));
+
+    // Lowercase "unavailable" prose must NOT classify as 503 capacity; uppercase gRPC UNAVAILABLE must
+    assert.equal(classifyFailure({ message: "feature unavailable in this environment", provider: "antigravity" }).failureClass, FAILURE_CLASSES.UNKNOWN);
+    assert.equal(classifyFailure({ message: "UNAVAILABLE (code 503): backend busy", provider: "antigravity" }).failureClass, FAILURE_CLASSES.HTTP_503_529_CAPACITY);
+
+    // Generic 400 mentioning "signature" without thinking/tool_use context stays http_400_invalid_argument
+    assert.equal(
+      classifyFailure({ message: "INVALID_ARGUMENT (code 400): webhook signature malformed", status: 400, provider: "antigravity" }).failureClass,
+      FAILURE_CLASSES.HTTP_400_INVALID_ARGUMENT,
+    );
+  });
+
+  test("Claude-to-Gemini failover t3_thread_launch omitting projectId passes BOTH codex-start-gate and provider-guard without deadlock, and CLI --tool tool_call preserves wrapper", async () => {
+    const failoverInput = {
+      hook_event_name: "PreToolUse",
+      session_id: "sess-failover",
+      cwd: "/repo/claude-cookbook",
+      tool_name: "mcp__t3-code__t3_thread_launch",
+      tool_input: {
+        title: "Gemini takeover",
+        message: "Repository: TOKYO-BEANS/claude-cookbook\nContinue PR work on checked worktree.",
+        modelSelection: { provider: "antigravity", instanceId: "antigravity", model: "gemini-4-neon", options: { thought_level: "high" } },
+        workspaceStrategy: { type: "existing_worktree", worktreePath: "/repo/claude-cookbook" },
+      },
+    };
+    const gateDecision = decideStartGate({
+      input: failoverInput,
+      env: { CLAUDE_PROJECT_DIR: "/repo/claude-cookbook" },
+      check: () => ({ start: true, cookbook: "same" }),
+    });
+    assert.equal(gateDecision, null, "codex-start-gate must allow failover without projectId");
+    const guardDecision = decidePreTool({ input: failoverInput, now: 1_000, state: {} });
+    assert.equal(guardDecision.output, null, "provider-guard must NOT block same-project/failover launch omitting projectId");
+
+    // Empty string projectId when explicitly supplied is still blocked
+    const emptyProj = preflightToolCall({
+      provider: "antigravity",
+      toolName: "t3_thread_launch",
+      args: { projectId: "  ", title: "Bad", message: "hi" },
+    });
+    assert.equal(emptyProj.ok, false);
+    assert.ok(emptyProj.issues.some((i) => i.code === "launch_invalid_project_id"));
+
+    // CLI --tool tool_call must NOT strip { name, arguments } before preflightToolCall
+    const stdout = [];
+    const code = await cliMain(
+      [
+        "preflight",
+        "--provider",
+        "antigravity",
+        "--tool",
+        "tool_call",
+        "--input",
+        JSON.stringify({ name: "t3_thread_read", arguments: { threadId: "mcp:t1" } }),
+      ],
+      { out: (s) => stdout.push(s), err: () => {}, readStdin: () => "" },
+    );
+    assert.equal(code, 0);
+    assert.equal(JSON.parse(stdout.join("\n")).ok, true);
   });
 
   test("hooks.json registers provider-guard.mjs on PreToolUse, PostToolUse, and PostToolUseFailure scoped strictly to t3-code", () => {

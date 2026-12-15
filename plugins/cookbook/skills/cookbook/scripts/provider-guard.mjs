@@ -364,8 +364,8 @@ export function preflightToolCall({
         "Launch one thread per turn sequentially on Antigravity/Gemini to prevent streamGenerateContent HTTP 400 INVALID_ARGUMENT.",
       );
     }
-    if (!str(effObj.projectId).trim()) {
-      push("launch_missing_project_id", "block", "`t3_thread_launch` requires a non-empty `projectId`.", "Call `t3_project_list` first and pass its exact `projectId`.");
+    if (effObj.projectId !== undefined && !str(effObj.projectId).trim()) {
+      push("launch_invalid_project_id", "block", "`t3_thread_launch.projectId` must be a non-empty string when provided.", "Pass a valid `projectId` from `t3_project_list` or omit `projectId` for same-project / failover launches.");
     }
     if (!str(effObj.title).trim()) {
       push("launch_missing_title", "block", "`t3_thread_launch` requires a non-empty `title`.", "Provide a short, plain thread title.");
@@ -788,7 +788,7 @@ export function classifyFailure({ message = "", code = "", status = null, provid
 
   if (
     (/INVALID_ARGUMENT|BINVALID_ARGUMENT|invalid_request_error|HTTP 400|code 400/i.test(combined) || httpStatus === 400) &&
-    /thinking|redacted_thinking|signature|tool_use_id|tool_result|unexpected[^\n]{0,120}tool_use/i.test(combined)
+    /thinking|redacted_thinking|tool_use_id|tool_result|unexpected[^\n]{0,120}tool_use/i.test(combined)
   ) {
     return {
       failureClass: FAILURE_CLASSES.CLAUDE_HISTORY_CORRUPT_400,
@@ -838,7 +838,8 @@ export function classifyFailure({ message = "", code = "", status = null, provid
   }
 
   if (
-    /overloaded_error|Claude API overloaded|No capacity available|UNAVAILABLE|Service Unavailable|api_error_529|HTTP 503|code 503|HTTP 529|code 529/i.test(combined) ||
+    /overloaded_error|Claude API overloaded|No capacity available|Service Unavailable|api_error_529|HTTP 503|code 503|HTTP 529|code 529/i.test(combined) ||
+    /\bUNAVAILABLE\b/.test(combined) ||
     httpStatus === 503 ||
     httpStatus === 529
   ) {
@@ -1416,12 +1417,17 @@ export async function main(argv, { out = console.log, err = console.error, readS
     }
     const provider = flags.provider ?? parsed.provider ?? "antigravity";
     const pendingBg = nonNegInt(flags["pending-bg"] ?? parsed.pendingBackgroundTasks, 0);
+    const toolNameArg = flags.tool ?? parsed.toolName ?? parsed.name ?? "";
+    const toolArgs =
+      flags.tool !== undefined
+        ? (parsed.args !== undefined ? parsed.args : parsed)
+        : (parsed.args ?? parsed.arguments ?? parsed);
     const result = Array.isArray(parsed.calls)
       ? preflightLaunchBatch({ provider, calls: parsed.calls, pendingBackgroundTasks: pendingBg })
       : preflightToolCall({
           provider,
-          toolName: flags.tool ?? parsed.toolName ?? parsed.name ?? "",
-          args: parsed.args ?? parsed.arguments ?? parsed,
+          toolName: toolNameArg,
+          args: toolArgs,
           batchSize: nonNegInt(flags.batch ?? parsed.batchSize, 1),
           pendingBackgroundTasks: pendingBg,
         });
