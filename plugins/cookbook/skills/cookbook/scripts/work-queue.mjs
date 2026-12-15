@@ -129,6 +129,42 @@ export function normalizeTag(value) {
   return value.trim().toLowerCase().replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
 }
 
+/**
+ * Parse an explicit board slice-claim tag (`slice:<id>` or `slice/<id>`).
+ * Fails closed: bare `slice`, empty IDs, wildcards, nested paths (`slice/a/b`),
+ * leading/trailing slashes, backslashes, or IDs outside `ID_RE` return `null`.
+ */
+export function parseSliceAreaTag(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().toLowerCase();
+  let id = "";
+  if (trimmed.startsWith("slice:")) id = trimmed.slice(6);
+  else if (trimmed.startsWith("slice/")) id = trimmed.slice(6);
+  else return null;
+  return ID_RE.test(id) ? id : null;
+}
+
+function isReservedSliceArea(value) {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "slice" || trimmed.startsWith("slice:") || trimmed.startsWith("slice/")) return true;
+  const norm = normalizeTag(value);
+  return norm === "slice" || norm.startsWith("slice:") || norm.startsWith("slice/");
+}
+
+function normalizeBoardArea(value) {
+  if (typeof value !== "string") return "";
+  const trimmed = value.trim().toLowerCase();
+  if (isReservedSliceArea(trimmed)) return trimmed;
+  return normalizeTag(value);
+}
+
+function normalizeSliceId(value) {
+  if (typeof value !== "string") return "";
+  const norm = value.trim().toLowerCase();
+  return ID_RE.test(norm) ? norm : "";
+}
+
 export function normalizeFilePath(value) {
   if (typeof value !== "string") return "";
   let normalized = value.trim().replaceAll("\\", "/");
@@ -603,6 +639,10 @@ export function validateQueue(queue) {
           segs.some((s) => s === "." || s === "..")
         ) {
           errors.push(`${idLabel}.areas contains invalid area tag: ${JSON.stringify(area)}`);
+        } else if (isReservedSliceArea(area)) {
+          errors.push(
+            `${idLabel}.areas uses reserved slice-claim tag '${area}' ('slice' and 'slice/*' are reserved for board claims)`,
+          );
         } else if (seenAreas.has(area)) {
           errors.push(`${idLabel}.areas contains duplicate area tag: '${area}'`);
         } else {
@@ -1011,7 +1051,7 @@ export function parseBoardLookOutput(text, nowMs = Date.now()) {
           const r = seg.slice(5).trim();
           current.repo = r === "-" ? "" : r;
         } else if (seg.startsWith("areas ")) {
-          current.areas = splitCsvList(seg.slice(6), normalizeTag);
+          current.areas = splitCsvList(seg.slice(6), normalizeBoardArea);
         } else if (seg.startsWith("files ")) {
           current.files = splitCsvList(seg.slice(6), normalizeFilePath);
         }
@@ -1086,8 +1126,8 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
       }
     }
     const areas = Array.isArray(entry.areas)
-      ? [...new Set(entry.areas.map(normalizeTag).filter(Boolean))]
-      : splitCsvList(entry.areas, normalizeTag);
+      ? [...new Set(entry.areas.map(normalizeBoardArea).filter(Boolean))]
+      : splitCsvList(entry.areas, normalizeBoardArea);
     const files = Array.isArray(entry.files)
       ? [...new Set(entry.files.map(normalizeFilePath).filter(Boolean))]
       : splitCsvList(entry.files, normalizeFilePath);
@@ -1130,14 +1170,35 @@ export function normalizeBoardClaims(raw, now = Date.now()) {
 
 export function findBoardOverlaps(item, activeClaims, options = {}) {
   const sharedFiles = resolveSharedQueueFiles(options);
-  const itemAreas = (item.areas ?? []).map(normalizeTag).filter(Boolean);
+  const itemId = normalizeSliceId(item?.id);
+  const itemAreas = (item.areas ?? [])
+    .map(normalizeTag)
+    .filter((a) => a && !isReservedSliceArea(a));
   const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter((f) => f && !sharedFiles.has(f));
   const overlaps = [];
 
   for (const claim of activeClaims) {
     const matches = [];
     const seenMatches = new Set();
+    const claimRepo = normalizeRepo(claim.repo);
+    const sameClaimRepo = sameRepo(item.repo, claim.repo);
+    // Queue item IDs are only unique per queue/repo, so slice:<id> / slice/<id> tags
+    // match only in the same repo (or when a synthetic claim has no repo set).
+    const allowSliceMatch = !claimRepo || sameClaimRepo;
     for (const rawArea of claim.areas ?? []) {
+      if (isReservedSliceArea(rawArea)) {
+        if (allowSliceMatch) {
+          const sliceId = parseSliceAreaTag(rawArea);
+          if (sliceId && itemId && sliceId === itemId) {
+            const key = `slice:${sliceId}`;
+            if (!seenMatches.has(key)) {
+              seenMatches.add(key);
+              matches.push(key);
+            }
+          }
+        }
+        continue;
+      }
       const claimArea = normalizeTag(rawArea);
       if (claimArea && itemAreas.some((a) => under(a, claimArea))) {
         const key = `area:${claimArea}`;
@@ -1147,7 +1208,7 @@ export function findBoardOverlaps(item, activeClaims, options = {}) {
         }
       }
     }
-    if (sameRepo(item.repo, claim.repo)) {
+    if (sameClaimRepo) {
       for (const rawFile of claim.files ?? []) {
         const claimFile = normalizeFilePath(rawFile);
         if (!claimFile || sharedFiles.has(claimFile)) continue;
@@ -1198,6 +1259,57 @@ function sanitizeGeminiTarget(candidate, fallback) {
     label: typeof candidate.label === "string" && candidate.label.trim() ? candidate.label.trim() : fallback.label,
     options: Object.freeze({ thought_level: "high" }),
   });
+}
+
+function finiteNonNegativeNumber(v) {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? (v === 0 ? 0 : v) : null;
+}
+
+function finiteResetTimestamp(v) {
+  return isDateMs(v) && v >= 0 ? (v === 0 ? 0 : v) : null;
+}
+
+/**
+ * Extract validated finite quota usage fields (`usage.week.used`, `usage.week.resetsAt`,
+ * `usage.fable.used`, `gemini.usage.week.used`, `gemini.usage.session.used`) from raw
+ * `model-budget.mjs --json` output so status dashboards read normalized telemetry from one place.
+ * Returns `null` when no valid fields are present.
+ */
+export function extractQuotaUsageRaw(raw) {
+  if (!isPlainObject(raw)) return null;
+  const out = {};
+
+  if (isPlainObject(raw.usage)) {
+    const usage = {};
+    if (isPlainObject(raw.usage.week)) {
+      const week = {};
+      const weekUsed = finiteNonNegativeNumber(raw.usage.week.used);
+      if (weekUsed !== null) week.used = weekUsed;
+      const weekResetsAt = finiteResetTimestamp(raw.usage.week.resetsAt);
+      if (weekResetsAt !== null) week.resetsAt = weekResetsAt;
+      if (Object.keys(week).length > 0) usage.week = week;
+    }
+    if (isPlainObject(raw.usage.fable)) {
+      const fableUsed = finiteNonNegativeNumber(raw.usage.fable.used);
+      if (fableUsed !== null) usage.fable = { used: fableUsed };
+    }
+    if (Object.keys(usage).length > 0) out.usage = usage;
+  }
+
+  if (isPlainObject(raw.gemini) && isPlainObject(raw.gemini.usage)) {
+    const gemUsage = {};
+    if (isPlainObject(raw.gemini.usage.week)) {
+      const gemWeekUsed = finiteNonNegativeNumber(raw.gemini.usage.week.used);
+      if (gemWeekUsed !== null) gemUsage.week = { used: gemWeekUsed };
+    }
+    if (isPlainObject(raw.gemini.usage.session)) {
+      const gemSessionUsed = finiteNonNegativeNumber(raw.gemini.usage.session.used);
+      if (gemSessionUsed !== null) gemUsage.session = { used: gemSessionUsed };
+    }
+    if (Object.keys(gemUsage).length > 0) out.gemini = { usage: gemUsage };
+  }
+
+  return Object.keys(out).length > 0 ? out : null;
 }
 
 export function interpretBudget(raw) {
@@ -1364,6 +1476,7 @@ export function interpretBudget(raw) {
     geminiTarget = null;
   }
 
+  const rawUsage = extractQuotaUsageRaw(raw);
   return {
     source: typeof raw.source === "string" ? raw.source : raw.error ? "error" : "json",
     claude: {
@@ -1382,6 +1495,7 @@ export function interpretBudget(raw) {
       target: geminiTarget,
     },
     models,
+    ...(rawUsage ? { raw: rawUsage } : {}),
   };
 }
 
@@ -1565,11 +1679,27 @@ export function countQueueActiveLanes(queue, activeClaims, options = {}) {
   return count;
 }
 
-// Same repository and an exact area tag or an overlapping non-shared owned file: the claim is that item's own chat.
+// Same repository and an explicit `slice:<id>` / `slice/<id>` match, exact non-reserved area tag,
+// or overlapping non-shared owned file: the claim is that item's own chat.
 export function claimOwnsItem(claim, item, options = {}) {
+  if (!claim || typeof claim !== "object" || !item || typeof item !== "object") return false;
   if (!sameRepo(item.repo, claim.repo)) return false;
-  const itemAreas = new Set((item.areas ?? []).map(normalizeTag).filter(Boolean));
-  if ((claim.areas ?? []).some((area) => itemAreas.has(normalizeTag(area)))) return true;
+  const itemId = normalizeSliceId(item.id);
+  if (itemId && (claim.areas ?? []).some((area) => parseSliceAreaTag(area) === itemId)) {
+    return true;
+  }
+  const itemAreas = new Set(
+    (item.areas ?? []).map(normalizeTag).filter((a) => a && !isReservedSliceArea(a)),
+  );
+  if (
+    (claim.areas ?? []).some((area) => {
+      if (isReservedSliceArea(area)) return false;
+      const norm = normalizeTag(area);
+      return Boolean(norm && itemAreas.has(norm));
+    })
+  ) {
+    return true;
+  }
   const sharedFiles = resolveSharedQueueFiles(options);
   const itemFiles = (item.ownedFiles ?? []).map(normalizeFilePath).filter((f) => f && !sharedFiles.has(f));
   return (claim.files ?? []).some((file) => {
