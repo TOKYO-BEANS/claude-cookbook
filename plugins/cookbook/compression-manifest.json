@@ -49,9 +49,9 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "8275ef07886fb646",
-      "bytes": 13965,
-      "est_tokens": 3492,
+      "compressed_sha": "fc4a640b888aaee9",
+      "bytes": 13951,
+      "est_tokens": 3488,
       "audited": true,
       "updated_at": "2026-12-15"
     },
@@ -853,6 +853,13 @@
       "audited": true,
       "updated_at": "2026-12-15"
     },
+    "skills/cookbook/recipes/ux-critic.md": {
+      "compressed_sha": "3d688c326c9ba89c",
+      "bytes": 4199,
+      "est_tokens": 1050,
+      "audited": true,
+      "updated_at": "2026-12-15"
+    },
     "skills/cookbook/recipes/vercel-api-and-pro.md": {
       "compressed_sha": "1dc13b01d5027305",
       "bytes": 2682,
@@ -969,6 +976,13 @@
       "compressed_sha": "7aaf5d833f674fa2",
       "bytes": 15079,
       "est_tokens": 3770,
+      "audited": true,
+      "updated_at": "2026-12-15"
+    },
+    "skills/ux-critic/SKILL.md": {
+      "compressed_sha": "0270cd78af75b877",
+      "bytes": 4536,
+      "est_tokens": 1134,
       "audited": true,
       "updated_at": "2026-12-15"
     }
