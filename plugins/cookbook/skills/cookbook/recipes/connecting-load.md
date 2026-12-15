@@ -1,6 +1,6 @@
 # What a server costs a session start, and how it loads
 
-Measured 16 November 2026 (Claude Code 2.1.325, Opus 5.5, tool search on): 1st-req input tok of new session, all servers on vs 1 omitted (repeats <=10 tok apart). All 9: 67,356; none: 48,100.
+Measured 16 November 2026 (Claude Code 2.1.325, Opus 5.5, tool search on): 1st-req input tok of new session, all servers on vs 1 omitted (repeats <=10 tok apart). All 9: 67,356; none: 48,100 (table lists 8: 1 plugin since retired, 2,303 tok, removed 15 Dec 2026).
 
 |Server|Tok|Sessions calling (/557, 30d)|Loads|
 |---|---|---|---|
