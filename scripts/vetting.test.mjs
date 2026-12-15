@@ -1020,4 +1020,47 @@ test("pinned-sandbox.sh accepts Spine vetting output and stages pre-unpacked loc
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("pinned-sandbox.sh fails closed on start exit none and on a failed node_modules staging copy", { skip }, async () => {
+  // 1. Header reports start exit none -> must fail closed as no result even with exit 0 and SANDBOX start output.
+  const noStartLog = [
+    "SANDBOX some-cli | Spine rootless (network=none, uid=65534) | node v26.15.0 | install exit 0 | start exit none (no result: no runnable bin)",
+    "SANDBOX start output: ",
+    "SANDBOX-RUN: spinevet1234abcd stopped; 0.3 s on Spine rootless (network=none), USD 0.0000",
+    "",
+  ].join("\n");
+  const noStart = await step({ log: noStartLog, exit: 0 });
+  assert.equal(noStart.status, 1, noStart.out);
+  assert.match(noStart.out, /SANDBOX: no result \(no start command ran\)/);
+
+  // 2. Failing cp of lock/node_modules must stop before starting the sandbox runner (exit 2).
+  const root = mkdtempSync(path.join(tmpdir(), "step-cpfail-"));
+  try {
+    const v = path.join(root, "share", "vetting", "tool-1.0.0");
+    mkdirSync(path.join(v, "lock", "node_modules", "some-cli"), { recursive: true });
+    mkdirSync(path.join(root, "stub"));
+    writeFileSync(path.join(v, "lock", "package.json"), "{}\n");
+    writeFileSync(path.join(v, "lock", "package-lock.json"), "{}\n");
+    writeFileSync(path.join(v, "lock", "node_modules", "some-cli", "package.json"), "{}\n");
+    writeFileSync(path.join(root, "stub", "sandbox-run.sh"), 'echo ran > "$STUB_ROOT/ran.txt"\nexit 0\n');
+    const r = await spawnAsync(
+      bash,
+      [
+        "-c",
+        'cp() { for a in "$@"; do case "$a" in *-a) return 1 ;; esac; done; command cp "$@"; }; export -f cp; export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="/usr/bin:/bin"; exec bash "$@"',
+        "step",
+        `${vetting}/pinned-sandbox.sh`,
+        "tool",
+        "some-cli",
+        "1.0.0",
+      ],
+      { cwd: root },
+    );
+    assert.equal(r.status, 2, r.stdout + r.stderr);
+    assert.match(r.stdout + r.stderr, /SANDBOX: no result \(node_modules could not be staged\)/);
+    assert.equal(existsSync(path.join(root, "ran.txt")), false, "runner must not start after failed node_modules copy");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 });

@@ -93,6 +93,7 @@ const SAY = "SANDBOX-RUN";
 export const SPINE_VET_IMAGE =
   "node:26.15.0-trixie@sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff";
 export const SPINE_VET_MAX_TIMEOUT = 3600;
+export const SPINE_VET_MARGIN_SECONDS = LIFETIME_MARGIN_MINUTES * 60;
 export const SPINE_VET_CONTAINER_USER = "65534:65534";
 export const SPINE_VET_LIMITS = Object.freeze({
   small: Object.freeze({ cpus: "2", memory: "1g", pidsLimit: 256, tmpfsSize: "256m" }),
@@ -139,20 +140,20 @@ export const SPINE_VET_PROBE_SCRIPT = [
   '  const pj=path.join("/workspace/node_modules",pkg,"package.json");',
   '  if(!fs.existsSync(pj)){ci=1;label="no unpacked node_modules";}else{',
   '    let bin="";try{const p=JSON.parse(fs.readFileSync(pj,"utf8"));const b=p.bin;const raw=typeof b==="string"?String(p.name||"").replace(/^@[^/]+\\//,""):b&&typeof b==="object"?Object.keys(b)[0]||"":"";if(/^[A-Za-z0-9._@+-]+$/.test(raw))bin=raw;}catch{}',
-  '    if(bin&&fs.existsSync(path.join("/workspace/node_modules/.bin",bin))){label=bin+" --version";const r=cp.spawnSync(path.join("/workspace/node_modules/.bin",bin),["--version"],{cwd:"/workspace",env,encoding:"utf8",timeout:30000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}',
+  '    if(bin&&fs.existsSync(path.join("/workspace/node_modules/.bin",bin))){label=bin+" --version";const r=cp.spawnSync(path.join("/workspace/node_modules/.bin",bin),["--version"],{cwd:"/workspace",env,encoding:"utf8",timeout:30000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}else{label="no result: no runnable bin";}',
   '  }',
   '}else if(mode==="cmd"){',
   '  const work=inst==="true"?"/workspace":"/tmp/vet-work";',
   '  if(work!=="/workspace")copyDir("/workspace",work);',
   '  if(inst&&inst!=="true"){const r=cp.spawnSync("/bin/sh",["-c",inst],{cwd:work,env,encoding:"utf8",timeout:600000});ci=r.status===null?1:r.status;if(ci!==0)out=(r.stdout||"")+" "+(r.stderr||"");}',
-  '  if(ci===0&&start){label="start command";const r=cp.spawnSync("/bin/sh",["-c",start],{cwd:work,env,encoding:"utf8",timeout:60000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}',
+  '  if(ci===0&&start){label="start command";const r=cp.spawnSync("/bin/sh",["-c",start],{cwd:work,env,encoding:"utf8",timeout:60000});st=r.status===null?1:r.status;out=(r.stdout||"")+" "+(r.stderr||"");}else if(ci===0){label="no result: no start command";}',
   '}else{process.exit(2);}',
   'console.log(clean("SANDBOX "+pkg+" | Spine rootless (network=none, uid=65534) | node "+process.version+" | install exit "+ci+" | start exit "+st+" ("+label+")"));',
   'console.log("SANDBOX network: none (enforced by Spine rootless container)");',
   'console.log("SANDBOX files the outside code wrote outside /tmp: 0 (read-only rootfs and /workspace:ro)");',
   'console.log("SANDBOX processes left running: 0 (container PID namespace destroyed on exit)");',
   'console.log(clean("SANDBOX start output: "+out.split(/\\r?\\n/).slice(0,2).join(" ")));',
-  'process.exit(ci!==0?1:typeof st==="number"&&st!==0?st:0);',
+  'process.exit(ci!==0?1:st==="none"?3:typeof st==="number"&&st!==0?st:0);',
   "'",
 ].join("");
 
@@ -178,14 +179,14 @@ export function parseVetProbeCommand(command) {
   const rest = command.slice(2);
   if (rest.length === 0) return { error: "--vet probe requires a package name or --cmd <install> [<start>]" };
   if (rest[0] === "--cmd") {
-    if (rest.length < 2 || rest.length > 3) return { error: "--vet probe --cmd takes <install command> [<start command>]" };
+    if (rest.length !== 3) return { error: "--vet probe --cmd requires both <install command> and non-empty <start command>" };
     const installCmd = String(rest[1] ?? "");
-    const startCmd = rest.length === 3 ? String(rest[2] ?? "") : "";
+    const startCmd = String(rest[2] ?? "");
     if (!installCmd.trim() || /[\r\n\0]/.test(installCmd) || Buffer.byteLength(installCmd, "utf8") > MAX_VET_CMD_BYTES) {
       return { error: "--vet probe --cmd install command must be a non-empty single-line string (<= 2048 bytes)" };
     }
-    if (/[\r\n\0]/.test(startCmd) || Buffer.byteLength(startCmd, "utf8") > MAX_VET_CMD_BYTES) {
-      return { error: "--vet probe --cmd start command must be a single-line string (<= 2048 bytes)" };
+    if (!startCmd.trim() || /[\r\n\0]/.test(startCmd) || Buffer.byteLength(startCmd, "utf8") > MAX_VET_CMD_BYTES) {
+      return { error: "--vet probe --cmd start command must be a non-empty single-line string (<= 2048 bytes)" };
     }
     return { kind: "cmd", installCmd, startCmd };
   }
@@ -935,19 +936,30 @@ const REAL = {
         totalErr += take.length;
       }
     });
+    let killTimer = null;
     const onAbort = () => {
       try { child.kill("SIGTERM"); } catch { /* already exited */ }
+      if (!killTimer) {
+        killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch { /* already exited */ }
+        }, 5000);
+        killTimer.unref?.();
+      }
+    };
+    const clearTimers = () => {
+      if (killTimer) clearTimeout(killTimer);
+      if (signal) signal.removeEventListener("abort", onAbort);
     };
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     }
     child.on("error", (err) => {
-      if (signal) signal.removeEventListener("abort", onAbort);
+      clearTimers();
       resolveRun({ exitCode: null, stdout: "", stderr: "", error: err });
     });
     child.on("close", (code) => {
-      if (signal) signal.removeEventListener("abort", onAbort);
+      clearTimers();
       resolveRun({
         exitCode: code,
         stdout: Buffer.concat(outChunks).toString("utf8"),
@@ -1026,21 +1038,37 @@ async function runSpineVet(run, deps, stop) {
 
   const runId = `spinevet${randomUUID().replace(/-/g, "").slice(0, 8)}`;
   const cut = new AbortController();
-  let interrupted = false;
-  const unhook = deps.onSignal(() => {
-    interrupted = true;
+  let why = null;
+  const end = (reason) => {
+    why ??= reason;
     cut.abort();
-  });
+  };
+  const unhook = deps.onSignal(() => end("interrupted"));
+  const deadlineMs = (run.timeout + SPINE_VET_MARGIN_SECONDS) * 1000;
+  let timer = null;
   const startedAt = deps.now();
   try {
     if (cut.signal.aborted) return stop("interrupted");
     deps.say(`${SAY}: ${runId} started (Spine rootless vetting, ${run.type}, network=none, USD 0.0000)`);
     const invoke = deps.spineVet ?? REAL.spineVet;
-    const res = await invoke(scriptPath, spineArgs, { env, signal: cut.signal });
+    const deadlinePromise = new Promise((resolveDeadline) => {
+      timer = setTimeout(() => {
+        end("timeout");
+        resolveDeadline({ exitCode: TIMED_OUT, stdout: "", stderr: "", deadlineExceeded: true });
+      }, deadlineMs);
+    });
+    const res = await Promise.race([
+      invoke(scriptPath, spineArgs, { env, signal: cut.signal }),
+      deadlinePromise,
+    ]);
+    if (why === "timeout" || res?.deadlineExceeded) {
+      deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
+      return TIMED_OUT;
+    }
     if (res?.error) {
       return stop(`no result (Spine vetting sandbox did not start: ${oneLine(res.error?.message ?? res.error)})`);
     }
-    if (interrupted && res.exitCode !== 1) {
+    if (why === "interrupted" && res.exitCode !== 1) {
       deps.say(`${SAY}: interrupted`);
       return INTERRUPTED;
     }
@@ -1091,6 +1119,7 @@ async function runSpineVet(run, deps, stop) {
     deps.say(`${SAY}: ${runId} stopped; verdict=fail (${oneLine(verdict.reason)})`);
     return verdict.exitCode;
   } finally {
+    if (timer) clearTimeout(timer);
     unhook();
   }
 }

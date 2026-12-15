@@ -41,8 +41,12 @@ if [ "$MODE" = cmd ]; then
   cp -r "$V/copy/." "$SB/" && cp "$TOOLS/sandbox-probe.sh" "$SB/" || { echo "SANDBOX: no result (the copy could not be staged)"; exit 2; }
   PROBE=(--cmd true "$START")
 else
-  cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/"
-  [ -d "$V/lock/node_modules" ] && cp -a "$V/lock/node_modules" "$SB/node_modules"
+  cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/" \
+    || { echo "SANDBOX: no result (the lockfile could not be staged)"; exit 2; }
+  if [ -d "$V/lock/node_modules" ]; then
+    cp -a "$V/lock/node_modules" "$SB/node_modules" \
+      || { echo "SANDBOX: no result (node_modules could not be staged)"; exit 2; }
+  fi
   PROBE=("$PKG")
 fi
 cd "$V" || exit 1
@@ -66,6 +70,11 @@ if grep -q "^SANDBOX dns capture failed" "$V/out/sandbox.log"; then
 fi
 if [ "$code" -ne 0 ] || ! grep -q '^SANDBOX start output' "$V/out/sandbox.log"; then
   echo "SANDBOX: no result (exit $code); see $V/out/sandbox.log"
+  exit 1
+fi
+# Fail closed if no start command executed (start exit none means zero runtime behaviour observed).
+if grep -qE '^SANDBOX .*\| start exit none\b' "$V/out/sandbox.log"; then
+  echo "SANDBOX: no result (no start command ran); see $V/out/sandbox.log"
   exit 1
 fi
 # A release binary runs only at its start: a start that failed (wrong path, no exec bit,
