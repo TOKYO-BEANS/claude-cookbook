@@ -1524,7 +1524,8 @@ test("--vet primary Spine path: zero Depot calls, propagates pass/fail/no-result
     }),
   });
   assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], interruptWorld.deps), INTERRUPTED);
-  assert.match(interruptWorld.out.join("\n"), /SANDBOX-RUN: interrupted$/);
+  assert.match(interruptWorld.out.join("\n"), /SANDBOX-RUN: interrupted/);
+  assert.match(interruptWorld.out.at(-1), /^SANDBOX-RUN: spinevet[0-9a-f]{8} stopped; interrupted$/);
 
   // Interrupt escalated to SIGKILL warns that the container may still be running and returns 130.
   let triggerSigkillInterrupt;
@@ -1633,6 +1634,7 @@ test("runSpineVet enforces a host-side deadline timer and waits for teardown bef
   assert.equal(await pendingClean, TIMED_OUT);
   assert.equal(abortedClean, true);
   assert.match(cleanWorld.out.join("\n"), /ran past its timeout of 10 seconds and was stopped/);
+  assert.match(cleanWorld.out.at(-1), /^SANDBOX-RUN: spinevet[0-9a-f]{8} stopped; timed out after 10 seconds$/);
 
   // Case 2: Child never settles even after abort -> waits through kill grace, then warns container may still be running.
   let abortedHung = false;
@@ -1669,4 +1671,42 @@ test("runSpineVet enforces a host-side deadline timer and waits for teardown bef
   t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
   assert.equal(await pendingKilled, TIMED_OUT);
   assert.match(killedWorld.out.join("\n"), /may still be running: check rootless docker ps -f label=spine\.runner=1/);
+
+  // Case 4: Host-side deadline timeout where child emits a hardening contradiction report during SIGTERM teardown -> exit 1 (needs owner review), not 124.
+  const timedOutBreachWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    spineVet: (_script, _args, { signal }) => new Promise((resolveRun) => {
+      signal.addEventListener("abort", () => {
+        resolveRun({
+          exitCode: TIMED_OUT,
+          stdout: JSON.stringify(makeSpineReport({ verdict: "no-result", exitCode: TIMED_OUT, sandbox: { status: "no-result", network: true, timedOut: true } })),
+          stderr: "",
+        });
+      }, { once: true });
+    }),
+  });
+  const pendingBreach = main(["--type", "small", "--timeout", "10", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], timedOutBreachWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick((10 + SPINE_VET_MARGIN_SECONDS) * 1000);
+  assert.equal(await pendingBreach, 1);
+  assert.match(timedOutBreachWorld.out.at(-1), /hardening contradiction \(network was not disabled\): needs owner review/);
+
+  // Case 5: Hung child during SIGINT/SIGTERM interrupt settles after SPINE_VET_KILL_GRACE_MS (not waiting for run.timeout + margin).
+  let triggerHungInterrupt;
+  const hungInterruptWorld = world({
+    key: async () => { throw new Error("depot-org key must not be read"); },
+    resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    detectSpineShadowVettingConfig: () => null,
+    onSignal: (end) => { triggerHungInterrupt = end; return () => {}; },
+    spineVet: () => new Promise(() => {}),
+  });
+  const pendingHungInterrupt = main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], hungInterruptWorld.deps);
+  await new Promise((r) => setImmediate(r));
+  triggerHungInterrupt("interrupted");
+  await new Promise((r) => setImmediate(r));
+  t.mock.timers.tick(SPINE_VET_KILL_GRACE_MS);
+  assert.equal(await pendingHungInterrupt, INTERRUPTED);
+  assert.match(hungInterruptWorld.out.at(-1), /interrupted; the Spine vetting container may still be running/);
 });

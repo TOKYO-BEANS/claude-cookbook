@@ -982,31 +982,53 @@ const REAL = {
       }
     });
     let killTimer = null;
+    let settleTimer = null;
     let forceKilled = false;
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (killTimer) clearTimeout(killTimer);
+      if (settleTimer) clearTimeout(settleTimer);
+      if (signal) signal.removeEventListener("abort", onAbort);
+      resolveRun(result);
+    };
     const onAbort = () => {
       try { child.kill("SIGTERM"); } catch { /* already exited */ }
       if (!killTimer) {
         killTimer = setTimeout(() => {
           forceKilled = true;
           try { child.kill("SIGKILL"); } catch { /* already exited */ }
+          // Destroy pipes and unref so an orphaned grandchild holding stdout/stderr open
+          // cannot hang the Node event loop after SIGKILL.
+          try { child.stdout?.destroy(); } catch { /* ignore */ }
+          try { child.stderr?.destroy(); } catch { /* ignore */ }
+          try { child.unref(); } catch { /* ignore */ }
+          if (!settleTimer) {
+            settleTimer = setTimeout(() => {
+              finish({
+                exitCode: null,
+                signal: "SIGKILL",
+                forceKilled: true,
+                stdout: Buffer.concat(outChunks).toString("utf8"),
+                stderr: Buffer.concat(errChunks).toString("utf8"),
+              });
+            }, 500);
+            settleTimer.unref?.();
+          }
         }, 5000);
+        killTimer.unref?.();
       }
-    };
-    const clearTimers = () => {
-      if (killTimer) clearTimeout(killTimer);
-      if (signal) signal.removeEventListener("abort", onAbort);
     };
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener("abort", onAbort, { once: true });
     }
     child.on("error", (err) => {
-      clearTimers();
-      resolveRun({ exitCode: null, signal: null, forceKilled, stdout: "", stderr: "", error: err });
+      finish({ exitCode: null, signal: null, forceKilled, stdout: "", stderr: "", error: err });
     });
     child.on("close", (code, closeSignal) => {
-      clearTimers();
-      resolveRun({
+      finish({
         exitCode: code,
         signal: closeSignal ?? null,
         forceKilled,
@@ -1087,15 +1109,34 @@ async function runSpineVet(run, deps, stop) {
   const runId = `spinevet${randomUUID().replace(/-/g, "").slice(0, 8)}`;
   const cut = new AbortController();
   let why = null;
+  let timer = null;
+  let graceTimer = null;
+  let interruptGraceTimer = null;
+  let resolveInterruptGrace = null;
+  const interruptGracePromise = new Promise((resolve) => {
+    resolveInterruptGrace = resolve;
+  });
   const end = (reason) => {
     why ??= reason;
     cut.abort();
+    if (why === "interrupted" && !interruptGraceTimer) {
+      interruptGraceTimer = setTimeout(() => {
+        resolveInterruptGrace({ exitCode: INTERRUPTED, stdout: "", stderr: "", interruptGraceExceeded: true });
+      }, SPINE_VET_KILL_GRACE_MS);
+    }
   };
   const unhook = deps.onSignal(() => end("interrupted"));
   const deadlineMs = (run.timeout + SPINE_VET_MARGIN_SECONDS) * 1000;
-  let timer = null;
-  let graceTimer = null;
   const startedAt = deps.now();
+  const parseAndValidate = (rawRes) => {
+    let parsed = null;
+    try {
+      parsed = JSON.parse(String(rawRes?.stdout ?? ""));
+    } catch {
+      parsed = null;
+    }
+    return { report: parsed, verdict: validateSpineVetReport(parsed, rawRes?.exitCode) };
+  };
   try {
     if (cut.signal.aborted) return stop("interrupted");
     deps.say(`${SAY}: ${runId} started (Spine rootless vetting, ${run.type}, network=none, USD 0.0000)`);
@@ -1107,21 +1148,33 @@ async function runSpineVet(run, deps, stop) {
         resolveDeadline({ exitCode: TIMED_OUT, stdout: "", stderr: "", deadlineExceeded: true });
       }, deadlineMs);
     });
-    const res = await Promise.race([invokePromise, deadlinePromise]);
+    const res = await Promise.race([invokePromise, deadlinePromise, interruptGracePromise]);
     if (why === "timeout" || (why !== "interrupted" && res?.deadlineExceeded)) {
       // Wait up to SPINE_VET_KILL_GRACE_MS for clean SIGTERM teardown; a SIGKILL-terminated CLI
       // could not run container cleanup, so warn that the container may still be running.
       const settled = await Promise.race([
         invokePromise.then(
-          (r) => ({ exited: true, clean: !r?.forceKilled && r?.signal !== "SIGKILL" }),
-          () => ({ exited: true, clean: false }),
+          (r) => ({ exited: true, clean: !r?.forceKilled && r?.signal !== "SIGKILL", res: r }),
+          () => ({ exited: true, clean: false, res: null }),
         ),
         new Promise((resolveGrace) => {
-          graceTimer = setTimeout(() => resolveGrace({ exited: false, clean: false }), SPINE_VET_KILL_GRACE_MS);
+          graceTimer = setTimeout(() => resolveGrace({ exited: false, clean: false, res: null }), SPINE_VET_KILL_GRACE_MS);
         }),
       ]);
+      if (settled.exited && settled.res) {
+        const { report: settledReport, verdict: settledVerdict } = parseAndValidate(settled.res);
+        if (settledVerdict.hardeningViolation) {
+          deps.say(`${SAY}: ${runId} stopped; ${oneLine(settledVerdict.reason)}: needs owner review`);
+          return 1;
+        }
+        if (settledReport && settledReport.verdict === "fail") {
+          deps.say(`${SAY}: ${runId} stopped; verdict=fail (${oneLine(settledVerdict.reason)})`);
+          return 1;
+        }
+      }
       if (settled.exited && settled.clean) {
         deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
+        deps.say(`${SAY}: ${runId} stopped; timed out after ${run.timeout} seconds`);
       } else {
         deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and may still be running: check rootless docker ps -f label=spine.runner=1`);
       }
@@ -1130,26 +1183,23 @@ async function runSpineVet(run, deps, stop) {
     if (res?.error) {
       return stop(`no result (Spine vetting sandbox did not start: ${oneLine(res.error?.message ?? res.error)})`);
     }
-    let report = null;
-    try {
-      report = JSON.parse(String(res.stdout ?? ""));
-    } catch {
-      report = null;
-    }
-    const verdict = validateSpineVetReport(report, res.exitCode);
+    const { report, verdict } = parseAndValidate(res);
     if (why === "interrupted") {
-      if (verdict.hardeningViolation) {
-        deps.say(`${SAY}: ${runId} stopped; ${oneLine(verdict.reason)}: needs owner review`);
-        return 1;
+      if (!res?.interruptGraceExceeded) {
+        if (verdict.hardeningViolation) {
+          deps.say(`${SAY}: ${runId} stopped; ${oneLine(verdict.reason)}: needs owner review`);
+          return 1;
+        }
+        if (report && report.verdict === "fail") {
+          deps.say(`${SAY}: ${runId} stopped; verdict=fail (${oneLine(verdict.reason)})`);
+          return 1;
+        }
       }
-      if (report && report.verdict === "fail") {
-        deps.say(`${SAY}: ${runId} stopped; verdict=fail (${oneLine(verdict.reason)})`);
-        return 1;
-      }
-      if (res?.forceKilled || res?.signal === "SIGKILL" || res?.deadlineExceeded) {
+      if (res?.forceKilled || res?.signal === "SIGKILL" || res?.deadlineExceeded || res?.interruptGraceExceeded) {
         deps.say(`${SAY}: interrupted; the Spine vetting container may still be running: check rootless docker ps -f label=spine.runner=1`);
       } else {
         deps.say(`${SAY}: interrupted`);
+        deps.say(`${SAY}: ${runId} stopped; interrupted`);
       }
       return INTERRUPTED;
     }
@@ -1180,10 +1230,12 @@ async function runSpineVet(run, deps, stop) {
     }
     if (verdict.exitCode === TIMED_OUT) {
       deps.say(`${SAY}: the command ran past its timeout of ${run.timeout} seconds and was stopped`);
+      deps.say(`${SAY}: ${runId} stopped; timed out after ${run.timeout} seconds`);
       return TIMED_OUT;
     }
     if (verdict.exitCode === INTERRUPTED) {
       deps.say(`${SAY}: interrupted`);
+      deps.say(`${SAY}: ${runId} stopped; interrupted`);
       return INTERRUPTED;
     }
     if (verdict.hardeningViolation) {
@@ -1199,6 +1251,7 @@ async function runSpineVet(run, deps, stop) {
   } finally {
     if (timer) clearTimeout(timer);
     if (graceTimer) clearTimeout(graceTimer);
+    if (interruptGraceTimer) clearTimeout(interruptGraceTimer);
     unhook();
   }
 }
