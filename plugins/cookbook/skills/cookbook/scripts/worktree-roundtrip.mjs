@@ -409,11 +409,23 @@ function resolvePruneTarget(git, top, target) {
     if (r.code !== 0) throw new Error(`target ref "${target}" does not resolve to a commit`);
     return { ref: target, head: r.stdout.trim() };
   }
+  let fallback = null;
   for (const candidate of ["origin/HEAD", "refs/remotes/origin/main", "refs/remotes/origin/master"]) {
     const r = git(top, ["rev-parse", "--verify", `${candidate}^{commit}`]);
-    if (r.code === 0) return { ref: candidate, head: r.stdout.trim() };
+    if (r.code === 0) {
+      fallback = { ref: candidate, head: r.stdout.trim() };
+      break;
+    }
   }
-  throw new Error("could not resolve origin/HEAD; pass --target <ref>");
+  const mirror = git(top, ["rev-parse", "--verify", "refs/remotes/origin/spine-mirror/main^{commit}"]);
+  if (mirror.code === 0) {
+    const mirrorHead = mirror.stdout.trim();
+    if (!fallback || mirrorHead === fallback.head || git(top, ["merge-base", "--is-ancestor", mirrorHead, fallback.head]).code !== 0) {
+      return { ref: "origin/spine-mirror/main", head: mirrorHead };
+    }
+  }
+  if (fallback) return fallback;
+  throw new Error("could not resolve origin/spine-mirror/main or origin/HEAD; pass --target <ref>");
 }
 
 export function prune({

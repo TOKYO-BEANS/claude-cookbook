@@ -10,7 +10,7 @@ description: Use when owner asks to check tool stack for updates ("check for upd
 ## The daily run
 
 - `stack-updates-daily.timer` (07:00, or next login if missed) runs `~/.local/bin/stack-updates-daily.mjs` (copy of `scripts/daily.mjs`): finds user's installed Cookbook plugin, refuses any dir/script leading outside `~/.claude/plugins`, and runs its `updates.mjs run --unattended` (no session, prompt, or tools).
-- One timer per machine (owner, 4 December 2026): laptop & spine each run own timer, state & report. `~/.local/share/stack-updates/machine.json` names machine (`{ "machine": "spine" }`; no file = `laptop`); unreadable file or unknown name stops run because wrong machine name would check wrong tools. Catalog `machines` on tool or part (names from `MACHINES` in `scripts/lib/tables.mjs`) limits checks to those machines; no field = every machine. "Not in the Cookbook" still matches whole catalog. Report header & quiet line name machine unless laptop (`Updates, 5 Dec, spine: ...`). Add tool meant for 1 machine -> set `machines` in same PR.
+- One timer per machine (owner, 4 December 2026): laptop & spine each run own timer, state & report. `~/.local/share/stack-updates/machine.json` names machine (`{ "machine": "spine" }`; no file = `laptop`); unreadable file or unknown name stops run because wrong machine name would check wrong tools. Catalog `machines` on tool or part (names from `MACHINES` in `scripts/lib/tables.mjs`) limits checks to those machines; no field = every machine. "Not in the Cookbook" still matches whole catalog. Report header & quiet line name machine unless laptop (`Updates, 5 Dec, spine: ...`). Add tool meant for 1 machine -> set `machines` in same Change.
 - Writes in state dir: `daily.json` (day, times, exit code), `daily.log` (last run error lines), report in `runs/<date>/`.
 - SessionStart hook (`hooks/stack-updates-notice.mjs`) adds short note to new session when: unseen report <=7 days old, last timer run failed, or >=2 days since timer ran (per `daily.json`; never-run timer says nothing -> check `daily.json` after setup). Note holds dates, counts, cmd, plus exit code & `daily.log` path on failure — NEVER report text.
 - Report in note: print via given cmd (`page 1 <date>`, then `page 2 <date>`..`page N <date>` if line 1 says `Page 1 of N`), give owner text verbatim before other work. Printing marks report seen. Unattended sessions ignore note.
@@ -66,7 +66,7 @@ Steps (interactive sessions ONLY — unattended sessions install NOTHING):
 4. Stop that install & keep old copy if: scan finds any new or high/critical advisory, sandbox shows surprise or "no result" (per "Vetting outside code: reading the sandbox report"), recipe needs unavailable action (`sudo` password, sign-in) or ungiven owner yes (site-login Chromium revision moved), or plugin diff adds hook, MCP server, network host, credential read, or code hiding what it does. Doubt can stop an install; it NEVER starts one.
 5. After each completed or stopped install, run `node <this skill's folder>/scripts/updates.mjs verify <tool id>/<part>` (refuses unlisted parts). Script reads installed version from disk & counts install only when exact listed version + connection check pass (`exit 0` = counts). Else recorded failed & version needs owner's yes: restore old copy where recipe keeps one (pinned copy, binary). Plugin cannot be rolled back by cmd -> say so immediately.
 6. Tell owner in 1 short list: installed (`from`, `to`) & failed + why. Reports repeat under "Installed since the last report" & "Install failed" until one such report is shown.
-7. Update recipes naming old version in 1 Cookbook PR for the day; merges under normal merge condition (owner, 15 November 2026: checks decide).
+7. Update recipes naming old version in 1 Cookbook Spine Change for the day (`spine bridge submit --wait` + `spine-mirror/main`; owner, 15 November & 15 December 2026: checks decide).
 
 ## After the owner says "update X"
 
@@ -82,10 +82,10 @@ By `installed` kind in `catalog.json` (recipe titles in cookbook skill's `recipe
 | `command`, apt package (Git, GitHub CLI, Node) | `sudo apt` needs owner's password: ask, take via masked window, NEVER in chat | — |
 | `command`, other install (local Semgrep, uv tool) | Follow part's `updater` in `catalog.json` | — |
 | `skill` (plain copy in `~/.claude/skills`) | Read diff, copy folder, `record` commit. No sandbox run. Note in report | "Claude Code add-ons" (Updates) |
-| `project` | Version PR Dependabot opens in repo named in `~/.local/share/stack-updates/projects.json` for part's `project` key | "Security in a repository" |
-| Standard's own pins (Semgrep in CI, Safe Chain) | Nothing on this PC. Semgrep CI pin not followed here. Safe Chain release: info-only. Pin moves when Stack Atlas bumps standard (decided there, NEVER from this report) | "Security in a repository" |
+| `project` | Version Change Spine Dep Watch (or warm-backup Dependabot PR) opens in repo named in `~/.local/share/stack-updates/projects.json` for part's `project` key | "Security in a repository" |
+| Standard's own pins (Semgrep in CI, Safe Chain) | Warm backup frozen until Stop #1 (17 Dec 2026); Spine Dep Watch reads Aikido malware feed directly. Nothing on this PC; info-only | "Security in a repository" |
 
-Update recipes naming old version in same PR. Claude Code self-updates (reported once installed version moves; nothing to run). Wix plugin self-updates too, but version cannot be read here -> never reported.
+Update recipes naming old version in same Spine Change. Claude Code self-updates (reported once installed version moves; nothing to run). Wix plugin self-updates too, but version cannot be read here -> never reported.
 
 ## After an update
 
@@ -97,7 +97,7 @@ node <this skill's folder>/scripts/updates.mjs record <tool id>/<part> <40-chara
 
 Registry plugins & `command` parts need nothing because version/commit is read from disk each run and a recorded commit would override that read. `jev/compaction` is a local plugin port -> needs `record`.
 
-Marketplace plugin without `version` in manifest or marketplace entry (e.g. Cookbook's own plugin) installs by commit: registry holds repo HEAD at last update & feed reads same HEAD -> behind whenever they differ (any repo commit, even outside plugin folder). Registry's commit is authoritative and recorded commit is not used.
+Marketplace plugin without `version` in manifest or marketplace entry (e.g. Cookbook's own plugin) installs by commit: registry holds repo commit at last update & feed tracks `spine-mirror/main` (fallback `main`) for `TOKYO-BEANS/claude-cookbook` (repo HEAD elsewhere) -> behind whenever they differ. Registry's commit is authoritative and recorded commit is not used.
 
 After updating a vendored skill copy in `~/.claude/skills`, run `scripts/context-density-check.mjs` and the 2-stage compress + semantic audit pipeline ("Context compression" recipe) so upstream changes do not silently revert compression or introduce YAML/bloat drift.
 

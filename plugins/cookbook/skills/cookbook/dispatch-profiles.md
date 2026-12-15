@@ -19,16 +19,16 @@ Agent files in `agents/`. Call Agent tool with `subagent_type: "cookbook:<profil
 | --- | --- | --- | --- | --- | --- |
 | mechanical | `cookbook:mechanical` | opus | high | Read, Edit, Write, Bash, Glob, Grep | all MCP/connectors, web, Skill, Agent |
 | research | `cookbook:research` | opus | high | Read, Grep, Glob, Parallel Search MCP, hosted Firecrawl MCP | shell, file writes, Firecrawl crawl, agent, interact, parse (local-file upload), monitor changes, other MCP |
-| review | `cookbook:review` | opus | high | Read, Grep, Glob, Bash, Graphify MCP | Edit, Write, NotebookEdit, Graphify `remember`, `set_workspace`, web, other MCP |
+| review | `cookbook:review` | opus | high | Read, Grep, Glob, Bash (local `graphifyy`) | Edit, Write, NotebookEdit, hosted Graphify Pro MCP, web, other MCP |
 | reader | `cookbook:reader` | opus | high | Read, Grep, Glob | shell, file writes, ToolSearch, all MCP/connectors, web, Skill, Agent |
-| reader-graph | `cookbook:reader-graph` | opus | high | Read, Grep, Glob, Graphify `find`, `callers`, `impact`, `trace` | shell, file writes, ToolSearch, other Graphify, other MCP/connectors, web, Skill, Agent |
+| reader-graph | `cookbook:reader-graph` | opus | high | Read, Grep, Glob (files + pre-built `graphify-out/`) | shell, file writes, ToolSearch, hosted Graphify Pro MCP, other MCP/connectors, web, Skill, Agent |
 
 - **Third-party text (16 Nov 2026):** steps reading text others wrote (diff, evidence, brief, finding titles) run on `reader` or `reader-graph` because such text can request commands and shell profiles can run them (`review`/`mechanical` rely only on prompt rules; readers have no run/write/fetch tool so tool list enforces limit). What they cannot do, they cannot check: test runs, command output, and git history must arrive as prior evidence or be reported not checked. `maxTurns` is `300` (large diffs read ~40 lines at a time).
 - **Workflow step:** `agent(prompt, { agentType: "cookbook:<profile>" })` gets profile tools + `StructuredOutput` when step has schema.
 - **Mechanical isolation:** 2 pieces that may touch same files each get `isolation: "worktree"` on Agent call (separate branches for main chat to merge). Single piece edits main chat's worktree directly (agent file does not force isolation).
 - **Background (default):** keeps all MCP tools, only a fixed built-in set; profiles list only built-ins from that set -> same tools foreground/background (`npm test` checks). Background permission prompts appear in main chat; lasting answer applies session-wide.
 - **Boundaries:** no profile has `Agent` (cannot start subagents) or `Skill` (loads no skills). `CLAUDE.md` still loads. `Bash` can do anything shell can, so `mechanical`/`review` shell rules live in prompts beside active permission rules; `reader`/`reader-graph` have no shell so nothing rests on shell prompt rules.
-- **Plugin agent rules:** plugin agents ignore `hooks`, `mcpServers`, `permissionMode` (none used here). MCP servers are named by wildcard in `tools`, and `reader-graph` names its 4 Graphify tools individually. Every named server must be in `connector-register.md`, and description's `"no shell"`, `"no file write"`, `"no tool search"`, `"no subagent"` must hold for tool list (`npm test` checks both).
+- **Plugin agent rules:** plugin agents ignore `hooks`, `mcpServers`, `permissionMode` (none used here). Every named MCP server must be in `connector-register.md`, and description's `"no shell"`, `"no file write"`, `"no tool search"`, `"no subagent"` must hold for tool list (`npm test` checks both). `review` & `reader-graph` use local `graphifyy` (`graphify-out/`), never hosted Graphify Pro MCP.
 
 ### Proofs
 
@@ -44,7 +44,7 @@ Agent files in `agents/`. Call Agent tool with `subagent_type: "cookbook:<profil
 
 | Profile | `model` | `effort` | `permission_mode` | `use_worktree` | Ends in |
 | --- | --- | --- | --- | --- | --- |
-| code | `claude-opus-5-5` | high | `inherit` | true | branch & PR via Superpowers test-first work & review |
+| code | `claude-opus-5-5` | high | `inherit` | true | branch & Spine Change (backup PR only if requested) via test-first work & review |
 | design | `claude-opus-5-5` | high | `inherit` | false | 2-3 Claude Design options for owner pick; building pick is `code` piece |
 | ops-deploy | `claude-opus-5-5` | high | `default` | true | deploy prepared at merged commit, stopped for owner's yes in that chat |
 
@@ -66,7 +66,7 @@ Brief carries profile rules, and start-up self-check is required: report promise
 ### Start-up self-check
 
 Run profile checks before working; put any gap first in first reply:
-- **code:** `get_session` on `self` matches profile model & effort; own worktree branch from `origin/main`; project install ran (`npm ci` where lockfile exists); Graphify answers & indexed commit noted vs branch; Superpowers skills listed.
+- **code:** `get_session` on `self` matches profile model & effort; own worktree branch from `origin/spine-mirror/main` (fallback `origin/main`); project checks ready via Spine sandbox; local `graphifyy` output fresh; Superpowers skills listed.
 - **design:** `get_session` model & effort; Artifact tool present (`quickstart` with `intent: "design"`); built-in browser tools present; project's design system link (if any).
 - **ops-deploy:** `get_session` model, effort & permission mode `default`; `gh auth status`; Wrangler via `with-key.mjs` answers `whoami`; `release-maintenance` skill listed; merged commit to deploy & its CI state. NEVER deploy before owner's yes in this chat.
 

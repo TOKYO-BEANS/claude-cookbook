@@ -5,7 +5,7 @@
 // templates/ai-review/review.mjs, `leftOutKind` and `sizeLine`, standard v35);
 // change both together.
 //
-//   node meaningful-lines.mjs [base]   (default: origin/HEAD; compares base...HEAD)
+//   node meaningful-lines.mjs [base]   (default: origin/spine-mirror/main if present & not behind origin/HEAD, else origin/HEAD; compares base...HEAD)
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -117,8 +117,31 @@ export function sizeLine({ total: t, meaningful: m, leftOut }) {
   );
 }
 
+export function defaultBase(git = (args) => execFileSync("git", args, { encoding: "utf8" })) {
+  const rev = (ref) => {
+    try {
+      const out = String(git(["rev-parse", "--verify", `${ref}^{commit}`]) ?? "").trim();
+      return out || null;
+    } catch {
+      return null;
+    }
+  };
+  const mirror = rev("refs/remotes/origin/spine-mirror/main");
+  const fallback = rev("origin/HEAD") ?? rev("refs/remotes/origin/main");
+  if (mirror) {
+    if (!fallback || mirror === fallback) return "origin/spine-mirror/main";
+    try {
+      git(["merge-base", "--is-ancestor", mirror, fallback]);
+      // mirror is strictly behind fallback; use origin/HEAD
+    } catch {
+      return "origin/spine-mirror/main";
+    }
+  }
+  return "origin/HEAD";
+}
+
 export function main(argv = process.argv.slice(2), git = (args) => execFileSync("git", args, { encoding: "utf8" })) {
-  const base = argv[0] ?? "origin/HEAD";
+  const base = argv[0] ?? defaultBase(git);
   if (argv.length > 1 || base.startsWith("-")) {
     console.error("Usage: node meaningful-lines.mjs [base]");
     return 2;

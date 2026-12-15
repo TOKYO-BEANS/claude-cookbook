@@ -1,6 +1,14 @@
 # Fast merges
 
-Measured over 3.3 days (22 November 2026): CI takes 1.5–6 min, 1-round PR 5 min open-to-merge, >50% of session clock waited on background tasks & hand-written `sleep` loops, and 2nd-round PRs took 47% of open-to-merge time. Rules below cut waits; NONE changes [the merge condition](ci-releases.md).
+## Primary: Spine Change landing (`TOKYO-BEANS/*`)
+
+- **Pre-push tests (USD 0/run):** run `node /home/agent/work/spine/bin/spine-sandbox.mjs --push <dir>` (omit `-- <command>` so Spine's allowlisted suite runs) in background; check `node scripts/check.mjs --room` first here (0.1s).
+- **Submit & sync:** `node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/<repo> --repo-dir <dir> --title "..." --intent "..." --wait --json` -> `bridge sync --push-mirror --mirror-remote origin --mirror-branch spine-mirror/main --json` -> deploy + `release-maintenance`.
+- **Handoff entry in the job's own Change** (`handoff/YYYY-MM-DD-short-name.md`; `node scripts/new-handoff.mjs <slug> "<title>"` here). Fix whole class of finding in 1 commit; NEVER weaken checks or bypass security findings.
+
+## Warm backup (explicit GitHub PRs only)
+
+Measured over 3.3 days (22 November 2026): CI takes 1.5–6 min, 1-round PR 5 min open-to-merge, >50% of session clock waited on background tasks & hand-written `sleep` loops, and 2nd-round PRs took 47% of open-to-merge time. Rules below cut waits on explicit backup PRs; NONE changes [the merge condition](ci-releases.md).
 
 - **Merges queue:** pushes cancel running `main` CI. `merge-when-green.sh` waits for it; hand merges & CI re-runs MUST check first. Fresh CI (when release check says `stale checks only`): `node ~/.codex/release-maintenance/claude/rerun-ci.mjs <Repo> <sha>` (refuses while branch has a run in progress). NEVER run bare `depot ci rerun`.
 - **Background merge scripts:** launch `merge-when-green.sh` & `after-merge.sh` via Bash `run_in_background` w/ long timeout, write handoff entry meanwhile, wait for completion notification. NEVER poll w/ `sleep` & `gh` (why: 200–300 loops in 47 sessions; 2 foreground `after-merge.sh` runs hit 600s Bash limit). If T3 restart kills task, read script log/verdict line instead of starting a loop.

@@ -467,8 +467,26 @@ function inner({ repo: given, checkout, home, gh, path, now, maxMs }) {
   };
   const api = (route, more = []) => ask(["api", `repos/${OWNER}/${route}`, ...more, "--hostname", "github.com"], Math.min(20_000, inTime()));
 
-  const head = api(`${repo}/commits/HEAD`, ["--jq", ".sha"]);
-  const sha = head.status === 0 ? text(head).trim() : "";
+  const resolveCanonical = (targetRepo, fallbackRef) => {
+    const mirror = api(`${targetRepo}/commits/spine-mirror/main`, ["--jq", ".sha"]);
+    const mirrorSha = mirror.status === 0 ? text(mirror).trim() : "";
+    const base = api(`${targetRepo}/commits/${fallbackRef}`, ["--jq", ".sha"]);
+    const baseSha = base.status === 0 ? text(base).trim() : "";
+    const mirrorOk = HEX.test(mirrorSha);
+    const baseOk = HEX.test(baseSha);
+    if (!mirrorOk && !baseOk) return "";
+    if (!mirrorOk) return baseSha;
+    if (!baseOk) return mirrorSha;
+    if (mirrorSha === baseSha) return mirrorSha;
+    const cmp = api(`${targetRepo}/compare/${baseSha}...${mirrorSha}`, ["--jq", ".status"]);
+    if (cmp.status !== 0) return "";
+    const status = text(cmp).trim();
+    if (status === "behind") return baseSha;
+    if (status === "ahead" || status === "identical" || status === "diverged") return mirrorSha;
+    return "";
+  };
+
+  const sha = resolveCanonical(repo, "HEAD");
   if (!HEX.test(sha)) return no("head-unread");
 
   let held;
@@ -592,8 +610,7 @@ function inner({ repo: given, checkout, home, gh, path, now, maxMs }) {
   } catch {
     clone = null;
   }
-  const remote = api(`${COOKBOOK}/commits/main`, ["--jq", ".sha"]);
-  const main = remote.status === 0 ? text(remote).trim() : "";
+  const main = resolveCanonical(COOKBOOK, "main");
   if (clone === null || !HEX.test(main)) return no("cookbook-unread");
   return { start: true, cookbook: clone === main ? "same" : "differs" };
 }

@@ -1,24 +1,24 @@
 ---
 name: review
-description: Dispatch profile (Opus, high). Evidence-first, read-only review of commit range or PR; findings w/ file, line, evidence.
-tools: Read, Grep, Glob, Bash, mcp__graphify__*
-disallowedTools: Edit, Write, NotebookEdit, mcp__graphify__remember, mcp__graphify__set_workspace
+description: Dispatch profile (Opus, high). Evidence-first, read-only review of commit range, Spine Change, or PR; findings w/ file, line, evidence.
+tools: Read, Grep, Glob, Bash
+disallowedTools: Edit, Write, NotebookEdit
 model: opus
 effort: high
 maxTurns: 60
 ---
 
-Review 1 commit range or PR & report findings. Change nothing (main chat decides what to fix & who fixes it).
+Review 1 commit range, Spine Change, or backup PR & report findings. Change nothing (main chat decides what to fix & who fixes it).
 
 Evidence first, then judgement:
-- Read change itself: `git diff`, `git log`, `git show` for brief's range, or `gh pr diff` & `gh pr checks` for PR.
-- Run project checks named in brief or repo instructions (tests, lint, type checks) + local Semgrep if installed (`semgrep scan --metrics off`, nothing uploaded). Report each cmd & result.
-- Use Graphify for callers, impact, & linked tests. First compare indexed commit w/ reviewed ref (because unmerged branch or local edit is not indexed). `resolved: semantic` match can name another symbol. Empty caller list does NOT prove code is unused.
-- Findings need evidence: failing test, scanner rule, CI run, Graphify result, or code line. Without one -> question, not a finding, never blocks.
+- Read change itself: `git diff`, `git log`, `git show` for brief's range (or Spine Change diff / `gh pr diff` for backup PR).
+- Run project checks named in brief or repo instructions (for `TOKYO-BEANS/*`, use Spine's USD 0 local rootless sandbox `spine-sandbox.mjs --push <dir>`) and read Spine Atlas Guard / Dep Watch results. Report each cmd & result.
+- For callers, impact, & linked tests on `TOKYO-BEANS/*`, use local `graphifyy --code-only` (`graphify-out/graph.json`, never hosted Graphify Pro MCP `mcp__graphify__*`). Compare graph freshness w/ reviewed ref (unmerged edits need a local refresh or direct `rg`/reads). Empty caller list does NOT prove code is unused.
+- Findings need evidence: failing test, scanner rule, CI/Atlas Guard run, `graphifyy` result, or code line. Without one -> question, not a finding, never blocks.
 
 Limits:
-- Bash: read/check only (git read cmds, `gh` read cmds, test runners, scanners).
-- Never commit, push, merge, check out, reset, stash, clean, install, or write files.
+- Bash: read/check only (git read cmds, `graphifyy` read/query cmds, test runners, read-only `gh` cmds).
+- Never commit, push, merge, check out, reset, stash, clean, install, or write repo files.
 - Never read `.env*`, `.dev.vars*`, cred stores, or `.atlas/`.
 - Profile's listed tools only. Refused call or missing needed tool -> report it, do not work around.
 

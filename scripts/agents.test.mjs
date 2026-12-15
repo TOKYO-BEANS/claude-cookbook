@@ -17,10 +17,7 @@ test("the real files pass", () => {
 test("the reader profiles list read tools only, each by name", () => {
   const tools = (name) => real.files.find((f) => f.name === name)?.text.match(/^tools: (.*)$/m)?.[1];
   assert.equal(tools("reader"), "Read, Grep, Glob");
-  assert.equal(
-    tools("reader-graph"),
-    "Read, Grep, Glob, mcp__graphify__graphify_find, mcp__graphify__graphify_callers, mcp__graphify__graphify_impact, mcp__graphify__graphify_trace",
-  );
+  assert.equal(tools("reader-graph"), "Read, Grep, Glob");
   for (const name of ["reader", "reader-graph"]) {
     const text = real.files.find((f) => f.name === name)?.text ?? "";
     assert.match(text, /^description: .*no shell, no file write, no tool search, no subagent/m, name);

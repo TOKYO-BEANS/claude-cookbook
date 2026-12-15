@@ -8,8 +8,8 @@ description: Task-to-tool recipes and stack tool list. Use starting any non-triv
 Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real call; configured != working) -> `Read` & follow recipe when job arises. Owner missing/fails -> fallback & say so.
 
 - Recipes: `recipes/` beside this file (1 `Read` each). Rationale: [build](options/plan-and-build.md), [check](options/check.md), [ship](options/ship.md), [reach outside](options/reach-outside.md), [keep healthy](options/keep-healthy.md).
-- `catalog.json` lists stack tools: add/change/retire in `catalog.json`, map & recipe in 1 PR; run `npm test`. Delete retired tools (git history is record).
-- **Spine-primary (owner 15 Dec 2026):** Spine (`spine.nofix.dev`) + local `graphifyy` own `TOKYO-BEANS/*`; GitHub, Depot & Graphify Pro = **warm backup until owner Stop #1 decision (review 17 Dec 2026)** ("backup" below; zero new GitHub/Depot tooling/polish).
+- `catalog.json` lists stack tools: add/change/retire in `catalog.json`, map & recipe in 1 Change; `npm test`. Delete retired tools (git history keeps them).
+- **Spine-primary (15 Dec 2026):** Spine (`spine.nofix.dev`) + local `graphifyy` own `TOKYO-BEANS/*`; GitHub, Depot & Graphify Pro = warm backup until owner Stop #1 (17 Dec 2026; "backup" below; zero new GH/Depot polish).
 
 ## The map
 
@@ -36,16 +36,16 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | **Check** | | | |
 | Tests, builds, container images (`TOKYO-BEANS/*`) | **Spine** Smart Change Runner | Depot CI (backup); GHA exception | [ci-releases](recipes/ci-releases.md) |
 | Rule holding for every input (small pure decision code) | **fast-check** property test | example tests | [property-tests](recipes/property-tests.md) |
-| Proof rule holds for every input (post property tests; Spine build, Depot backup) | **Lean** model + proofs | property tests | [lean](recipes/lean.md) |
-| Every change / PR review | **Spine** AI Change Reviewer (Spine); **Depot** `ai-review` req on GitHub PRs | non-author fallback | [ai-review](recipes/ai-review.md) |
+| Proof rule holds for every input (post property tests; Spine, Depot backup) | **Lean** model + proofs | property tests | [lean](recipes/lean.md) |
+| Every change / PR review | **Spine** AI Change Reviewer (Depot `ai-review` on backup PRs) | non-author fallback | [ai-review](recipes/ai-review.md) |
 | Commit range review, no PR | **sa-review** | `cookbook:review` subagent | [workflows](recipes/workflows.md) |
 | Whole repo structure: where to deepen | **architecture-review** | `cookbook:review` walk | [architecture-review](recipes/architecture-review.md) |
 | Scan our code (SAST) | **Spine** Atlas Guard Change-Gate | Depot `codeql` (backup) | [codeql](recipes/codeql.md) |
 | Vulnerable dependencies | **Spine** Dep Watch (OSV + direct **Aikido** feed) | Semgrep Supply Chain (backup) | [security](recipes/security.md) |
 | Leaked keys at push | **Spine** Atlas Guard Push-Gate | GitHub Secret Protection (backup) | [security](recipes/security.md) |
-| Malicious packages at install | **Spine** Dep Watch **Aikido** feed (offline `:ro` CI); Safe Chain in GH/Depot CI | — | [security](recipes/security.md) |
+| Malicious packages at install | **Spine** Dep Watch **Aikido** feed (`:ro` CI); Safe Chain in GH/Depot | — | [security](recipes/security.md) |
 | Dependency updates | **Spine** Dep Watch | Dependabot (backup) | [security](recipes/security.md) |
-| Open CodeQL alerts & Semgrep findings | **sa-triage** | — | [workflows](recipes/workflows.md) |
+| Open SAST & supply-chain alerts | **Spine** Atlas Guard & Dep Watch | `sa-triage` (backup) | [security](recipes/security.md), [workflows](recipes/workflows.md) |
 | Vet outside code before install | **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Spine** `--vet` sandbox (Depot backup) | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
 | Live site visual check (customer-visible) | site's recorded check (or **Spine** Site Inspector if recorded & approved) | none: no approved check/pass -> ask owner | [visual-check](recipes/visual-check.md) |
 | Agent config: permissions, hooks, MCP servers | **AgentShield** on sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
@@ -53,14 +53,14 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | **Ship** | | | |
 | Source control, changes, sync/deploy | **Spine** Change Engine (`spine-live-bridge.mjs`), **Git** | GitHub PRs (`gh`; req on GH repos) | [ci-releases](recipes/ci-releases.md) |
 | Stacked / conflict-first local VCS (colocated Git) | **jj** | **Git** | [jj](recipes/jj.md) |
-| PR text | **pr-text** | plain prose | — |
-| Finished change -> merged PR | **sa-release** (`merge: true`) | `gh pr merge`, once merge condition holds | [ci-releases](recipes/ci-releases.md) |
+| Change / PR text | **pr-text** | plain prose | — |
+| Finished change -> landed | **Spine** (`bridge submit --wait`) | `sa-release` / `gh pr merge` (backup) | [ci-releases](recipes/ci-releases.md) |
 | After merge / deploy | **Release Maintenance** via **sa-release** | `release-maintenance` skill inline | [ci-releases](recipes/ci-releases.md) |
 | Hosting, edge, storage, access | **Cloudflare** (Wrangler / `cf`); **Vercel** (Next.js) | — | [cloudflare](recipes/cloudflare.md), [vercel](recipes/vercel.md) |
 | Wix site | **Wix** MCP | built-in browser on Wix dashboard | [wix](recipes/wix.md) |
 | Shopify store / theme | **Shopify CLI** & **Shopify theme skills** | built-in browser on Shopify admin | — |
 | Product analytics, replays, flags, surveys, errors | **PostHog**, `posthog-exec.mjs` | — | [posthog](recipes/posthog.md) |
-| Onboard repo onto standard | **sa-onboard** | — | [workflows](recipes/workflows.md) |
+| Onboard repo onto standard | **Spine** direct import (USD 0) | `sa-onboard` (backup) | [ci-releases](recipes/ci-releases.md) |
 | **Reach outside** | | | |
 | Current fact, docs lookup, comparison | **Parallel** Search | native web search, say aloud | [research](recipes/research.md) |
 | Read 1 known page, PDF, JS-heavy site | **Firecrawl** scrape / parse | Parallel `web_fetch` | [firecrawl](recipes/firecrawl.md) |
@@ -78,7 +78,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Keys & tokens | OS key store via `with-key.mjs` & `key-header.mjs` | — | [keys](recipes/keys.md) |
 | Owner's Proton mail | **Proton Mail Bridge** | web app | [proton-mail](recipes/proton-mail.md) |
 | Google Drive/Sheets/Docs/Calendar/Search Console/Analytics | **Google Workspace CLI** via `google` | — | [google](recipes/google.md) |
-| Own-repo pre-push tests & runs (`TOKYO-BEANS/*`) | **Spine** local rootless sandbox (`bin/spine-sandbox.mjs`) | Depot sandboxes (where Spine profile incomplete) | [sandboxes](recipes/sandboxes.md) |
+| Own-repo pre-push tests (`TOKYO-BEANS/*`) | **Spine** local rootless sandbox (`bin/spine-sandbox.mjs`) | Depot sandboxes (if Spine profile incomplete) | [sandboxes](recipes/sandboxes.md) |
 | Website SEO research | Search Console via **Google Workspace CLI** + **Firecrawl** | Firecrawl scrape, 1 page | [seo](recipes/seo.md) |
 | Connect new app / service | **Cookbook** first -> lightest route | — | [connecting](recipes/connecting.md) |
 | Office files; editing PDFs | bundled `docx`, `pdf`, `pptx`, `xlsx` skills | — | — |
@@ -102,8 +102,8 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
   - Spend (new paid service, plan change, paid batch >limit); unrecoverable data deletion (disposable regenerable scratch >1h in `/tmp`, `~/.cache/*-tmp`, or known test/rehearsal temp prefixes exempted; never `rm -rf` or real data/repos/DBs/creds/backups).
   - Customer-visible live site change (Wix/Shopify/any host) w/o visual check pass (ALWAYS ask until in project `CLAUDE.md` & owner approved once).
   - Owner-only access / access change; 1st publication; message to others; uninstall; new tool, new advisory, or major/breaking update (vetted >24h minor/patch/0.x & CI-only bumps w/ 0 new advisories, 0 high/critical & no breaking/hook/perm change are routine in interactive sessions).
-  - Manual CI/secret edits (`.depot/**`, `.github/workflows/**`) EXCEPT strictly CI-tightening PRs (add checks/scans, raise flaky timeouts, 0 weakening, 0 secret-scope change, 0 Stack Atlas-managed file edits); any stop/rule/check/ruleset/CI weakening.
-- Fix security findings; dismissing/accepting/suppressing -> owner (sole exception: skipping CodeQL-exclusion re-ask for new synthetic vulnerable fixtures in benchmark dirs pre-approved in repo `CLAUDE.md`; real code ALWAYS stops). Model judgement NEVER clears one.
+  - Manual CI/secret edits (`.spine/**`, `.depot/**`, `.github/workflows/**`) EXCEPT strictly CI-tightening Changes (add checks/scans, raise timeouts, 0 weakening, 0 secret-scope change, 0 managed-file edits); any stop/rule/check/ruleset/CI weakening.
+- Fix security findings; dismissing/accepting/suppressing -> owner (sole exception: new synthetic vulnerable fixtures in pre-approved benchmark dirs in repo `CLAUDE.md`; real code ALWAYS stops). Model judgement NEVER clears one.
 - Recipes may add stricter job stops (live write, publish, upload); those hold too (min, not max).
 - NEVER put literal creds in chat, files, or cmds; programs fetch keys at runtime from encrypted store.
 - Paid calls: pre-batch ~10+, check 1 w/ exact settings (skip capped unattended jobs). Batch keeps caps & asks. Unreported-cost calls: read balance before/after (count diff only if nothing else spent; unchanged = unsettled, NOT zero).

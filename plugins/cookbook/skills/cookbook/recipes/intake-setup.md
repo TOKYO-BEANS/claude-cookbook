@@ -18,8 +18,8 @@ Per machine running T3 Code (each has own project list). Job rules: [intake](int
 
 ## Gates intake works within
 
-- **Codex start gate** (`hooks/codex-start-gate-lib.mjs`): Claude starts a non-Claude chat ONLY on its own checked `TOKYO-BEANS/*` checkout -> neon job from Claude intake = Opus relay chat + takeover there (1 short extra turn). Lifting it for a fresh `origin/main` worktree of a verified own project = loosening a check: owner's decision, NOT taken here.
-- **Parallel-chats launch stop** (`owner-answers`): denies first launch once per 10 min w/ its 3-check list (+ laptop-load note on a loaded laptop); intake step 1 does 2 of the 3 up front & step 7's `gh pr list --repo` the third, so the repeat passes.
+- **Codex start gate** (`hooks/codex-start-gate-lib.mjs`): Claude starts a non-Claude chat ONLY on its own checked `TOKYO-BEANS/*` checkout -> neon job from Claude intake = Opus relay chat + takeover there (1 short extra turn). Lifting it for a fresh `origin/spine-mirror/main` / `origin/main` worktree of a verified own project = loosening a check: owner's decision, NOT taken here.
+- **Parallel-chats launch stop** (`owner-answers`): denies first launch once per 10 min w/ its 3-check list (+ laptop-load note on a loaded laptop); intake step 1 does 2 of the 3 up front & step 7's Spine Change / backup-PR check answers the third, so the repeat passes.
 - **Intake brief check** (`hooks/intake-lib.mjs`): denies a Claude intake-folder launch whose brief lacks repository, intake, or fit line, `## Outcome`, or quoted `## Owner's words` (why: owner's intent must survive the rewrite; job's chat stands on brief alone). On Gemini/Codex (no `PreToolUse` hook), `GEMINI.md`/`AGENTS.md` + [intake](intake.md) require running `intake.mjs lint` before launch.
 
 ## Eval (measure-first harness)

@@ -15,6 +15,6 @@ This repository follows the Stack Atlas standard. `.stack-atlas.json` records th
 
 ## Tests
 
-Run the suite in a Depot sandbox, from a commit (the upload is the files git tracks):
-`node plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs --timeout 600 --push . -- bash -c 'npm ci --ignore-scripts && npm test'`,
-in the background. `node scripts/check.mjs --room` runs here (0.1 s) and shows each limit's room.
+Run the suite in Spine's `$0` local rootless sandbox (omit `-- <command>` so Spine's allowlisted suite runs):
+`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`,
+in the background (Depot `sandbox-run.mjs` is warm backup only on real exit-75 `:ro` volume gaps). `node scripts/check.mjs --room` runs here (0.1 s) and shows each limit's room.

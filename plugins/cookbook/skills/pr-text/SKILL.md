@@ -1,6 +1,6 @@
 ---
 name: pr-text
-description: Use when writing the text of a pull request (its title and body), before `gh pr create`, or when asked for a pull request description.
+description: Use when writing the text of a Spine Change (`spine bridge submit`) or pull request (its title and body), before submitting a Change or backup PR, or when asked for a change/PR description.
 ---
 
 Write the body in three parts. Keep it short and use the project's own words.
@@ -12,9 +12,10 @@ smallest picture that shows it: a diff sketch of the logic, a call tree, a file 
 pseudocode, each beside the sentence it supports.
 
 Give the size on a line of its own, as `node <this skill's folder>/meaningful-lines.mjs [base]`
-prints it (base `origin/HEAD` when left out): the meaningful lines (`+added / -deleted`), which
-leave out tests, lock files, fixtures and generated files, apart from all lines. The Stack Atlas
-AI review's comment counts the same way.
+prints it (default `origin/spine-mirror/main` when present & not behind `origin/HEAD`, else
+`origin/HEAD`): the meaningful lines (`+added / -deleted`), which leave out tests, lock files,
+fixtures and generated files, apart from all lines. The Spine & Stack Atlas AI review comments
+count the same way.
 
 ## Evidence
 

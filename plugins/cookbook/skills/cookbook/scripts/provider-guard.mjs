@@ -376,7 +376,7 @@ export function preflightToolCall({
           "launch_invalid_workspace_strategy",
           "block",
           "`workspaceStrategy.type` must be `worktree`, `existing_worktree`, or `root`.",
-          'Use `{ type: "worktree", baseRef: "origin/main", startFromOrigin: true }` or `{ type: "existing_worktree", worktreePath }`.',
+          'Use `{ type: "worktree", baseRef: "origin/spine-mirror/main", startFromOrigin: true }` (fallback `"origin/main"`) or `{ type: "existing_worktree", worktreePath }`.',
         );
       } else if (effObj.workspaceStrategy.type === "existing_worktree" && !str(effObj.workspaceStrategy.worktreePath).trim()) {
         push("launch_missing_worktree_path", "block", "`existing_worktree` requires `worktreePath`.", "Pass the absolute path of the existing worktree.");
@@ -473,7 +473,7 @@ export function preflightToolCall({
       push("pull_request_create_missing_title", "block", "`pull_request_create` requires a non-empty `title`.", "Include `title` and `body`.");
     }
     if (!str(effObj.body).trim()) {
-      push("pull_request_create_missing_body", "block", "`pull_request_create` requires a non-empty `body`.", "Include a PR `body` (or use `gh pr create` if T3 GitHub auth is absent).");
+      push("pull_request_create_missing_body", "block", "`pull_request_create` requires a non-empty `body`.", "Include a PR `body` (strictly for explicit GitHub backup PRs; TOKYO-BEANS/* repos land via Spine `spine bridge submit --wait`).");
     }
   } else if (effectiveTool === "watch_pull_request") {
     const hasUrl = Boolean(str(effObj.url).trim());
@@ -757,7 +757,7 @@ export function classifyFailure({ message = "", code = "", status = null, provid
       provider: prov,
       retryableSamePayload: false,
       requiresOwner: false,
-      summary: "T3 GitHub MCP lacks credentials on this host; use `gh` CLI and `schedule_task` fallback.",
+      summary: "T3 GitHub MCP lacks credentials on this host; land TOKYO-BEANS/* work via Spine (`spine bridge submit --wait`), or use `gh` CLI + `schedule_task` strictly for explicit backup PRs.",
     };
   }
 
@@ -990,7 +990,7 @@ export function decideRecovery({
       attempt,
       steps: [
         "Do not retry T3 GitHub MCP tools (`watch_pull_request`, `pull_request_create`).",
-        "Use `gh` CLI for PR creation/status and `schedule_task` (`type: once`, `bindToCurrentThread: true`) instead of `watch_pull_request`.",
+        "For TOKYO-BEANS/* repos, land via Spine (`spine bridge submit --wait` + `spine-mirror/main`); only for explicit GitHub backup PRs use `gh` CLI and `schedule_task` (`type: once`, `bindToCurrentThread: true`).",
       ],
     };
   }

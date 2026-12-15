@@ -350,6 +350,21 @@ test("prune removes only clean merged .t3/worktrees worktrees and keeps dirty, u
   assert.equal(existsSync(recentWt), false);
 });
 
+test("prune prefers origin/spine-mirror/main when present and ahead of origin/main", (t) => {
+  const { mainRepo, t3Root } = makeFixtureRepo(t);
+  const current = join(t3Root, "current-spine");
+  const landed = join(t3Root, "landed-on-spine");
+  runGit(mainRepo, ["worktree", "add", "-b", "spine/cur", current, "main"]);
+  runGit(mainRepo, ["worktree", "add", "-b", "spine/landed", landed, "main"]);
+  const sha = commitFile(landed, "spine-only.txt", "landed via spine\n", "spine landing");
+  // Simulate origin/spine-mirror/main ahead of origin/main while origin/main stays behind.
+  runGit(mainRepo, ["update-ref", "refs/remotes/origin/spine-mirror/main", sha]);
+  const res = prune({ repo: current, minAgeHours: 0, dryRun: true });
+  assert.equal(res.target, "origin/spine-mirror/main");
+  assert.equal(res.removed.length, 1);
+  assert.equal(res.removed[0].path, landed);
+});
+
 test("CLI exit codes and JSON output work end-to-end via node", (t) => {
   const { mainRepo, t3Root } = makeFixtureRepo(t);
   const wt = join(t3Root, "cli-test");

@@ -798,8 +798,8 @@ test("a chat the owner answered is stopped once before it settles itself, to rec
   const text = reason(out);
   assert.match(text, /^Decision-record check \(the Cookbook, recipes\/decision-records\.md\): the owner answered 1 of this chat's question dialogs in a repository \(last 16 Nov 19:30 UTC\)\./);
   assert.match(text, /the question as asked, the owner's own answer, the date, and this chat's id and title/);
-  assert.match(text, /No pull request of its own/);
-  assert.match(text, /open pull request on the same subject/);
+  assert.match(text, /No Spine Change of its own/);
+  assert.match(text, /active Spine Change on the same subject/);
   assert.match(text, /follow-up job/);
   for (const word of ["Merge", "credit", SECRET_WORDS, REPO]) assert.ok(!text.includes(word), word);
   // Told once: the second settle passes; a later answer stops it once more.

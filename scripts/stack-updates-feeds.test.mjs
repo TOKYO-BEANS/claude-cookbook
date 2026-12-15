@@ -71,6 +71,18 @@ test("marketplace: the manifest version and the commit of an in-repository plugi
   assert.equal(r.version, "0.24.0");
   assert.match(r.commit, /^24654db[0-9a-f]{33}$/);
 });
+test("marketplace: TOKYO-BEANS/claude-cookbook tracks spine-mirror/main when present", async () => {
+  const spineSha = "8f0cd0aa6214224dbe87b3dc26d6df9c4d75893d";
+  const market = JSON.stringify({ name: "claude-cookbook", plugins: [{ name: "cookbook", source: "./plugins/cookbook" }] });
+  const enc = (s) => JSON.stringify({ type: "file", encoding: "base64", content: Buffer.from(s).toString("base64") });
+  const d = deps({ gh: {
+    "api repos/TOKYO-BEANS/claude-cookbook/contents/.claude-plugin/marketplace.json?ref=spine-mirror/main": enc(market),
+    "api repos/TOKYO-BEANS/claude-cookbook/contents/plugins/cookbook/.claude-plugin/plugin.json?ref=spine-mirror/main": enc(JSON.stringify({ name: "cookbook" })),
+    "api repos/TOKYO-BEANS/claude-cookbook/commits?sha=spine-mirror/main&per_page=1": JSON.stringify([{ sha: spineSha }]),
+  } });
+  const r = await readLatest({ kind: "marketplace", repository: "TOKYO-BEANS/claude-cookbook", plugin: "cookbook" }, d);
+  assert.deepEqual(r, { ok: true, commit: spineSha, source: `https://github.com/TOKYO-BEANS/claude-cookbook/commit/${spineSha}` });
+});
 test("marketplace: an external plugin is read at its pinned commit", async () => {
   const d = deps({ gh: {
     "api repos/anthropics/claude-plugins-official/contents/.claude-plugin/marketplace.json": contents("marketplace-official.json"),

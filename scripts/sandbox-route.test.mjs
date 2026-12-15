@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { decide, find, instead, kind, marked, place, read, semgrepPin, sh } from "../plugins/cookbook/hooks/sandbox-route-lib.mjs";
+import { decide, find, instead, isOwnRepo, kind, marked, place, read, semgrepPin, sh, spineInstead } from "../plugins/cookbook/hooks/sandbox-route-lib.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/sandbox-route.mjs", import.meta.url));
 const read_ = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
@@ -184,7 +184,21 @@ test("decide: a listed repository is denied with the route; others run", () => {
   assert.equal(decide({ input: ask("git status"), deps: deps() }), null);
   assert.equal(decide({ input: { tool_name: "Read", tool_input: { file_path: "npm test" } }, deps: deps() }), null);
   assert.equal(decide({ input: ask("npm test", "PowerShell"), deps: deps() }).hookSpecificOutput.permissionDecision, "deny");
-  assert.match(decide({ input: ask("semgrep ci"), deps: deps() }).hookSpecificOutput.permissionDecisionReason, /CI `semgrep` job/);
+  assert.match(decide({ input: ask("semgrep ci"), deps: deps() }).hookSpecificOutput.permissionDecisionReason, /Spine Atlas Guard & Dep Watch/);
+
+  // TOKYO-BEANS/* own repos route tests to zero-flag $0 Spine local rootless sandbox (omitting `-- <command>`).
+  const ownRepo = { ...REPO, key: "github.com/tokyo-beans/claude-cookbook", top: "/home/agent/work/claude-cookbook" };
+  assert.equal(isOwnRepo(ownRepo.key), true);
+  assert.equal(isOwnRepo(REPO.key), false);
+  assert.equal(spineInstead(ownRepo, { spineScript: "/s/spine-sandbox.mjs" }), 'node "/s/spine-sandbox.mjs" --push "/home/agent/work/claude-cookbook"');
+  const ownOut = decide({
+    input: ask("npm test"),
+    deps: { ...deps(ownRepo), spineScript: "/s/spine-sandbox.mjs" },
+  });
+  assert.equal(ownOut.hookSpecificOutput.permissionDecision, "deny");
+  assert.match(ownOut.hookSpecificOutput.permissionDecisionReason, /Spine's \$0 local rootless sandbox/);
+  assert.match(ownOut.hookSpecificOutput.permissionDecisionReason, /node "\/s\/spine-sandbox\.mjs" --push "\/home\/agent\/work\/claude-cookbook"/);
+  assert.match(ownOut.hookSpecificOutput.permissionDecisionReason, /Warm backup only on real exit-75/);
 });
 
 test("decide: while memory is short, a run waits in any folder, past # local-run", () => {
@@ -195,7 +209,8 @@ test("decide: while memory is short, a run waits in any folder, past # local-run
     assert.equal(out.hookSpecificOutput.permissionDecision, "deny", command);
     const why = out.hookSpecificOutput.permissionDecisionReason;
     assert.match(why, /^Not run now: this laptop is short of memory \(memory available 9% \(1\.3 GB\), under 25%\)/);
-    assert.match(why, /sandbox-run\.mjs, or wait a few minutes/);
+    assert.match(why, /spine-sandbox\.mjs --push <dir>/);
+    assert.match(why, /sandbox-run\.mjs/);
   }
   // Enough memory: the route as before. No reading: the same.
   assert.equal(decide({ input: ask("npm test"), deps: withLoad(null, []) }), null);

@@ -2,8 +2,8 @@
 
 **architecture-review** skill (`cookbook:architecture-review`, this plugin) reviews one whole repo's structure and names where to deepen. Claude starts it.
 
-- **When:** owner asks; most-changed files outgrew what reviews can read; before large job in hot area. NOT on schedule, NOT per PR (`ai-review` owns per-PR; `sa-review` owns commit ranges).
-- **How:** commit-history hot spots -> one `cookbook:review` subagent walk (read-only, w/ Graphify, runs nothing) -> main chat checks every number & open PRs, reports in chat: candidates, cleared items, one "do this first".
+- **When:** owner asks; most-changed files outgrew what reviews can read; before large job in hot area. NOT on schedule, NOT per Change/PR (Spine AI Change Reviewer owns per-Change; `sa-review` owns commit ranges).
+- **How:** commit-history hot spots -> one `cookbook:review` subagent walk (read-only, w/ local `graphifyy --code-only` on `TOKYO-BEANS/*`, runs nothing) -> main chat checks every number & active Spine Changes (plus open backup PRs if any), reports in chat: candidates, cleared items, one "do this first".
 - **Read-only:** changes nothing. Any candidate worth doing is a new job in a new chat.
 - **Fallback:** `cookbook:review` walk w/ brief holding skill's vocabulary & questions.
 - **Source:** adapted `improve-codebase-architecture` & `codebase-design` from `mattpocock/skills` (MIT; licence & upstream commit in skill folder).

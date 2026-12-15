@@ -11,7 +11,9 @@
   - Uses free GitHub-hosted `ubuntu-latest` runners in `.github/workflows/ci.yml` instead of `.depot/workflows/ci.yml` (saves ~USD 25/mo inc-VAT; [security-costs](security-costs.md)). Private-repo warm backup stays on Depot CI until an explicit owner Stop #1 decision recorded in the Cookbook.
   - Controls kept: full-SHA pinned actions (`checkout`, `setup-node`, `setup-python`), Aikido Safe Chain (`SAFE_CHAIN_MINIMUM_PACKAGE_AGE_HOURS=24`) before installs, hash-locked Semgrep Supply Chain on manifest/lockfile changes + daily `main` schedule (skipped on fork PRs), fast Markdown/handoff-only `test` path (still runs `node scripts/check.mjs --room` & `node scripts/agents.mjs`), pinned CodeQL SARIF upload (`.depot/codeql/scan.sh`, `security-events: write`) on every same-repo PR & push to `main` (NEVER path-filtered because GitHub's `code_scanning` ruleset blocks PRs w/o CodeQL upload).
   - Required checks report under GitHub Actions (integration id `15368`) as `test`, `codeql`, `semgrep`.
-- **GitHub access & branch hygiene:** `gh` & Git only (PRs, checks, `gh api`, search). Update open PR branches by merging `origin/main` — NEVER rebase or force-push open PRs (owner 9 Dec 2026).
+## Warm backup (explicit GitHub PRs only)
+
+- **GitHub access & branch hygiene:** `gh` & Git only (PRs, checks, `gh api`, search). Update open backup PRs by merging `origin/main` — NEVER rebase or force-push open PRs (owner 9 Dec 2026).
 - **Merge condition (merges w/o asking owner when ALL hold):**
   - Every check on head commit passed.
   - `ai-review` comment for head commit exists & is != `review unavailable` (or fallback review of that commit stands in when reviewer API fails: [ai-review-fallback](ai-review-fallback.md); review runs once when asked & merge cmds ask: [ai-review](ai-review.md)).
@@ -28,7 +30,7 @@
   - "With the owner" requires that yes: telling/asking owner, planned follow-up, or an answer leaves thread open.
   - NEVER resolve, dismiss, or hide a thread to get through. NEVER write either closing reply to get through.
   - Reading threads, gate, late threads: [review-threads](review-threads.md).
-- **Hand CI edits -> owner first (CI-tightening exempted, owner 4 & 9 Dec 2026):** PR changing `.depot/**` or `.github/workflows/**` does NOT auto-merge on merge condition (why: workflow edits can read CI secrets, and `ai-review` runs base branch's reviewer so it does not stop them). Exceptions that merge when green: (1) `stack-atlas-onboard` upgrade PRs; (2) strictly CI-tightening PRs that only add checks/scans, raise flaky timeouts, or tighten gates w/ zero weakening, zero secret-scope expansion, & zero manual edits to Stack Atlas standard-managed files.
+- **Hand CI edits -> owner first (CI-tightening exempted, owner 4 & 9 Dec 2026):** Change/PR editing `.spine/**`, `.depot/**`, or `.github/workflows/**` does NOT auto-land on merge condition (workflow edits can touch CI secrets). Exempt: `stack-atlas-onboard` PRs & strictly CI-tightening Changes (add checks/scans, raise flaky timeouts, 0 weakening, 0 secret-scope change, 0 managed-file edits).
 - **Release flow:**
   - Use `sa-release` (`merge: true`) & T3 `watch_pull_request` for checks. Watch also wakes on older commits -> check head commit on each wake-up. If `watch_pull_request` fails (e.g. missing T3 GitHub auth), schedule a `schedule_task` (`type: "once"`, `bindToCurrentThread: true`) fallback — NEVER ask owner to watch or notify when CI finishes (owner 9 Dec 2026).
   - Set review round budget before 1st push (3 rounds). Budget NEVER overrides merge condition: after last round only low findings move to follow-up PR; open high/medium or any security finding still blocks merge & goes to owner.

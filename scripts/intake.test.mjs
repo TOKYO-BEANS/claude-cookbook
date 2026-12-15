@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ATTACH_LIMITS, BRIEF_PARTS, INBOX_FILES, INBOX_TEXT, MARKER, WORKTREE, isIntakeDir, lintBrief, listAttachments, planHere, planLaunch, run, selection, setup } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
+import { ATTACH_LIMITS, BRIEF_PARTS, INBOX_FILES, INBOX_TEXT, MARKER, SPINE_LANDING_LINE, SPINE_MIRROR_BASE, WORKTREE, isIntakeDir, lintBrief, listAttachments, planHere, planLaunch, resolveDefaultBase, run, selection, setup } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
 import { DEFAULT_MODELS, FITS, decide } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 import { plainRepoName } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
 import { FAST_NOTE, INTAKE_NOTE, decideLaunch, decidePrompt, run as hook } from "../plugins/cookbook/hooks/intake-lib.mjs";
@@ -56,6 +56,7 @@ test("planLaunch: every fit, provider and budget state gives a flagship at high 
         assert.deepEqual(p.workspaceStrategy, WORKTREE, at);
         assert.equal(p.brief[0], `Repository: ${REPO}`, at);
         assert.match(p.brief[1], new RegExp(`^Fit: ${fit} -> \\S`), at);
+        assert.ok(p.brief.includes(SPINE_LANDING_LINE), at);
         assert.deepEqual(lintBrief([...p.brief, "Intake: dispatched from abc12345; do not re-dispatch", "## Outcome", "x", "## Owner's words", "> x"].join("\n")).filter((k) => k !== "repository"), [], at);
         // The Codex start gate: a Claude chat never starts another provider in another project.
         if (provider === "claude") assert.equal(p.modelSelection.provider, "claudeAgent", at);
@@ -103,6 +104,48 @@ test("planLaunch: an unknown budget names no model, and wrong input is an error"
     assert.equal(planLaunch({ decision: decisionOf(STATES[0]), ...bad }).action, "error", JSON.stringify(bad));
   }
   assert.equal(planLaunch({ fit: "standard", decision: decisionOf(STATES[0]), repo: REPO, base: "origin/trunk" }).workspaceStrategy.baseRef, "origin/trunk");
+});
+
+test("resolveDefaultBase prefers origin/spine-mirror/main when present and not behind origin/main", async () => {
+  const exists = (p) => p.endsWith("/work/example-shop/.git");
+  const shaA = "a".repeat(40);
+  const shaB = "b".repeat(40);
+  // Mirror ahead of main (not ancestor of main) -> origin/spine-mirror/main.
+  assert.equal(
+    resolveDefaultBase(REPO, {
+      home: "/h",
+      exists,
+      git: (_dir, args) => {
+        if (args.includes("refs/remotes/origin/spine-mirror/main^{commit}")) return { status: 0, stdout: `${shaB}\n` };
+        if (args.includes("refs/remotes/origin/main^{commit}")) return { status: 0, stdout: `${shaA}\n` };
+        if (args[0] === "merge-base") return { status: 1, stdout: "" };
+        return { status: 1, stdout: "" };
+      },
+    }),
+    SPINE_MIRROR_BASE,
+  );
+  // Mirror behind main (ancestor of main) -> fallback origin/main.
+  assert.equal(
+    resolveDefaultBase(REPO, {
+      home: "/h",
+      exists,
+      git: (_dir, args) => {
+        if (args.includes("refs/remotes/origin/spine-mirror/main^{commit}")) return { status: 0, stdout: `${shaA}\n` };
+        if (args.includes("refs/remotes/origin/main^{commit}")) return { status: 0, stdout: `${shaB}\n` };
+        if (args[0] === "merge-base") return { status: 0, stdout: "" };
+        return { status: 1, stdout: "" };
+      },
+    }),
+    WORKTREE.baseRef,
+  );
+  // Mirror absent -> fallback origin/main.
+  assert.equal(resolveDefaultBase(REPO, { home: "/h", exists: () => false }), WORKTREE.baseRef);
+  // CLI run uses resolveBase when --base is omitted, and honors explicit --base override.
+  const usage = async () => ({ error: "none" });
+  const auto = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO, "--provider", "claude"], now: NOW, usage, resolveBase: () => SPINE_MIRROR_BASE });
+  assert.equal(JSON.parse(auto.out).workspaceStrategy.baseRef, SPINE_MIRROR_BASE);
+  const explicit = await run({ argv: ["plan", "--fit", "neon", "--repo", REPO, "--provider", "claude", "--base", "origin/main"], now: NOW, usage, resolveBase: () => SPINE_MIRROR_BASE });
+  assert.equal(JSON.parse(explicit.out).workspaceStrategy.baseRef, "origin/main");
 });
 
 test("planLaunch on the budget's own decision: hard is Fable while it has room, neon relays through Opus", () => {

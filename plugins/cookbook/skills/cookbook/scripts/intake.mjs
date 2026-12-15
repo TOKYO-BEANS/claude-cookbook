@@ -21,6 +21,7 @@
 // The model is the budget's (model-budget.mjs): this file decides nothing about usage. It
 // reads the saved usage reading only (never the network), prints JSON, and writes nothing
 // except in `setup`. Exit code 0: a step was printed; 1: the input is wrong or nothing can run.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -29,9 +30,36 @@ import { DEFAULT_MODELS, FITS, codexStatus, decide, geminiStatus, readUsage } fr
 
 export const MARKER = ".cookbook-intake";
 export const WORKTREE = Object.freeze({ type: "worktree", baseRef: "origin/main", startFromOrigin: true });
+export const SPINE_MIRROR_BASE = "origin/spine-mirror/main";
 const REPO = /^TOKYO-BEANS\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const BASE = /^origin\/[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 const MODEL = /^[a-z][a-z0-9.-]{1,60}$/;
+
+function defaultGit(cwd, args) {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] });
+  return { status: r.status, stdout: r.stdout ?? "" };
+}
+
+// Prefer origin/spine-mirror/main when present (and not behind origin/main) in the target repo's
+// local checkout; otherwise fall back to origin/main.
+export function resolveDefaultBase(repo, { home = homedir(), repoDir = null, exists = existsSync, git = defaultGit } = {}) {
+  if (!REPO.test(String(repo))) return WORKTREE.baseRef;
+  const name = String(repo).split("/").pop();
+  const candidates = [repoDir, join(home, "work", name), join(home, "Desktop", name)].filter((d) => typeof d === "string" && d.length > 0);
+  const dir = candidates.find((d) => exists(join(d, ".git")));
+  if (!dir) return WORKTREE.baseRef;
+  const mirror = git(dir, ["rev-parse", "--verify", "refs/remotes/origin/spine-mirror/main^{commit}"]);
+  if (mirror.status !== 0 || !mirror.stdout.trim()) return WORKTREE.baseRef;
+  const mirrorSha = mirror.stdout.trim();
+  const main = git(dir, ["rev-parse", "--verify", "refs/remotes/origin/main^{commit}"]);
+  if (main.status === 0 && main.stdout.trim()) {
+    const mainSha = main.stdout.trim();
+    if (mirrorSha !== mainSha && git(dir, ["merge-base", "--is-ancestor", mirrorSha, mainSha]).status === 0) {
+      return WORKTREE.baseRef;
+    }
+  }
+  return SPINE_MIRROR_BASE;
+}
 
 const isObject = (v) => typeof v === "object" && v !== null && !Array.isArray(v);
 const inside = (dir, root) => {
@@ -116,6 +144,7 @@ function waiting({ fit, decision, why, anyModel = false, noCodex = false }) {
 // A chat that is not Claude, started by a chat that is not Claude: no hook checks that start.
 // The check takes the repository's plain name (codex-start-check.mjs, plainRepoName), never owner/name.
 export const startCheckLine = (repo) => `First action: run \`node <cookbook skill folder>/scripts/codex-start-check.mjs ${String(repo).split("/").pop()} <this folder>\`; stop on exit code 1.`;
+export const SPINE_LANDING_LINE = "Landing: Spine Change (`spine bridge submit --wait` + `spine bridge sync --push-mirror --mirror-branch spine-mirror/main`); never `gh pr create` or push to GitHub `main` unless the owner explicitly requests a backup PR.";
 export function planLaunch({ fit, decision, gemini: gemInfo = null, codex: codexInfo = null, provider = "claude", repo, base = WORKTREE.baseRef, claudeOnly = false, noCodex = false }) {
   if (!FITS.includes(fit)) return { action: "error", why: `--fit is one of ${FITS.join(", ")}` };
   if (!REPO.test(String(repo))) return { action: "error", why: "--repo is TOKYO-BEANS/<name>: a job no repository of ours owns is answered in the intake chat" };
@@ -144,7 +173,7 @@ export function planLaunch({ fit, decision, gemini: gemInfo = null, codex: codex
           workspaceStrategy,
           relay: null,
           startCheck: true,
-          brief: [...head, fitLine(fit, readyPeer.target.label, null), startCheckLine(repo)],
+          brief: [...head, fitLine(fit, readyPeer.target.label, null), startCheckLine(repo), SPINE_LANDING_LINE],
           why: `Claude usage unknown; ${readyPeer.target.label} has fresh capacity for our own repository`,
         };
       }
@@ -161,13 +190,13 @@ export function planLaunch({ fit, decision, gemini: gemInfo = null, codex: codex
     // The new chat keeps this chat's model: from an intake that is not Claude it is not Claude
     // either, and no hook checks that start, so the brief does.
     const other = provider === "other";
-    return { action: "launch", fit, modelSelection: null, workspaceStrategy, relay: null, startCheck: other, brief: [...head, fitLine(fit, "this chat's model (budget unknown)", null), ...(other ? [startCheckLine(repo)] : [])], why: "model budget unknown: the launch names no model, so the new chat keeps this chat's" };
+    return { action: "launch", fit, modelSelection: null, workspaceStrategy, relay: null, startCheck: other, brief: [...head, fitLine(fit, "this chat's model (budget unknown)", null), ...(other ? [startCheckLine(repo)] : []), SPINE_LANDING_LINE], why: "model budget unknown: the launch names no model, so the new chat keeps this chat's" };
   }
   const by = isObject(decision.byFit) ? decision.byFit : {};
   if (claudeOnly) {
     const only = by[fit] && family(by[fit]) === "claude" ? by[fit] : null;
     if (!only) return waiting({ fit, decision, why: "Claude has no capacity now and this job must not run on Gemini or Codex: say so and when" });
-    return { action: "launch", fit, modelSelection: selection(only), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, only.label, null)], why: decision.why ?? "" };
+    return { action: "launch", fit, modelSelection: selection(only), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, only.label, null), SPINE_LANDING_LINE], why: decision.why ?? "" };
   }
   const rawTarget = by[fit] ?? null;
   const target = noCodex && rawTarget && family(rawTarget) === "codex" ? (by.standard && family(by.standard) === "claude" ? by.standard : null) : rawTarget;
@@ -175,11 +204,11 @@ export function planLaunch({ fit, decision, gemini: gemInfo = null, codex: codex
   if (provider === "claude") {
     if (!nonClaudePeer) {
       if (!target) return waiting({ fit, decision, noCodex, why: "Claude has no capacity now, and a Claude chat cannot start Gemini or Codex in another project (the start gate): say so and when" });
-      return { action: "launch", fit, modelSelection: selection(target), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, target.label, null)], why: decision.why ?? "" };
+      return { action: "launch", fit, modelSelection: selection(target), workspaceStrategy, relay: null, startCheck: false, brief: [...head, fitLine(fit, target.label, null), SPINE_LANDING_LINE], why: decision.why ?? "" };
     }
     const carrier = by.standard ?? null;
     if (!carrier) return waiting({ fit, decision, noCodex, why: `${fit === "astra" ? "an astra" : `a ${fit}`} job from a Claude intake needs one Opus step to hand over, and Claude has no capacity now` });
-    return { action: "launch", fit, modelSelection: selection(carrier), workspaceStrategy, relay: selection(target), startCheck: false, brief: [...head, fitLine(fit, carrier.label, target.label)], why: `${target.label} fits; an Opus chat in the owning checkout hands over there, where the start check runs` };
+    return { action: "launch", fit, modelSelection: selection(carrier), workspaceStrategy, relay: selection(target), startCheck: false, brief: [...head, fitLine(fit, carrier.label, target.label), SPINE_LANDING_LINE], why: `${target.label} fits; an Opus chat in the owning checkout hands over there, where the start check runs` };
   }
   // Claude drained while Gemini/Codex has capacity (recipes/model-budget.md, failover): our own
   // repository's job runs on the best available peer whatever its fit. `repo` is TOKYO-BEANS/* by the check above.
@@ -190,7 +219,7 @@ export function planLaunch({ fit, decision, gemini: gemInfo = null, codex: codex
   if (!runs) return waiting({ fit, decision, anyModel: true, noCodex, why: noCodex ? "Claude and Gemini have no capacity now and this job must not run on Codex" : "no model has capacity for this fit now" });
   // A chat that is not Claude starts Gemini/Codex itself; no hook checks that start, so the brief does.
   const direct = family(runs) !== "claude";
-  return { action: "launch", fit, modelSelection: selection(runs), workspaceStrategy, relay: null, startCheck: direct, brief: [...head, fitLine(fit, runs.label, null), ...(direct ? [startCheckLine(repo)] : [])], why: target ? (decision.why ?? "") : `Claude has no capacity now: failover to ${runs.label} for our own repository` };
+  return { action: "launch", fit, modelSelection: selection(runs), workspaceStrategy, relay: null, startCheck: direct, brief: [...head, fitLine(fit, runs.label, null), ...(direct ? [startCheckLine(repo)] : []), SPINE_LANDING_LINE], why: target ? (decision.why ?? "") : `Claude has no capacity now: failover to ${runs.label} for our own repository` };
 }
 
 // A chat the owner started inside a project that owns the job: stay unless the model clearly
@@ -314,7 +343,7 @@ export const INBOX_TEXT = [
   "",
   "- Do NOT do the job in this chat, and change no file here.",
   "- Load the `cookbook` skill and read its `recipes/intake.md` now; follow it step by step.",
-  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; astra for hard own-repo coding, refactors, migrations, visual/web builds, or persistent runs; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini/Codex must not run it — for scripted stack-updates vetting pass `--no-codex` and omit `--claude-only` so non-Claude intake or project chats fail over to Gemini when Claude is spent and never route vetting to Codex; a Claude intake chat still waits because the start gate restricts cross-project peer starts), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project, give the owner its link, settle this chat.",
+  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; astra for hard own-repo coding, refactors, migrations, visual/web builds, or persistent runs; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini/Codex must not run it — for scripted stack-updates vetting pass `--no-codex` and omit `--claude-only` so non-Claude intake or project chats fail over to Gemini when Claude is spent and never route vetting to Codex; a Claude intake chat still waits because the start gate restricts cross-project peer starts), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project (using the printed `workspaceStrategy`, which prefers `origin/spine-mirror/main` when present, and Spine Change landing via `spine bridge submit --wait` + `spine-mirror/main` rather than GitHub PRs), give the owner its link, settle this chat.",
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");
@@ -342,7 +371,7 @@ const flag = (argv, name) => {
   return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined;
 };
 
-export async function run({ argv, env = process.env, now = Date.now(), usage = readUsage, stdin = () => readFileSync(0, "utf8"), home = homedir() }) {
+export async function run({ argv, env = process.env, now = Date.now(), usage = readUsage, stdin = () => readFileSync(0, "utf8"), home = homedir(), resolveBase = resolveDefaultBase }) {
   const [cmd] = argv;
   if (cmd === "plan") {
     const fit = flag(argv, "--fit");
@@ -356,11 +385,13 @@ export async function run({ argv, env = process.env, now = Date.now(), usage = r
     // A chat that is not Claude and leaves --provider out would be planned as Claude: its start
     // check or its Claude-only wait would go missing. So the launch plan never guesses it.
     const blind = !argv.includes("--here") && flag(argv, "--provider") === undefined;
+    const repo = flag(argv, "--repo");
+    const base = flag(argv, "--base") ?? resolveBase(repo, { home, repoDir: flag(argv, "--repo-dir") });
     const plan = blind
       ? { action: "error", why: "--provider is required: claude, or other when this chat is Gemini or Codex" }
       : argv.includes("--here")
       ? planHere({ fit, decision, model: flag(argv, "--model"), claudeOnly: argv.includes("--claude-only"), noCodex: argv.includes("--no-codex") })
-      : planLaunch({ fit, decision, gemini: gemInfo, codex: codexInfo, provider: flag(argv, "--provider"), repo: flag(argv, "--repo"), base: flag(argv, "--base") ?? WORKTREE.baseRef, claudeOnly: argv.includes("--claude-only"), noCodex: argv.includes("--no-codex") });
+      : planLaunch({ fit, decision, gemini: gemInfo, codex: codexInfo, provider: flag(argv, "--provider"), repo, base, claudeOnly: argv.includes("--claude-only"), noCodex: argv.includes("--no-codex") });
     return { code: plan.action === "error" || plan.action === "wait" ? 1 : 0, out: JSON.stringify(plan) };
   }
   if (cmd === "attachments") {

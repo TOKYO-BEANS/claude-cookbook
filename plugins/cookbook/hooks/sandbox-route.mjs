@@ -45,6 +45,12 @@ try {
           home,
           windows,
           script: resolve(here, "../skills/cookbook/scripts/sandbox-run.mjs").replace(/\\/g, "/"),
+          spineScript: [
+            process.env.SPINE_SANDBOX_SCRIPT,
+            join(home, "work", "spine", "bin", "spine-sandbox.mjs"),
+            join(home, "Desktop", "spine", "bin", "spine-sandbox.mjs"),
+            "/home/agent/work/spine/bin/spine-sandbox.mjs",
+          ].find((p) => p && existsSync(p))?.replace(/\\/g, "/") ?? "/home/agent/work/spine/bin/spine-sandbox.mjs",
           repo: await repoReader(),
           load: await loadReader(),
         },

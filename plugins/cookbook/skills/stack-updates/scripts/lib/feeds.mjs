@@ -179,17 +179,34 @@ async function headCommit(gh, repo, { sha, path }) {
 }
 
 // Where a marketplace plugin lives: { repo, dir, ref, sha, entry }.
+// For TOKYO-BEANS/claude-cookbook, prefer spine-mirror/main (falling back to default branch main
+// on 404) so stack-updates tracks Spine-landed Cookbook commits.
+const COOKBOOK_REPO = "tokyo-beans/claude-cookbook";
+const SPINE_MIRROR_REF = "spine-mirror/main";
 async function marketplaceLocation(feed, { gh }) {
   const repo = needRepo(feed.repository);
   if (typeof feed.plugin !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(feed.plugin)) throw new Error("A marketplace feed needs a plugin name");
-  const market = JSON.parse(await ghFile(gh, repo, ".claude-plugin/marketplace.json"));
+  let marketRef = null;
+  let marketText;
+  if (repo.toLowerCase() === COOKBOOK_REPO) {
+    try {
+      marketText = await ghFile(gh, repo, ".claude-plugin/marketplace.json", SPINE_MIRROR_REF);
+      marketRef = SPINE_MIRROR_REF;
+    } catch (e) {
+      if (e?.notFound !== true) throw e;
+      marketText = await ghFile(gh, repo, ".claude-plugin/marketplace.json");
+    }
+  } else {
+    marketText = await ghFile(gh, repo, ".claude-plugin/marketplace.json");
+  }
+  const market = JSON.parse(marketText);
   const entry = Array.isArray(market?.plugins) ? market.plugins.find((p) => isObject(p) && p.name === feed.plugin) : null;
   if (!entry) throw new Error("The marketplace does not list that plugin");
   const s = entry.source;
   if (typeof s === "string") {
     if (!s.startsWith("./")) throw new Error("Unsupported plugin source");
     const dir = s.slice(2).replace(/\/+$/, "");
-    return { repo, dir: needPath(dir), ref: null, sha: null, entry };
+    return { repo, dir: needPath(dir), ref: marketRef, sha: null, entry };
   }
   if (!isObject(s)) throw new Error("Unsupported plugin source");
   const named = s.source === "github" ? s.repo : /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(String(s.url ?? ""))?.[1];

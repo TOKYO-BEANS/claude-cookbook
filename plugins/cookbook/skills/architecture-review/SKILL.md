@@ -30,15 +30,15 @@ Use these exact words in walker's brief & report. Never drift into "component", 
 
 1. **Scope by hot spots** (deepening pays back where code keeps changing): `git log -150 --name-only --format=` (~150 commits) -> per-file counts, hot-file line counts, & co-change counts (2 hot files in same commit). No clear hot spot -> widen stretch. Owner named area -> scope to it, count gives its numbers.
 2. **Read project notes** (instruction files, handoff, decision log) if present. Use project domain words. Candidate opposing recorded decision: report only when friction is real & name decision.
-3. **One walk via fresh-context reader** (`cookbook:review` subagent, read-only + Graphify). Brief:
+3. **One walk via fresh-context reader** (`cookbook:review` subagent, read-only + local `graphifyy`). Brief:
    - repo path, commit, hot spots + numbers
    - `## Vocabulary` above, word for word
    - questions: 1 concept bouncing across many small modules; shallow modules; duplicated knowledge ("keep these in step" comments); functions pulled out for tests while bugs hide in how they are called; untested or tested only past interface
    - never read `.env*`, `.dev.vars*`, cred stores
-   - **run nothing** (no tests, scanners, installs). Git read cmds, file reads, Graphify only. Compare Graphify indexed commit w/ checkout first; no/stale index -> read files instead
+   - **run nothing** (no tests, scanners, installs). Git read cmds, file reads, & local `graphifyy --code-only` (`graphify-out/graph.json`, no hosted Graphify Pro MCP) only. Compare graph commit w/ checkout first; missing/stale graph -> read files instead
    - return: candidates (step 6's 6 parts), what 3 checks cleared, unread files
 4. **Verify every number yourself** before reporting: 1 main-chat count/read per line count, copy count, call-site count, & "N of M commits". Could not check -> report as not checked.
-5. **Check open PRs** (`gh pr list` + files) before naming first candidate. Candidate whose files an open PR changes is not first (name PR). All candidates affected -> say so & name no first one.
+5. **Check active Spine Changes & open backup PRs** (board claims / Spine Changes + `gh pr list` if backup PRs exist) before naming first candidate. Candidate whose files an active Change/PR touches is not first (name it). All candidates affected -> say so & name no first one.
 6. **Report in chat** (no file/web page):
    - scope: commit, history stretch, hot spots + numbers
    - candidates, strongest first, 6 parts each: **files**; **problem**; **change** (plain words, no interface design yet); **what it makes easier** (leverage, locality, test impact); **risk** (name module deps: pure in-process safest to deepen, local stand-in dep next, network service needs seam w/ 2 adapters); **strength** (`strong` | `worth exploring` | `speculative`)

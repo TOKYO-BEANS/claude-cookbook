@@ -1,7 +1,7 @@
 // pr-text's size line: the same rules and words as the Stack Atlas AI review's comment (standard v35).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { leftOutKind, lineCounts, main, parseNumstat, sizeLine } from "../plugins/cookbook/skills/pr-text/meaningful-lines.mjs";
+import { defaultBase, leftOutKind, lineCounts, main, parseNumstat, sizeLine } from "../plugins/cookbook/skills/pr-text/meaningful-lines.mjs";
 
 test("leftOutKind: tests, lock files, fixtures and generated files; the rest counts", () => {
   const cases = {
@@ -56,4 +56,36 @@ test("main compares base...HEAD and refuses a second argument or an option", () 
   assert.equal(calls.length, 1);
   assert.equal(calls[0].at(-1), "origin/main...HEAD");
   assert.deepEqual(lines, ["Meaningful lines: +1 / -0 in 1 file. All lines: +1 / -0 in 1 file."]);
+});
+
+test("defaultBase prefers origin/spine-mirror/main when present and not behind origin/HEAD", () => {
+  const shaA = "a".repeat(40);
+  const shaB = "b".repeat(40);
+  // Ahead of origin/HEAD
+  assert.equal(
+    defaultBase((args) => {
+      if (args.includes("refs/remotes/origin/spine-mirror/main^{commit}")) return `${shaB}\n`;
+      if (args.includes("origin/HEAD^{commit}")) return `${shaA}\n`;
+      if (args[0] === "merge-base") throw new Error("not ancestor");
+      throw new Error("unexpected");
+    }),
+    "origin/spine-mirror/main",
+  );
+  // Behind origin/HEAD -> fallback origin/HEAD
+  assert.equal(
+    defaultBase((args) => {
+      if (args.includes("refs/remotes/origin/spine-mirror/main^{commit}")) return `${shaA}\n`;
+      if (args.includes("origin/HEAD^{commit}")) return `${shaB}\n`;
+      if (args[0] === "merge-base") return "";
+      throw new Error("unexpected");
+    }),
+    "origin/HEAD",
+  );
+  // Absent -> fallback origin/HEAD
+  assert.equal(
+    defaultBase(() => {
+      throw new Error("no ref");
+    }),
+    "origin/HEAD",
+  );
 });

@@ -1,6 +1,6 @@
 # The weekly quality fix
 
-Weekly scheduled run per active product: find 1 small user-noticeable problem (rough edge, slow step, confusing label, missing tooltip, broken detail), fix via normal PR merging only under usual checks, & report fix. Small fixes count as much as features. Owner's yes: 27 November 2026 (design-interview lesson: 1 small quality fix every week). Uses plan tokens every week. NEVER use API usage.
+Weekly scheduled run per active product: find 1 small user-noticeable problem (rough edge, slow step, confusing label, missing tooltip, broken detail), fix via Spine Change (`spine bridge submit --wait` + `spine-mirror/main`; explicit backup PR only when requested) landing only under usual checks, & report fix. Small fixes count as much as features. Owner's yes: 27 November 2026 (design-interview lesson: 1 small quality fix every week). Uses plan tokens every week. NEVER use API usage.
 
 ## The runs
 
@@ -21,21 +21,21 @@ Weekly scheduled run per active product: find 1 small user-noticeable problem (r
 ## What a run does
 
 1. Load `cookbook` skill. Read repo's `CLAUDE.md` or `AGENTS.md` & handoff in full (stricter repo rules win over this page).
-2. Branch `quality/<date>` from fresh `origin/<default branch>`. Dirty checkout w/ non-run changes -> leave alone, stop, & report.
+2. Branch `quality/<date>` from fresh `origin/spine-mirror/main` (fallback `origin/<default branch>`). Dirty checkout w/ non-run changes -> leave alone, stop, & report.
 3. **One open at a time:**
-   - Last week's quality PR still open -> finish it (checks, review answers, merge where stops below allow) instead of starting another.
-   - Held for visual check or person's approval -> leave open (NO merge, NO second question), say still waiting, & settle.
-   - Owner answered `"not now"` OR held 4 Tuesdays w/o answer -> close PR w/ comment explaining why, then continue to step 4.
+   - Last week's quality Change (or open backup PR) still pending -> finish it (checks, review answers, land where stops below allow) instead of starting another.
+   - Held for visual check or person's approval -> leave pending (NO landing, NO second question), say still waiting, & settle.
+   - Owner answered `"not now"` OR held 4 Tuesdays w/o answer -> abandon Change / close backup PR w/ note explaining why, then continue to step 4.
 4. **Find 1 user-noticeable problem:** Check running product/public pages, texts & labels, slow/confusing steps, handoff's outstanding lows, open issues, deferred low review findings. Pick smallest w/ clear fix: few files, no new dependency, no new design, nothing user must relearn. Prove first (screenshot, timing, or failing test).
-5. **Fix & ship:** Test-first where test fits -> run project checks -> open PR (`pr-text`) w/ project's required handoff entry -> merge via `sa-release` `merge: true` under merge condition ([ci-releases.md](ci-releases.md)) -> deploy per project method -> run release check immediately. Failed release check -> roll back first, then fix via new PR.
-6. **Report & settle:** Summarize in a few lines (problem as user saw it, change, PR, release log), then call `t3_thread_organize` `settle` as last call.
+5. **Fix & ship:** Test-first where test fits -> run project checks in Spine's USD 0 sandbox (`spine-sandbox.mjs --push <dir>`) -> land via Spine Change (`spine bridge submit --wait` + `bridge sync --push-mirror --mirror-branch spine-mirror/main`, w/ `pr-text` summary & project handoff entry) under usual checks ([ci-releases.md](ci-releases.md)) -> deploy per project method -> run release check immediately. Failed release check -> roll back first, then fix via new Change.
+6. **Report & settle:** Summarize in a few lines (problem as user saw it, change, Spine Change ID / mirror SHA, release log), then call `t3_thread_organize` `settle` as last call.
 
 ## The stops
 
 - **No clear fix -> stop:** Say `"No clear fix this week"` + what was looked at, then settle. NEVER guess, do broad clean-up, or add a second fix.
 - **Customer-visible change on live site:** Merges & releases ONLY when site's visual check passed AND check is recorded in project `CLAUDE.md` w/ owner's yes ([visual-check.md](visual-check.md)). Otherwise—and for anything project rules require a person to approve (new texts, designs)—leave PR open & ask owner once via question dialog w/ `"not now"` option ([owner-questions.md](owner-questions.md)).
 - **NEVER change in this run:**
-  - CI & secret-bearing files: `.depot/**`, `.github/workflows/**`
+  - CI & secret-bearing files: `.spine/**`, `.depot/**`, `.github/workflows/**`
   - Rule & instruction files: `CLAUDE.md`, `AGENTS.md`, `.stack-atlas.json`, `.ai-fix-protected`, rulesets
   - Other standard files: `.github/dependabot.yml`
   - Scanner suppressions: `.gitleaks.toml`, `.gitleaksignore`, `.semgrepignore`, `gitleaks:allow` or `nosemgrep` comments

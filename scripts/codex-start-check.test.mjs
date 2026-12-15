@@ -95,7 +95,7 @@ const spawnNodeAsync = (args, { cwd, input, env } = {}) =>
 const immutableTemplates = new Set();
 const templateTreeCache = new Map();
 const templateBlobCache = new Map();
-function github({ sha, origin, main = MAIN, headStatus = 0, mainStatus = 0, treeStatus = 0, blobStatus = 0, tree } = {}) {
+function github({ sha, mirrorSha = null, origin, main = MAIN, mainMirror = null, compare = {}, headStatus = 0, mainStatus = 0, treeStatus = 0, blobStatus = 0, tree } = {}) {
   const calls = [];
   const fn = (args) => {
     calls.push(args);
@@ -104,7 +104,21 @@ function github({ sha, origin, main = MAIN, headStatus = 0, mainStatus = 0, tree
     const from = origin ?? tmplDir;
     const isTemplate = immutableTemplates.has(from);
     const path = args[1];
+    if (path.endsWith("/commits/spine-mirror/main")) {
+      if (path === "repos/TOKYO-BEANS/claude-cookbook/commits/spine-mirror/main" && mainMirror !== null && calls.some((c) => c[1].includes("/git/trees/"))) {
+        return { status: 0, stdout: Buffer.from(`${mainMirror}\n`) };
+      }
+      if (mirrorSha !== null && !calls.some((c) => c[1].includes("/git/trees/"))) {
+        return { status: 0, stdout: Buffer.from(`${mirrorSha}\n`) };
+      }
+      return { status: 1, stdout: Buffer.from("") };
+    }
     if (path.endsWith("/commits/HEAD")) return { status: headStatus, stdout: Buffer.from(`${sha}\n`) };
+    if (path.includes("/compare/")) {
+      const pair = /\/compare\/([0-9a-f]{40}\.\.\.[0-9a-f]{40})$/.exec(path)?.[1];
+      const status = pair ? compare[pair] : undefined;
+      return status ? { status: 0, stdout: Buffer.from(`${status}\n`) } : { status: 1, stdout: Buffer.from("") };
+    }
     if (path.includes("/git/trees/")) {
       if (tree !== undefined) return { status: treeStatus, stdout: Buffer.from(tree) };
       const oid = /\/git\/trees\/([0-9a-f]{40})\?recursive=1$/.exec(path)[1];
@@ -169,7 +183,8 @@ test("TOKYO-BEANS/<name>, in any case, checks the same repository as <name>; any
   for (const repo of ["TOKYO-BEANS/claude-cookbook", "Tokyo-Beans/claude-cookbook"]) {
     const hub = github({ sha: s.sha });
     assert.equal(checkStart({ repo, checkout: s.checkout, home: s.home, gh: hub }).start, true, repo);
-    assert.deepEqual(hub.calls[0], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/HEAD", "--jq", ".sha", "--hostname", "github.com"]);
+    assert.deepEqual(hub.calls[0], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/spine-mirror/main", "--jq", ".sha", "--hostname", "github.com"]);
+    assert.deepEqual(hub.calls[1], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/HEAD", "--jq", ".sha", "--hostname", "github.com"]);
   }
   for (const repo of ["TOKYO-BEANS/", "TOKYO-BEANS/a/b", "TOKYO-BEANS/..", "TOKYO-BEANS/--jq", "other/claude-cookbook", "TOKYO-BEANS//claude-cookbook"]) {
     const hub = github({ sha: s.sha });
@@ -182,20 +197,74 @@ test("GitHub is asked for the head, its whole tree and each instruction file, th
   const s = scene(t);
   const hub = github({ sha: s.sha });
   assert.equal(checkStart({ repo: "claude-cookbook", checkout: s.checkout, home: s.home, gh: hub }).start, true);
-  assert.deepEqual(hub.calls[0], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/HEAD", "--jq", ".sha", "--hostname", "github.com"]);
+  assert.deepEqual(hub.calls[0], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/spine-mirror/main", "--jq", ".sha", "--hostname", "github.com"]);
+  assert.deepEqual(hub.calls[1], ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/HEAD", "--jq", ".sha", "--hostname", "github.com"]);
   for (const call of hub.calls) {
     assert.equal(call[0], "api");
     assert.deepEqual(call.slice(-2), ["--hostname", "github.com"], "the host is fixed, whatever GH_HOST says");
   }
   assert.deepEqual(hub.calls.map((c) => c[1].replace(/[0-9a-f]{40}/, "<id>")), [
+    "repos/TOKYO-BEANS/claude-cookbook/commits/spine-mirror/main",
     "repos/TOKYO-BEANS/claude-cookbook/commits/HEAD",
     "repos/TOKYO-BEANS/claude-cookbook/git/trees/<id>?recursive=1",
     "repos/TOKYO-BEANS/claude-cookbook/git/blobs/<id>",
     "repos/TOKYO-BEANS/claude-cookbook/git/blobs/<id>",
     "repos/TOKYO-BEANS/claude-cookbook/git/blobs/<id>",
+    "repos/TOKYO-BEANS/claude-cookbook/commits/spine-mirror/main",
     "repos/TOKYO-BEANS/claude-cookbook/commits/main",
   ]);
   assert.deepEqual(hub.calls.at(-1), ["api", "repos/TOKYO-BEANS/claude-cookbook/commits/main", "--jq", ".sha", "--hostname", "github.com"]);
+});
+
+test("spine-mirror/main is preferred when present and not behind HEAD, and falls back to HEAD when behind", (t) => {
+  const s = scene(t);
+  // Add a newer Spine-landed commit changing CLAUDE.md and present in the local checkout.
+  const baseSha = s.sha;
+  put(s.checkout, "CLAUDE.md", "root claude\nspine-primary rule\n");
+  git(s.checkout, "commit", "-q", "-am", "spine commit");
+  const spineSha = git(s.checkout, "rev-parse", "HEAD");
+  const mirrorCookbook = "f00d00".padEnd(40, "9");
+  cloneAt(s.home, mirrorCookbook);
+
+  // 1. spine-mirror/main ahead of HEAD -> passes against spine-mirror/main (and cookbook matches spine-mirror/main).
+  const ahead = checkStart({
+    repo: "claude-cookbook",
+    checkout: s.checkout,
+    home: s.home,
+    gh: github({
+      sha: baseSha,
+      mirrorSha: spineSha,
+      origin: s.checkout,
+      main: MAIN,
+      mainMirror: mirrorCookbook,
+      compare: {
+        [`${baseSha}...${spineSha}`]: "ahead",
+        [`${MAIN}...${mirrorCookbook}`]: "ahead",
+      },
+    }),
+  });
+  assert.deepEqual({ start: ahead.start, cookbook: ahead.cookbook }, { start: true, cookbook: "same" });
+  assert.equal(exitCode(ahead), 0);
+
+  // 2. spine-mirror/main behind HEAD -> falls back to HEAD (baseSha), so disk CLAUDE.md differs from HEAD -> refused.
+  const behind = checkStart({
+    repo: "claude-cookbook",
+    checkout: s.checkout,
+    home: s.home,
+    gh: github({
+      sha: baseSha,
+      mirrorSha: spineSha,
+      origin: s.checkout,
+      compare: { [`${baseSha}...${spineSha}`]: "behind" },
+    }),
+  });
+  refused(behind, "differs");
+
+  // 3. spine-mirror/main identical to HEAD -> no compare call needed.
+  const identicalHub = github({ sha: spineSha, mirrorSha: spineSha, origin: s.checkout, main: mirrorCookbook, mainMirror: mirrorCookbook });
+  const identical = checkStart({ repo: "claude-cookbook", checkout: s.checkout, home: s.home, gh: identicalHub });
+  assert.deepEqual({ start: identical.start, cookbook: identical.cookbook }, { start: true, cookbook: "same" });
+  assert.equal(identicalHub.calls.some((c) => c[1].includes("/compare/")), false);
 });
 
 test("run passes arguments as they are: no shell reads them", () => {

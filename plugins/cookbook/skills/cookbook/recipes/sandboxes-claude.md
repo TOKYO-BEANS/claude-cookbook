@@ -1,6 +1,6 @@
 # Claude jobs in Depot sandboxes
 
-Standing rule since 27 Nov 2026 (owner dialog, laptop-memory chat: put Claude subscription token on Depot, use Opus 5.5 high; replaces 20 Nov "Claude jobs: not on Depot"). Why: laptop RAM—local session uses ~320 MB + servers vs 2 local Node procs (larger 83 MB) during sandbox run.
+**Warm backup only under Spine-primary (until owner Stop #1 decision, review 17 Dec 2026):** prefer Spine server T3 threads ([spine-roundtrip](spine-roundtrip.md)) & Spine's USD 0 local rootless sandbox ([sandboxes](sandboxes.md)) for everyday `TOKYO-BEANS/*` work. Standing rule since 27 Nov 2026 (owner dialog, laptop-memory chat: put Claude subscription token on Depot, use Opus 5.5 high; replaces 20 Nov "Claude jobs: not on Depot"). Why: laptop RAM—local session uses ~320 MB + servers vs 2 local Node procs (larger 83 MB) during sandbox run.
 
 - **Goes to Depot:** long/self-contained Claude job otherwise given to local subagent or `claude -p` (change in our own repo, review, batch).
 - **Stays local:** needs this PC (key store, display, apps), MCP server, customer data, or any outside code (why: token is readable in sandbox).
