@@ -345,16 +345,15 @@ const lowerBound = (v) => stable(v) ?? (/^v?(\d+\.\d+\.\d+)\.[0-9A-Za-z.]+$/.exe
 function pickPrefix(entries, lo, hi) {
   if (entries.length === 0) return "";
   const prefixes = new Set(entries.map((e) => e.prefix));
-  if (hi) {
-    const hiPrefixes = new Set(entries.filter((e) => compare(e.version, hi) === 0).map((e) => e.prefix));
-    if (hiPrefixes.size === 1) return [...hiPrefixes][0];
-    if (hiPrefixes.size > 1) throw new Error("Ambiguous release tag prefixes");
+  const hiPrefixes = hi ? new Set(entries.filter((e) => compare(e.version, hi) === 0).map((e) => e.prefix)) : new Set();
+  const loPrefixes = lo ? new Set(entries.filter((e) => compare(e.version, lo) === 0).map((e) => e.prefix)) : new Set();
+  if (hiPrefixes.size > 1 || loPrefixes.size > 1) throw new Error("Ambiguous release tag prefixes");
+  if (hiPrefixes.size === 1) {
+    const picked = [...hiPrefixes][0];
+    if (loPrefixes.size === 1 && !loPrefixes.has(picked)) throw new Error("Ambiguous release tag prefixes");
+    return picked;
   }
-  if (lo) {
-    const loPrefixes = new Set(entries.filter((e) => compare(e.version, lo) === 0).map((e) => e.prefix));
-    if (loPrefixes.size === 1) return [...loPrefixes][0];
-    if (loPrefixes.size > 1) throw new Error("Ambiguous release tag prefixes");
-  }
+  if (loPrefixes.size === 1) return [...loPrefixes][0];
   if (prefixes.size === 1 && prefixes.has("")) return "";
   throw new Error("Ambiguous release tag prefixes");
 }

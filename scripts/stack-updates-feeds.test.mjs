@@ -343,6 +343,16 @@ test("releases: component-prefixed stable tags (rust-v0.177.4), slim jq projecti
   assert.equal(ambigNotes.text, "");
   assert.equal(ambigNotes.error, "Ambiguous release tag prefixes");
   assert.equal(ambigNotes.whole, undefined);
+  // Conflicting prefixes between `from` and `to` (e.g. plain v1.0.0 -> sdk-v1.1.0 or prefix migration) fails closed.
+  const conflict = [
+    { tag_name: "sdk-v1.1.0", draft: false, prerelease: false, body: "Clean SDK notes." },
+    { tag_name: "v1.0.1", draft: false, prerelease: false, body: "BREAKING: removed flag." },
+    { tag_name: "v1.0.0", draft: false, prerelease: false, body: "Initial." },
+  ];
+  const conflictNotes = await releaseNotes({ kind: "github", repository: "o/r" }, "1.0.0", "1.1.0", deps({ gh: { "api repos/o/r/releases?per_page=30": JSON.stringify(conflict) } }));
+  assert.equal(conflictNotes.text, "");
+  assert.equal(conflictNotes.error, "Ambiguous release tag prefixes");
+  assert.equal(conflictNotes.whole, undefined);
   // Truncated and timed-out gh runs report clear causes instead of "exit null".
   const trunc = await releaseNotes({ kind: "github", repository: "o/r" }, "1.0.0", "1.1.0", { fetcher: fakeFetcher(), gh: async () => ({ code: null, stdout: "", stderr: "", truncated: true }) });
   assert.deepEqual(trunc, { text: "", error: "Response exceeded the size limit" });
