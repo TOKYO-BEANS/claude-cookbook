@@ -16,6 +16,10 @@ import { CHANGELOG_HOSTS } from "./tables.mjs";
 
 export const RESPONSE_LIMIT = 1_500_000; // bytes per HTTP response or gh answer
 export const TEXT_LIMIT = 12_000; // characters of release text per change
+// Project GitHub release arrays to only the 5 fields releasesText uses, stripping
+// assets/author/reactions metadata so multi-hundred-asset repos (codex, mise, uv, trivy,
+// jupyterlab, etc.) stay well under RESPONSE_LIMIT instead of truncating with exit null.
+export const RELEASES_JQ = 'if type == "array" then [.[] | {tag_name, draft, prerelease, published_at, body}] else . end';
 
 const TIMEOUT_MS = 10_000;
 const AGENT = "cookbook-stack-updates/1";
@@ -86,11 +90,14 @@ async function httpText(fetcher, url, accept) {
 }
 const httpJson = async (fetcher, url) => JSON.parse(await httpText(fetcher, url, "application/json"));
 
-// `gh api <endpoint>`; the endpoint is built only from validated parts. A failure
-// whose message says HTTP 404 (gh prints "gh: Not Found (HTTP 404)") carries
-// `notFound: true`; every other failure (a rate limit, a timeout, a 5xx) does not.
-async function ghJson(gh, endpoint) {
-  const { code, stdout, stderr } = await gh(["api", endpoint]);
+// `gh api <endpoint>` (with optional `--jq <filter>`); the endpoint is built only from
+// validated parts. A failure whose message says HTTP 404 (gh prints "gh: Not Found (HTTP 404)")
+// carries `notFound: true`; every other failure (a rate limit, a timeout, a size cap, a 5xx) does not.
+async function ghJson(gh, endpoint, jq = null) {
+  const args = jq ? ["api", endpoint, "--jq", jq] : ["api", endpoint];
+  const { code, stdout, stderr, truncated, timedOut } = await gh(args);
+  if (truncated) throw new Error("Response exceeded the size limit");
+  if (timedOut) throw new Error("gh api timed out");
   if (code !== 0) {
     const e = new Error(`gh api failed: ${String(stderr ?? "").trim().split("\n")[0].slice(0, 150) || `exit ${code}`}`);
     if (/\bHTTP 404\b/.test(String(stderr ?? ""))) e.notFound = true;
@@ -131,9 +138,23 @@ async function npmLatest(feed, { fetcher }) {
   return { ok: true, version, source: `https://www.npmjs.com/package/${feed.package}/v/${version}` };
 }
 
-// A GitHub release's tag -> a version. Git for Windows tags v<x.y.z>.windows.<n>.
+// A GitHub release's tag -> { prefix, version } (prefix "" for plain "1.2.3"/"v1.2.3",
+// or component name for "<prefix>-v<x.y.z>" like "rust-v0.177.4" on openai/codex).
+// Rejects dots and leading "v<digit>" in the prefix so malformed/prerelease tags like
+// "v1.0.0-rc1-v0.0.1" never parse as stable. Git for Windows tags v<x.y.z>.windows.<n>.
+const PREFIXED_STABLE = /^(?!v\d)([a-z][a-z0-9_-]*)-v(\d+\.\d+\.\d+)$/;
+const semverTagInfo = (tag) => {
+  const plain = stable(tag);
+  if (plain) return { prefix: "", version: plain };
+  const m = typeof tag === "string" ? PREFIXED_STABLE.exec(tag) : null;
+  return m ? { prefix: m[1], version: m[2] } : null;
+};
 const semverTag = (tag) => stable(tag);
 const windowsTag = (tag) => /^v(\d+\.\d+\.\d+)\.windows\.\d+$/.exec(tag)?.[1] ?? null;
+const windowsTagInfo = (tag) => {
+  const version = windowsTag(tag);
+  return version ? { prefix: "", version } : null;
+};
 
 async function githubLatest(repo, parse, { gh }) {
   const data = await ghJson(gh, `repos/${repo}/releases/latest`);
@@ -316,22 +337,47 @@ export async function readLatest(feed, { fetcher, gh, hosts } = {}) {
 // prerelease ("1.2.3-beta.1") gives null: its own stable release is newer.
 const lowerBound = (v) => stable(v) ?? (/^v?(\d+\.\d+\.\d+)\.[0-9A-Za-z.]+$/.exec(typeof v === "string" ? v : "")?.[1] ?? null);
 
+// Pick one component prefix family for a GitHub releases page so unrelated monorepo
+// subpackage tags (e.g. `sdk-v0.1.0` beside `rust-v0.177.4` or `v2.0.0`) never mix into
+// notes or falsely satisfy `reachesBack` (which controls `whole: true` for routine updates).
+// Throws when multiple families or an unmatched prefixed family cannot be attributed safely,
+// so `releaseNotes` returns `{ text: "", error }` (fail-closed) rather than `{ text: "", whole: true }`.
+function pickPrefix(entries, lo, hi) {
+  if (entries.length === 0) return "";
+  const prefixes = new Set(entries.map((e) => e.prefix));
+  const hiPrefixes = hi ? new Set(entries.filter((e) => compare(e.version, hi) === 0).map((e) => e.prefix)) : new Set();
+  const loPrefixes = lo ? new Set(entries.filter((e) => compare(e.version, lo) === 0).map((e) => e.prefix)) : new Set();
+  if (hiPrefixes.size > 1 || loPrefixes.size > 1) throw new Error("Ambiguous release tag prefixes");
+  if (hiPrefixes.size === 1) {
+    const picked = [...hiPrefixes][0];
+    if (loPrefixes.size === 1 && !loPrefixes.has(picked)) throw new Error("Ambiguous release tag prefixes");
+    return picked;
+  }
+  if (loPrefixes.size === 1) return [...loPrefixes][0];
+  if (prefixes.size === 1 && prefixes.has("")) return "";
+  throw new Error("Ambiguous release tag prefixes");
+}
+
 // Releases newer than `from` up to and including `to`, newest first.
-// `info.full` is set when the page of 30 was full and shows no release at or below
-// `from`: releases in the range may then be missing from it.
-async function releasesText(repo, parse, from, to, { gh }, info = {}) {
-  const list = await ghJson(gh, `repos/${repo}/releases?per_page=30`);
+// `info.full` is set when the page of 30 was full and shows no stable release in the
+// same prefix family at or below `from`: releases in the range may then be missing from it.
+async function releasesText(repo, parseInfo, from, to, { gh }, info = {}) {
+  const list = await ghJson(gh, `repos/${repo}/releases?per_page=30`, RELEASES_JQ);
   if (!Array.isArray(list)) throw new Error("Unexpected releases answer");
   const lo = lowerBound(from), hi = stable(to);
-  const reachesBack = Boolean(lo) && list.some((r) => {
-    const v = isObject(r) && typeof r.tag_name === "string" ? parse(r.tag_name) : null;
-    return Boolean(v) && compare(v, lo) <= 0;
-  });
-  info.full = list.length >= 30 && !reachesBack;
-  const picked = list
+  const stableEntries = list
     .filter((r) => isObject(r) && r.draft !== true && r.prerelease !== true && typeof r.tag_name === "string")
-    .map((r) => ({ r, version: parse(r.tag_name) }))
-    .filter(({ version }) => version && (!lo || compare(version, lo) > 0) && (!hi || compare(version, hi) <= 0))
+    .map((r) => {
+      const parsed = parseInfo(r.tag_name);
+      return parsed ? { r, prefix: parsed.prefix, version: parsed.version } : null;
+    })
+    .filter(Boolean);
+  const activePrefix = pickPrefix(stableEntries, lo, hi);
+  const scoped = stableEntries.filter((e) => e.prefix === activePrefix);
+  const reachesBack = Boolean(lo) && scoped.some(({ version }) => compare(version, lo) <= 0);
+  info.full = list.length >= 30 && !reachesBack;
+  const picked = scoped
+    .filter(({ version }) => (!lo || compare(version, lo) > 0) && (!hi || compare(version, hi) <= 0))
     .sort((a, b) => compare(b.version, a.version));
   return picked
     .map(({ r }) => `## ${r.tag_name}${typeof r.published_at === "string" ? ` (${r.published_at.slice(0, 10)})` : ""}\n${typeof r.body === "string" ? r.body.trim() : ""}`.trim())
@@ -371,9 +417,9 @@ export async function releaseNotes(feed, from, to, { fetcher, gh, hosts } = {}) 
     const info = {};
     switch (feed.kind) {
       case "github":
-        return notesOf(await releasesText(needRepo(feed.repository), semverTag, from, to, deps, info), info);
+        return notesOf(await releasesText(needRepo(feed.repository), semverTagInfo, from, to, deps, info), info);
       case "gitForWindows":
-        return notesOf(await releasesText("git-for-windows/git", windowsTag, from, to, deps, info), info);
+        return notesOf(await releasesText("git-for-windows/git", windowsTagInfo, from, to, deps, info), info);
       case "commit":
         return notesOf(await commitsText(needRepo(feed.repository), needPath(feed.path), from, to, deps), { subjects: true });
       case "marketplace": {

@@ -131,6 +131,13 @@ test("planHere: stay when the model fits or the budget names none; switch inside
   assert.equal(planHere({ fit: "hard", decision: decisionOf({ claude: true, fable: false, gemini: true }), model: M.opus.model }).action, "stay");
   assert.equal(planHere({ fit: "hard", decision: null, model: M.opus.model }).action, "stay");
   assert.equal(planHere({ fit: "hard", decision: decisionOf({ claude: false, fable: false, gemini: false }), model: M.opus.model }).action, "stay");
+  // Non-claudeOnly standard job (e.g. scripted stack-updates vetting) fails over to Gemini when Claude is spent.
+  const claudeSpent = decisionOf({ claude: false, fable: false, gemini: true });
+  const toGem = planHere({ fit: "standard", decision: claudeSpent, model: M.opus.model });
+  assert.deepEqual([toGem.action, toGem.modelSelection.model], ["takeover", M.gemini.model]);
+  assert.equal(planHere({ fit: "standard", decision: claudeSpent, model: M.gemini.model }).action, "stay");
+  const launchVet = planLaunch({ fit: "standard", decision: claudeSpent, provider: "other", repo: REPO });
+  assert.deepEqual([launchVet.action, launchVet.modelSelection.model, launchVet.startCheck], ["launch", M.gemini.model, true]);
   assert.equal(planHere({ fit: "hard", decision: all, model: "Not A Model" }).action, "error");
   assert.equal(planHere({ fit: "x", decision: all, model: M.opus.model }).action, "error");
   // Every state: a step never names a model outside the three, and a stay names none.
