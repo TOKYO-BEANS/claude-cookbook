@@ -1127,6 +1127,7 @@ function diffRgbaTwoScaleCore(before, after, options = {}) {
   if (
     sameSize &&
     canFastSkip &&
+    blockThreshold >= 0 &&
     (bRgba === aRgba ||
       Buffer.from(bRgba.buffer, bRgba.byteOffset, bRgba.byteLength).equals(
         Buffer.from(aRgba.buffer, aRgba.byteOffset, aRgba.byteLength),

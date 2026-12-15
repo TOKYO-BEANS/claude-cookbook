@@ -1080,7 +1080,7 @@ describe("visual-judge.mjs PNG diff, vertical tiling, and UI checklist v2 rules"
     const blockSizes = [1, 2, 3, 5, 8, 16, 32];
     const strongThresholds = [-1, 0, 12, 48, 255];
     const weakThresholds = [-1, 0, 4, 8, 255];
-    const blockThresholds = [0, 2, 6, 20];
+    const blockThresholds = [-1, 0, 2, 6, 20];
     const seenOffsets = new Set();
     for (let trial = 0; trial < 80; trial++) {
       const bw = 1 + ((diffRand() * 34) | 0);
