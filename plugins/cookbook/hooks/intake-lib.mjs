@@ -6,7 +6,7 @@
 // stand alone, the owner's own words among them. Every text is fixed: nothing a chat or the
 // owner wrote is repeated.
 import { fileURLToPath } from "node:url";
-import { BRIEF_PARTS, isIntakeDir, lintBrief } from "../skills/cookbook/scripts/intake.mjs";
+import { BRIEF_PARTS, OUTSIDE_NOTE, isIntakeDir, lintBrief } from "../skills/cookbook/scripts/intake.mjs";
 
 export const INTAKE = fileURLToPath(new URL("../skills/cookbook/scripts/intake.mjs", import.meta.url));
 export const RECIPE = fileURLToPath(new URL("../skills/cookbook/recipes/intake.md", import.meta.url));
@@ -17,12 +17,14 @@ export const INTAKE_NOTE = [
   `2. Judge the fit (neon default for everyday TOKYO-BEANS/* work; astra for hard own-repo coding/refactors/long runs; standard for Claude/ops/security/untrusted; hard for Fable) and run \`node "${INTAKE}" plan --fit <fit> --repo TOKYO-BEANS/<name> --provider claude\` (this hook runs in Claude chats only): it prints the model, the workspace and the brief's first lines.`,
   `3. Write the brief (the recipe's shape; the owner's words quoted as written), forward the attachments (\`node "${INTAKE}" attachments\`), launch with the printed \`modelSelection\` and \`workspaceStrategy\`.`,
   "4. Reply with the new chat's link, then settle this chat. A question no repository owns is answered here.",
+  OUTSIDE_NOTE,
 ].join("\n");
 
 export const FAST_NOTE = [
   "Intake fast path (the Cookbook, recipes/intake-fast-path.md): the owner picks no project and no model.",
   "This project owns the job and this chat's model fits it: work here, with no extra chat. Another repository owns it: launch it there and settle this chat.",
   `The model clearly misfits (a hard job on Opus/Neon, a routine one on Fable, everyday TOKYO-BEANS/* work on Claude, or a Claude-only/security job on Neon/Astra): \`node "${INTAKE}" plan --fit <standard|hard|neon|astra> --here --model <this chat's model id>\` names the one step.`,
+  OUTSIDE_NOTE,
 ].join("\n");
 
 const str = (v) => (typeof v === "string" ? v : "");

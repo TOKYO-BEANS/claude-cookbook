@@ -23,7 +23,7 @@ import {
   parseWakeTimestampMs,
   selectTeammate,
 } from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
-import { lintBrief, planLaunch } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
+import { lintBrief, planHere, planLaunch } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
 import {
   WINDOW_MS,
   candidates,
@@ -328,6 +328,18 @@ describe("fast-check property invariants", () => {
     for (const [branch, count] of Object.entries(cov)) {
       assert.ok(count > 0, `work-queue property branch "${branch}" had 0 hits`);
     }
+  });
+
+  // recipes/research.md: one outside action beyond reading invalidates the entire exception.
+  test("public research: inserting any other action never admits a peer", () => {
+    const reads = ["public-source", "public-license", "public-docs"];
+    const opts = { fit: "neon", repo: "TOKYO-BEANS/example", provider: "other", model: DEFAULT_MODELS.opus.model,
+      decision: { byFit: { neon: DEFAULT_MODELS.gemini } } };
+    fc.assert(fc.property(fc.shuffledSubarray(reads), fc.string().filter(s => !s.split(",").every(a => reads.includes(a))),
+      fc.nat(), (list, other, n) => {
+        list.splice(n % (list.length + 1), 0, other);
+        for (const plan of [planLaunch, planHere]) assert.equal(plan({ ...opts, outside: list.join(",") }).action, "error");
+      }), { seed: 2026121501, numRuns: 1000 });
   });
 
   test("4. intake: lintBrief exact-prefix safety and planLaunch Gemini-aware fallback", () => {

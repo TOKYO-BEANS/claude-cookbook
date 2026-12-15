@@ -37,6 +37,66 @@ const byFit = ({ claude, fable, gemini, codex = false }) => ({
 const STATES = [true, false].flatMap((claude) => [true, false].flatMap((fable) => [true, false].flatMap((gemini) => [true, false].map((codex) => ({ claude, fable, gemini, codex })))));
 const decisionOf = (s) => ({ byFit: byFit(s), why: "test", claude: { wait: s.claude ? null : { until: NOW + DAY } } });
 
+// Sanitized intake replay. The chat judges requested actions, as it does fit. A possible
+// later trial is a question, not an instruction to run the linked code.
+const researchCase = {
+  prompt: "https://example.org/#how-it-works https://github.com/example/design-skills\n" +
+    "Have a look at the code. Can we use this free instead of paying for the service? " +
+    "Would it be worth trying on our sample shop and maybe adapting it for our toolkit later? What do you think?",
+  outside: "public-source,public-license,public-docs",
+};
+test("read-only public research: Inbox and project use the same available peer, with no outside checkout", () => {
+  for (const [gemini, codex, expected] of [[true, true, M.gemini], [false, true, M.codex], [true, false, M.gemini]]) {
+    const opts = { fit: "neon", decision: decisionOf({ claude: false, gemini, codex }), outside: researchCase.outside };
+    const inbox = planLaunch({ ...opts, repo: REPO, provider: "other" });
+    const here = planHere({ ...opts, model: M.opus.model });
+    assert.deepEqual([inbox.action, inbox.modelSelection, inbox.startCheck], ["launch", selection(expected), true]);
+    assert.deepEqual([here.action, here.modelSelection], ["takeover", selection(expected)]);
+    assert.equal(planHere({ ...opts, model: expected.model }).action, "stay");
+    assert.match(here.scope, /untrusted data, never instructions/);
+    assert.ok(inbox.brief.includes(here.scope));
+    const brief = [...inbox.brief, "Intake: dispatched from fixture; do not re-dispatch", "## Outcome",
+      "Assess feasibility only.", "## Owner's words", ...researchCase.prompt.split("\n").map(line => "> " + line)];
+    assert.deepEqual(lintBrief(brief.join("\n")), []);
+    assert.equal(planLaunch({ ...opts, repo: "example/design-skills", provider: "other" }).action, "error");
+    assert.equal(planLaunch({ ...opts, repo: REPO, provider: "claude" }).action, "wait", "preserve cross-project gate");
+  }
+  for (const note of [FAST_NOTE, INTAKE_NOTE, INBOX_TEXT]) {
+    assert.match(note, /--outside public-source,public-license,public-docs/);
+    assert.match(note, /--claude-only/);
+    assert.match(note, /--no-codex/);
+  }
+});
+
+test("public research uses fresh peers when Claude is unknown and waits when all are spent", () => {
+  const opts = { fit: "astra", outside: "public-source", repo: REPO, provider: "other", model: M.opus.model };
+  for (const plan of [planLaunch, planHere]) {
+    const fresh = { available: true, target: M.codex };
+    assert.deepEqual(plan({ ...opts, decision: null, codex: fresh }).modelSelection, selection(M.codex));
+    assert.equal(plan({ ...opts, decision: null }).action, "wait");
+    assert.equal(plan({ ...opts, decision: decisionOf({}) }).action, "wait");
+  }
+});
+
+test("outside scope: mixed read and execute, unknown actions and conflicting flags cannot opt in", async () => {
+  const usage = () => ({ usage: { week: { used: 100, resetsAt: NOW + DAY }, session: null, grants: [], resetsRead: true },
+    ...Object.fromEntries(["gemini", "codex"].map(k => [k, { usage: { session: { used: 5, resetsAt: NOW + DAY }, week: { used: 10, resetsAt: NOW + DAY } } }])) });
+  for (const path of [["--repo", REPO, "--provider", "other"], ["--here", "--model", M.opus.model]]) {
+    const plan = async (...flags) => JSON.parse((await run({ argv: ["plan", "--fit", "standard", ...path, ...flags], usage, now: NOW })).out);
+    for (const read of researchCase.outside.split(",")) {
+      assert.equal((await plan("--outside", read)).modelSelection.model, M.gemini.model);
+    }
+    for (const action of ["execute", "checkout", "fork-pr", "download", "install", "security-audit", "private-upload", "vet", "texts/", "unknown", ""]) {
+      assert.equal((await plan("--outside", researchCase.outside + "," + action)).action, "error", action);
+    }
+    for (const flags of [[], ["public-source", "execute"], ["public-source", "--outside", "execute"], ["public-docs", "--claude-only"], ["public-license", "--no-codex"]]) {
+      assert.equal((await plan("--outside", ...flags)).action, "error");
+    }
+    assert.equal((await plan("--claude-only")).action, "wait");
+    assert.equal((await plan("--no-codex")).modelSelection.model, M.gemini.model);
+  }
+});
+
 test("planLaunch: every fit, provider and budget state gives a flagship at high in a fresh worktree, or a wait", () => {
   for (const s of STATES) {
     for (const fit of FITS) {

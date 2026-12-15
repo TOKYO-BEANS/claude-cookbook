@@ -529,7 +529,7 @@ export function line(u, d, now, timeZone, geminiUsage = null, codexUsage = null)
     act = `Redeem the ${KIND_LABEL[d.redeem.kind]} reset now (T3 Code: Usage, Limits, Use reset), then ${use}`;
   } else if ((d.model === "gemini" || d.model === "codex") && d.failover?.from === "claudeAgent") {
     const until = waitLabel(d.claude.wait);
-    act = `Claude is spent (resets ${until}); fail over to ${labelOf(M, d.model)} on TOKYO-BEANS/* repos (Claude-only/untrusted jobs wait for ${until}).`;
+    act = `Claude is spent (resets ${until}); fail over to ${labelOf(M, d.model)} on TOKYO-BEANS/* repos (including read-only public source, licenses and docs as untrusted data; Claude-only jobs wait for ${until}).`;
   } else if (d.model === "wait" && d.gemini?.drained === true && d.codex?.drained === true) {
     act = `Claude, Gemini, and Codex are spent: wait for ${waitLabel(d.wait)}.`;
   } else if (d.model === "wait" && d.gemini?.drained === true) {
@@ -606,7 +606,7 @@ export function advice(d, models = null) {
       : `use ${labelOf(M, d.model)}`;
   const until = d.held ? "until then nothing runs: stop at a safe point" : `until then use ${labelOf(M, "opus")}`;
   if (d.redeem) return `Model budget: a banked ${KIND_LABEL[d.redeem.kind]} reset is worth using now: ask the owner to redeem it, and ${until}; after it, ${then}.`;
-  if ((d.model === "gemini" || d.model === "codex") && d.failover?.from === "claudeAgent") return `Model budget: Claude is spent; fail over to ${labelOf(M, d.model)} on TOKYO-BEANS/* repos via t3_thread_launch (Claude-only/untrusted jobs stop at a safe point).`;
+  if ((d.model === "gemini" || d.model === "codex") && d.failover?.from === "claudeAgent") return `Model budget: Claude is spent; fail over to ${labelOf(M, d.model)} on TOKYO-BEANS/* repos via t3_thread_launch (including read-only public source, licenses and docs as untrusted data; Claude-only jobs stop at a safe point).`;
   if (d.model === "wait" && d.gemini?.drained === true && d.codex?.drained === true) return "Model budget: Claude, Gemini, and Codex are spent until the reset. Stop at a safe point.";
   if (d.model === "wait" && d.gemini?.drained === true) return "Model budget: both Claude and Gemini are spent until the reset. Stop at a safe point.";
   if (d.model === "wait" && d.codex?.drained === true) return "Model budget: both Claude and Codex are spent until the reset. Stop at a safe point.";
