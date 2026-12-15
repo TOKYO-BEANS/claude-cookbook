@@ -49,9 +49,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "80cdba1cadc787ce",
-      "bytes": 13988,
-      "est_tokens": 3497,
+      "compressed_sha": "93b987eb3649e42d",
+      "bytes": 13994,
+      "est_tokens": 3499,
       "audited": true,
       "updated_at": "2026-12-15"
     },
@@ -700,9 +700,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/sandboxes.md": {
-      "compressed_sha": "f17967655c2e5d9b",
-      "bytes": 5472,
-      "est_tokens": 1368,
+      "compressed_sha": "9070b113f3915b7c",
+      "bytes": 5963,
+      "est_tokens": 1491,
       "audited": true,
       "updated_at": "2026-12-15"
     },
@@ -735,9 +735,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/security.md": {
-      "compressed_sha": "74e068293cea5b9e",
-      "bytes": 4270,
-      "est_tokens": 1068,
+      "compressed_sha": "c1ae8dbaaa7f26be",
+      "bytes": 4585,
+      "est_tokens": 1147,
       "audited": true,
       "updated_at": "2026-12-15"
     },

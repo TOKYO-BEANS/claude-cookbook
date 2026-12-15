@@ -43,15 +43,15 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Scan our code (SAST) | **Spine** Atlas Guard Change-Gate | Depot `codeql` (backup) | [codeql](recipes/codeql.md) |
 | Vulnerable dependencies | **Spine** Dep Watch (OSV + direct **Aikido** feed) | Semgrep Supply Chain (backup) | [security](recipes/security.md) |
 | Leaked keys at push | **Spine** Atlas Guard Push-Gate | GitHub Secret Protection (backup) | [security](recipes/security.md) |
-| Malicious packages at install | **Spine** Dep Watch direct **Aikido** feed | Safe Chain CI backup | [security](recipes/security.md) |
+| Malicious packages at install | **Spine** Dep Watch **Aikido** feed (offline `:ro` CI); Safe Chain in GH/Depot CI | — | [security](recipes/security.md) |
 | Dependency updates | **Spine** Dep Watch | Dependabot (backup) | [security](recipes/security.md) |
 | Open CodeQL alerts & Semgrep findings | **sa-triage** | — | [workflows](recipes/workflows.md) |
 | Vet outside code before install | vetting scripts: **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Depot** sandbox (`--vet` only) | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
-| Live site visual check (customer-visible change) | site's recorded check (or **Spine** Site Inspector if recorded & approved) | none: no recorded/approved check or pass -> ask owner | [visual-check](recipes/visual-check.md) |
+| Live site visual check (customer-visible) | site's recorded check (or **Spine** Site Inspector if recorded & approved) | none: no approved check/pass -> ask owner | [visual-check](recipes/visual-check.md) |
 | Agent config: permissions, hooks, MCP servers | **AgentShield** on sanitized copy | — | [agent-audit](recipes/agent-audit.md) |
 | Claude setup & instruction file health | **doctor-plus** | Claude Code `/doctor` | [add-ons](recipes/add-ons.md) |
 | **Ship** | | | |
-| Source control, changes, sync/deploy bridge | **Spine** Change Engine (`spine-live-bridge.mjs`), **Git** | GitHub via `gh` (backup) | [ci-releases](recipes/ci-releases.md) |
+| Source control, changes, sync/deploy | **Spine** Change Engine (`spine-live-bridge.mjs`), **Git** | GitHub PRs (`gh`; req on GH repos) | [ci-releases](recipes/ci-releases.md) |
 | Stacked / conflict-first local VCS (colocated Git) | **jj** | **Git** | [jj](recipes/jj.md) |
 | PR text | **pr-text** | plain prose | — |
 | Finished change -> merged PR | **sa-release** (`merge: true`) | `gh pr merge`, once merge condition holds | [ci-releases](recipes/ci-releases.md) |
