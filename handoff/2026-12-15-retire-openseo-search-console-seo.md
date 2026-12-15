@@ -27,6 +27,7 @@
 
 **Follow-ups outside this pull request.**
 - The OpenSEO plugin is still switched on in the project settings of WeCare-Wix and Molebo-Shopify (`"openseo@openseo": true`); each gets its own small pull request. Spine's hand-written `~/.local/share/stack-updates/.claude/settings.json` (only that switch) is removed after merge.
+- Saved OpenSEO reports (Molebo's keyword research and pre-launch findings, WeCare's titles report and site audit, linked from those repositories' logs) live only on app.openseo.so and go when access ends on 11 January 2027. They are exported to each site's evidence folder by a follow-up chat before then.
 - The paused laptop scheduled task "OpenSEO: hosted or self-hosted" (`2086b905-8ce5-4952-9a78-c751ed03b0cf`) is deleted after merge; its usage log stays as evidence.
 
 **Outstanding.**
