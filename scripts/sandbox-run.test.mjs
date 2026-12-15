@@ -1396,11 +1396,20 @@ test("validateSpineVetReport enforces fail-closed invariants on every verdict an
   assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "fail", exitCode: 1, reasons: ["gitleaks: 1 secret"] }), 1).exitCode, 1);
   // Confirmed fail overrides a bogus exit 0.
   assert.equal(validateSpineVetReport(makeSpineReport({ verdict: "fail", exitCode: 1 }), 0).exitCode, 1);
-  // Any broken hardening invariant on a claimed pass fails closed with NOT_STARTED (75).
+  // Any broken isolation invariant on a claimed pass fails closed with exit 1 + hardeningViolation (needs owner review, never retryable NOT_STARTED).
   for (const broken of [
     makeSpineReport({ sandbox: { network: true } }),
     makeSpineReport({ sandbox: { containerUser: "0:0" } }),
     makeSpineReport({ staging: { readOnlyMount: false } }),
+  ]) {
+    const v = validateSpineVetReport(broken, 0);
+    assert.equal(v.ok, false);
+    assert.equal(v.exitCode, 1, JSON.stringify(v));
+    assert.equal(v.hardeningViolation, true, JSON.stringify(v));
+    assert.match(v.reason, /hardening contradiction/);
+  }
+  // Non-isolation report contradictions fail closed with NOT_STARTED (75).
+  for (const broken of [
     makeSpineReport({ preRun: { status: "no-result" } }),
     makeSpineReport({ sandbox: { status: "no-result" } }),
     makeSpineReport({ exitCode: 75 }),
@@ -1455,13 +1464,14 @@ test("--vet primary Spine path: zero Depot calls, propagates pass/fail/no-result
   assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], missingWorld.deps), NOT_STARTED);
   assert.match(missingWorld.out.join("\n"), /not started: no result.*--backend depot/);
 
-  // Unhardened claimed pass (network=true): fails closed with exit 75.
+  // Unhardened claimed pass (network=true): fails closed with exit 1 + needs owner review (never NOT_STARTED / --backend depot).
   const unhardenedWorld = world({
     ...noDepot,
     spineVet: async () => ({ exitCode: 0, stdout: JSON.stringify(makeSpineReport({ sandbox: { network: true } })), stderr: "" }),
   });
-  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], unhardenedWorld.deps), NOT_STARTED);
-  assert.match(unhardenedWorld.out.join("\n"), /hardening invariant failed: network was not disabled/);
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], unhardenedWorld.deps), 1);
+  assert.match(unhardenedWorld.out.join("\n"), /hardening contradiction \(network was not disabled\): needs owner review/);
+  assert.doesNotMatch(unhardenedWorld.out.join("\n"), /--backend depot/);
 
   // Timeout: returns 124.
   const timeoutWorld = world({

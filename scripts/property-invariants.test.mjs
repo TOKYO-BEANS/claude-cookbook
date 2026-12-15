@@ -757,20 +757,34 @@ describe("fast-check property invariants", () => {
     );
 
     // validateSpineVetReport passes ONLY when every hardening & status invariant holds simultaneously.
+    // Deliberately mix valid passing reports with mutated/random reports so the passing branch is genuinely exercised.
+    const validReportArb = fc.constant({
+      verdict: "pass",
+      procExit: 0,
+      repExit: 0,
+      preStatus: "pass",
+      sbStatus: "pass",
+      network: false,
+      user: SPINE_VET_CONTAINER_USER,
+      ro: true,
+      timedOut: false,
+      aborted: false,
+    });
+    const randomReportArb = fc.record({
+      verdict: fc.constantFrom("pass", "fail", "no-result"),
+      procExit: fc.constantFrom(0, 1, 75, 124, 130),
+      repExit: fc.constantFrom(0, 1, 75, 124, 130),
+      preStatus: fc.constantFrom("pass", "fail", "no-result"),
+      sbStatus: fc.constantFrom("pass", "fail", "no-result"),
+      network: fc.boolean(),
+      user: fc.constantFrom(SPINE_VET_CONTAINER_USER, "0:0", "1000:1000"),
+      ro: fc.boolean(),
+      timedOut: fc.boolean(),
+      aborted: fc.boolean(),
+    });
     fc.assert(
       fc.property(
-        fc.record({
-          verdict: fc.constantFrom("pass", "fail", "no-result"),
-          procExit: fc.constantFrom(0, 1, 75, 124, 130),
-          repExit: fc.constantFrom(0, 1, 75, 124, 130),
-          preStatus: fc.constantFrom("pass", "fail", "no-result"),
-          sbStatus: fc.constantFrom("pass", "fail", "no-result"),
-          network: fc.boolean(),
-          user: fc.constantFrom(SPINE_VET_CONTAINER_USER, "0:0", "1000:1000"),
-          ro: fc.boolean(),
-          timedOut: fc.boolean(),
-          aborted: fc.boolean(),
-        }),
+        fc.oneof({ arbitrary: validReportArb, weight: 1 }, { arbitrary: randomReportArb, weight: 9 }),
         (x) => {
           const report = {
             schemaVersion: 1,
@@ -816,21 +830,6 @@ describe("fast-check property invariants", () => {
       { seed: 2026121504, numRuns: 600 },
     );
 
-    // Guarantee the allHold pass path itself is exercised deterministically too.
-    const good = validateSpineVetReport(
-      {
-        schemaVersion: 1,
-        verdict: "pass",
-        exitCode: 0,
-        staging: { readOnlyMount: true },
-        preRun: { status: "pass" },
-        sandbox: { status: "pass", network: false, containerUser: SPINE_VET_CONTAINER_USER, timedOut: false, aborted: false },
-        reasons: [],
-      },
-      0,
-    );
-    assert.equal(good.ok, true);
-    cov.reportPass += 1;
     assert.equal(validateSpineVetReport(null, 0).exitCode, NOT_STARTED);
 
     for (const [branch, count] of Object.entries(cov)) {

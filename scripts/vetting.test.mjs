@@ -1068,14 +1068,15 @@ test("pinned-sandbox.sh forwards VETTING_BACKEND=depot, rejects invalid values, 
   const root = mkdtempSync(path.join(tmpdir(), "step-backend-"));
   try {
     const v = path.join(root, "share", "vetting", "tool-1.0.0");
-    mkdirSync(path.join(v, "lock"), { recursive: true });
+    mkdirSync(path.join(v, "lock", "node_modules", "some-cli"), { recursive: true });
     mkdirSync(path.join(root, "stub"));
     writeFileSync(path.join(v, "lock", "package.json"), "{}\n");
     writeFileSync(path.join(v, "lock", "package-lock.json"), "{}\n");
+    writeFileSync(path.join(v, "lock", "node_modules", "some-cli", "package.json"), '{"name":"some-cli"}\n');
     writeFileSync(path.join(root, "run.log"), finished);
     writeFileSync(
       path.join(root, "stub", "sandbox-run.sh"),
-      'echo "$*" > "$STUB_ROOT/args.txt"\ncat "$STUB_ROOT/run.log"\nexit "${STUB_EXIT:-0}"\n',
+      'ls sandbox | sort | tr "\\n" " " > "$STUB_ROOT/pushed.txt"\necho "$*" > "$STUB_ROOT/args.txt"\ncat "$STUB_ROOT/run.log"\nexit "${STUB_EXIT:-0}"\n',
     );
     const depot = await spawnAsync(
       bash,
@@ -1092,6 +1093,11 @@ test("pinned-sandbox.sh forwards VETTING_BACKEND=depot, rejects invalid values, 
     );
     assert.equal(depot.status, 0, depot.stdout + depot.stderr);
     assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), /^--backend depot --type small --timeout 900 --vet sandbox/m);
+    assert.deepEqual(
+      readFileSync(path.join(root, "pushed.txt"), "utf8").trim().split(/\s+/).sort(),
+      ["package-lock.json", "package.json", "sandbox-probe.sh"],
+      "Depot warm backup must upload only the 3 files, never pre-unpacked node_modules",
+    );
 
     const bad = await spawnAsync(
       bash,

@@ -51,7 +51,7 @@ if [ "$MODE" = cmd ]; then
 else
   cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/" \
     || { echo "SANDBOX: no result (the lockfile could not be staged)"; exit 2; }
-  if [ -d "$V/lock/node_modules" ]; then
+  if [ "${VETTING_BACKEND:-spine}" != depot ] && [ -d "$V/lock/node_modules" ]; then
     cp -a "$V/lock/node_modules" "$SB/node_modules" \
       || { echo "SANDBOX: no result (node_modules could not be staged)"; exit 2; }
   fi

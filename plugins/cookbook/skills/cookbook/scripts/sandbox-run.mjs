@@ -182,7 +182,7 @@ export function parseVetProbeCommand(command) {
     return { error: "--vet runs only the vetting probe: -- bash sandbox-probe.sh ..." };
   }
   const rest = command.slice(2);
-  if (rest.length === 0) return { error: "--vet probe requires a package name or --cmd <install> [<start>]" };
+  if (rest.length === 0) return { error: "--vet probe requires a package name or --cmd <install> <start>" };
   if (rest[0] === "--cmd") {
     if (rest.length !== 3) return { error: "--vet probe --cmd requires both <install command> and non-empty <start command>" };
     const installCmd = String(rest[1] ?? "");
@@ -195,7 +195,7 @@ export function parseVetProbeCommand(command) {
     }
     return { kind: "cmd", installCmd, startCmd };
   }
-  if (rest.length !== 1) return { error: "--vet probe takes one package name or --cmd <install> [<start>]" };
+  if (rest.length !== 1) return { error: "--vet probe takes one package name or --cmd <install> <start>" };
   const pkg = String(rest[0] ?? "");
   if (!SAFE_PKG_NAME_RE.test(pkg) || pkg.includes("..") || pkg.length > 214) {
     return { error: `--vet probe package name '${oneLine(pkg)}' is invalid` };
@@ -275,16 +275,22 @@ export function validateSpineVetReport(report, exitCode) {
   }
 
   // Defense-in-depth fail-closed checks on a claimed "pass" report.
+  // An isolation/hardening violation means untrusted code ran without required isolation:
+  // never report it as retryable "not started" (exit 75) or suggest switching backends.
+  const isolationBad = [];
+  if (report.sandbox?.network !== false) isolationBad.push("network was not disabled");
+  if (report.sandbox?.containerUser !== SPINE_VET_CONTAINER_USER) isolationBad.push(`containerUser=${oneLine(report.sandbox?.containerUser)}`);
+  if (report.staging?.readOnlyMount !== true) isolationBad.push("workspace was not mounted read-only");
+  if (isolationBad.length > 0) {
+    return { ok: false, exitCode: 1, hardeningViolation: true, reason: `hardening contradiction (${isolationBad.join(", ")})` };
+  }
   const bad = [];
   if (code !== 0 || report.exitCode !== 0) bad.push(`exit mismatch (proc=${String(code)}, report=${String(report.exitCode)})`);
   if (report.preRun?.status !== "pass") bad.push(`preRun.status=${oneLine(report.preRun?.status)}`);
   if (report.sandbox?.status !== "pass") bad.push(`sandbox.status=${oneLine(report.sandbox?.status)}`);
-  if (report.sandbox?.network !== false) bad.push("network was not disabled");
-  if (report.sandbox?.containerUser !== SPINE_VET_CONTAINER_USER) bad.push(`containerUser=${oneLine(report.sandbox?.containerUser)}`);
-  if (report.staging?.readOnlyMount !== true) bad.push("workspace was not mounted read-only");
   if (report.sandbox?.timedOut !== false || report.sandbox?.aborted !== false) bad.push("run was timed out or aborted");
   if (bad.length > 0) {
-    return { ok: false, exitCode: NOT_STARTED, reason: `no result (Spine vetting hardening invariant failed: ${bad.join(", ")})` };
+    return { ok: false, exitCode: NOT_STARTED, reason: `no result (Spine vetting report contradiction: ${bad.join(", ")})` };
   }
   return { ok: true, exitCode: 0, reason: "" };
 }
@@ -1125,6 +1131,10 @@ async function runSpineVet(run, deps, stop) {
     if (verdict.exitCode === INTERRUPTED) {
       deps.say(`${SAY}: interrupted`);
       return INTERRUPTED;
+    }
+    if (verdict.hardeningViolation) {
+      deps.say(`${SAY}: ${runId} stopped; ${oneLine(verdict.reason)}: needs owner review`);
+      return 1;
     }
     if (verdict.exitCode === NOT_STARTED) {
       const errHint = !report && res.stderr ? `; ${oneLine(res.stderr)}` : "";
