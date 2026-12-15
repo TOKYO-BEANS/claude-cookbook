@@ -1109,7 +1109,7 @@ async function runSpineVet(run, deps, stop) {
     if (res?.error) {
       return stop(`no result (Spine vetting sandbox did not start: ${oneLine(res.error?.message ?? res.error)})`);
     }
-    if (why === "interrupted" && res.exitCode !== 1) {
+    if (why === "interrupted") {
       deps.say(`${SAY}: interrupted`);
       return INTERRUPTED;
     }

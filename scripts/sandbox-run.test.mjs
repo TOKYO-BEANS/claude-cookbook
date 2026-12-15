@@ -1489,6 +1489,19 @@ test("--vet primary Spine path: zero Depot calls, propagates pass/fail/no-result
     spineVet: async () => ({ exitCode: TIMED_OUT, stdout: JSON.stringify(makeSpineReport({ verdict: "no-result", exitCode: TIMED_OUT, sandbox: { status: "no-result", timedOut: true } })), stderr: "" }),
   });
   assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], timeoutWorld.deps), TIMED_OUT);
+
+  // Interrupt: returns 130 even if the child exits with code 1 after SIGTERM.
+  let triggerInterrupt;
+  const interruptWorld = world({
+    ...noDepot,
+    onSignal: (end) => { triggerInterrupt = end; return () => {}; },
+    spineVet: async (_script, _args, opts) => new Promise((resolve) => {
+      opts.signal.addEventListener("abort", () => resolve({ exitCode: 1, stdout: "", stderr: "" }));
+      setImmediate(() => triggerInterrupt("interrupted"));
+    }),
+  });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad"], interruptWorld.deps), INTERRUPTED);
+  assert.match(interruptWorld.out.join("\n"), /SANDBOX-RUN: interrupted/);
 });
 
 test("resolveSpineVetScript ignores symlinks and missing paths; detectSpineShadowVettingConfig requires matching profile", { skip: process.platform === "win32" }, () => {
