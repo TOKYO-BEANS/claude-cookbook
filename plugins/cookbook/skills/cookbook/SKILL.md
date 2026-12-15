@@ -78,7 +78,7 @@ Each job has 1 owner & 1 fallback: find job -> prove owner connected (1 real cal
 | Keys & tokens | OS key store via `with-key.mjs` & `key-header.mjs` | — | [keys](recipes/keys.md) |
 | Owner's Proton mail | **Proton Mail Bridge** | web app | [proton-mail](recipes/proton-mail.md) |
 | Google Drive/Sheets/Docs/Calendar/Search Console/Analytics | **Google Workspace CLI** via `google` | — | [google](recipes/google.md) |
-| Own-repo pre-push tests & runs (`TOKYO-BEANS/*`) | **Spine** local rootless sandbox (`bin/spine-sandbox.mjs`) | Depot sandboxes (backup while profile rolls out) | [sandboxes](recipes/sandboxes.md) |
+| Own-repo pre-push tests & runs (`TOKYO-BEANS/*`) | **Spine** local rootless sandbox (`bin/spine-sandbox.mjs`) | Depot sandboxes (where Spine profile incomplete) | [sandboxes](recipes/sandboxes.md) |
 | Website SEO research | Search Console via **Google Workspace CLI** + **Firecrawl** | Firecrawl scrape, 1 page | [seo](recipes/seo.md) |
 | Connect new app / service | **Cookbook** first -> lightest route | — | [connecting](recipes/connecting.md) |
 | Office files; editing PDFs | bundled `docx`, `pdf`, `pptx`, `xlsx` skills | — | — |

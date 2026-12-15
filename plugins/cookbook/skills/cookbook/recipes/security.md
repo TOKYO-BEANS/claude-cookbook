@@ -1,6 +1,6 @@
 # Security in a repository
 
-1 primary owner/job. Since **owner 15 Dec 2026 Spine-primary switch**, **Spine (`spine.nofix.dev`)** owns repository security gates for all `TOKYO-BEANS/*` repos; GitHub, Depot, CodeQL, Semgrep CI, & Dependabot stay active strictly as **2-day warm backup until 17 Dec 2026** (zero new GitHub/Depot tooling/polish; zero cancellations until owner approves Stop #1 after burn-in). Stack Atlas standard (`node standard/cli.mjs audit`) checks warm-backup GitHub/Depot state during burn-in.
+1 primary owner/job. Since **owner 15 Dec 2026 Spine-primary switch**, **Spine (`spine.nofix.dev`)** owns repository security gates for all `TOKYO-BEANS/*` repos; GitHub, Depot, CodeQL, Semgrep CI, & Dependabot stay active strictly as **2-day warm backup (target review 17 Dec 2026; ends ONLY on an explicit owner Stop #1 decision recorded in the Cookbook; zero new GitHub/Depot tooling/polish)**. Whenever a repo merges via GitHub PR—regardless of date—its GitHub/Depot required checks & rulesets remain inviolable (`node standard/cli.mjs audit` in Stack Atlas checks end state).
 
 | Job | Primary (Spine) | 2-day warm backup (to 17 Dec 2026) |
 | --- | --- | --- |
