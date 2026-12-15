@@ -44,8 +44,8 @@ test("a headers helper that carries a header or a key in its own text is refused
 
 // A fixed list for the tests; the live one (servers.json) follows this PC's setup.
 const catalog = {
-  servers: ["claude.ai Claude Docs", "cloudflare-docs", "firecrawl", "graphify", "plugin:cloudflare:cloudflare", "plugin:context-mode:context-mode", "plugin:openseo:openseo", "plugin:parallel:parallel-search", "stagehand"],
-  plugins: ["cloudflare@cloudflare", "openseo@openseo"],
+  servers: ["claude.ai Claude Docs", "cloudflare-docs", "firecrawl", "graphify", "plugin:cloudflare:cloudflare", "plugin:context-mode:context-mode", "plugin:wix:wix", "plugin:parallel:parallel-search", "stagehand"],
+  plugins: ["cloudflare@cloudflare", "wix@wix"],
   deferrable: { firecrawl: "0".repeat(64) },
 };
 const log = (pairs) => pairs.map(([n, s]) => `2026-11-15T22:47:33.718Z [DEBUG] MCP server "${n}": ${s === "connected" ? "Successfully connected (transport: http) in 164ms" : "Connection failed after 300ms"}`).join("\n");
@@ -63,12 +63,12 @@ test("the server list names each server once; each plugin has a server in it, an
 test("an arm is read strictly: an unknown server, plugin or kind stops the command", () => {
   assert.deepEqual(parseArm("all", catalog), { arm: "all", denied: [], pluginOff: null, defer: null });
   assert.equal(parseArm("defer:firecrawl", catalog).defer, "firecrawl");
-  assert.throws(() => parseArm("defer:plugin:openseo:openseo", catalog), /unknown arm/, "a plugin's server has no entry of the user's to change");
+  assert.throws(() => parseArm("defer:plugin:wix:wix", catalog), /unknown arm/, "a plugin's server has no entry of the user's to change");
   assert.throws(() => parseArm("defer:graphify", catalog), /unknown arm/, "a server whose entry is not recorded is not deferred");
   assert.throws(() => parseArm("defer:toString", catalog), /unknown arm/);
   assert.deepEqual(parseArm("none", catalog).denied, catalog.servers);
-  assert.deepEqual(parseArm("without:plugin:openseo:openseo", catalog).denied, ["plugin:openseo:openseo"]);
-  assert.equal(parseArm("plugin-off:openseo@openseo", catalog).pluginOff, "openseo@openseo");
+  assert.deepEqual(parseArm("without:plugin:wix:wix", catalog).denied, ["plugin:wix:wix"]);
+  assert.equal(parseArm("plugin-off:wix@wix", catalog).pluginOff, "wix@wix");
   for (const bad of ["without:nothing", "plugin-off:graphify", "with:graphify", "", "without:"]) assert.throws(() => parseArm(bad, catalog), /unknown arm/);
 });
 
@@ -80,7 +80,7 @@ test("an arm's settings deny its servers by name or switch its plugin off, and n
 });
 
 test("every arm's settings block every tool call with a hook, and allow nothing", () => {
-  for (const arm of ["all", "none", "without:firecrawl", "plugin-off:openseo@openseo", "defer:firecrawl"]) {
+  for (const arm of ["all", "none", "without:firecrawl", "plugin-off:wix@wix", "defer:firecrawl"]) {
     const s = armSettings(parseArm(arm, catalog), "C:\\Program Files\\nodejs\\node.exe");
     assert.deepEqual(s.hooks, { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "\"C:/Program Files/nodejs/node.exe\" -e \"process.exit(2)\"" }] }] }, arm);
     assert.equal(s.permissions, undefined, arm);
@@ -127,8 +127,8 @@ test("the command line allows nothing and keeps no transcript", () => {
 });
 
 test("tools are counted per server by the name Claude Code gives them", () => {
-  const c = toolsByServer(["Read", "ToolSearch", "mcp__plugin_openseo_openseo__whoami", "mcp__claude_ai_Claude_Docs__read", "mcp__cloudflare-docs__search", "mcp__t3-code__x"], catalog.servers);
-  assert.deepEqual(c, { builtIn: 2, otherMcp: 1, "plugin:openseo:openseo": 1, "claude.ai Claude Docs": 1, "cloudflare-docs": 1 });
+  const c = toolsByServer(["Read", "ToolSearch", "mcp__plugin_wix_wix__whoami", "mcp__claude_ai_Claude_Docs__read", "mcp__cloudflare-docs__search", "mcp__t3-code__x"], catalog.servers);
+  assert.deepEqual(c, { builtIn: 2, otherMcp: 1, "plugin:wix:wix": 1, "claude.ai Claude Docs": 1, "cloudflare-docs": 1 });
 });
 
 const summary = (over = {}) => ({ firstContext: 60000, calls: 1, toolCalls: [], init: { tools: ["Read"], plugins: ["cookbook"], skills: 3, login: "plan", model: "m", version: "2.1.325" }, result: { subtype: "success", isError: false, costUsd: 0.2, costReported: true }, ...over });

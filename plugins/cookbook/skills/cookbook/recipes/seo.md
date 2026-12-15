@@ -1,12 +1,14 @@
-# SEO (OpenSEO)
+# SEO research, own sites (Search Console + Firecrawl)
 
-- Use OpenSEO plugin skills (audit, keyword research, competitors, backlinks, local SEO, reports). Research uses credits -> ask before planned batch >2,000 credits.
-- OpenSEO NEVER buys credits or changes a subscription.
-- Loads ONLY in projects enabling it (16 Nov 2026; why: cost 2,303 tok/session): OFF in user settings, ON in project `.claude/settings.json` (in git -> T3 worktree threads get it too). Enable in another project via `"enabledPlugins": {"openseo@openseo": true}`; for 1 question elsewhere, use child session ([connecting-load.md](connecting-load.md)).
+Route: Google's own Search Console data via `google api` ([google](google.md); laptop only, because grants live in laptop key store) + on-page reads via Firecrawl ([firecrawl](firecrawl.md)). Fallback (off laptop, or site w/o shared Search Console property): Firecrawl scrape, 1 page. Replaced OpenSEO 15 Dec 2026 (owner cancelled it: USD 10/mo, USD 2.43 used in 30d; its paid part was DataForSEO data, not code).
 
-## Hosted or self-hosted (owner, 28 Nov 2026: hosted, & track it)
-
-- Keep hosted Base plan: USD 10/mo (incl. USD 10 usage); OpenSEO charges DataForSEO price + 28%. Self-hosting (EveryApp on existing Cloudflare Workers Paid plan) needs DataForSEO key (USD 50 min top-up, or `treg` reseller) & OpenRouter key -> 2 new paid services, so ask first.
-- Measured 28 Nov 2026: USD 4.50 in 30d -> self-hosting ~USD 3.50 (saves ~USD 6/mo).
-- Rule (`U` = 30d hosted spend): hosted = max(10, U), self-hosted ~U / 1.28. Raise switch w/ owner if saving >USD 10/mo 2 checks running (`U` > ~USD 46), OR if `U` < USD 1 (cancel or self-host).
-- Check: T3 scheduled task "OpenSEO: hosted or self-hosted" (every 30d). Reads "Spent in the last 30 days" at `https://app.openseo.so/billing` via `agent-browser` (vault item `app.openseo.so (copy)`), appends line to `~/.local/share/claude-cookbook/evidence/openseo-usage/usage.tsv`. Note: sign-in form appears only after "Continue with email", which `agent-browser login` does NOT click yet.
+- **Cost & privacy:** Search Console API is free. Site data is private -> raw output to `~/.local/share/claude-cookbook/evidence/` (or project's), NEVER into public repos. Read only: NEVER add/verify/remove properties or users, submit sitemaps, or request indexing w/o owner yes (because those are writes to live site settings).
+- **Properties:** `google api <account> GET https://www.googleapis.com/webmasters/v3/sites` lists what each account holds (check both; which site sits where -> evidence `summary.md`, not here). Site w/o shared property -> Firecrawl only until owner shares it (access change -> owner).
+- **Search data:** `google api <account> POST https://www.googleapis.com/webmasters/v3/sites/<url-encoded property>/searchAnalytics/query '{"startDate":"YYYY-MM-DD","endDate":"YYYY-MM-DD","dimensions":["query","page"],"rowLimit":250}' --max 200000` (default `--max` 4,000 chars cuts rows). Data lags ~2 days. Google hides rare terms -> query table often covers only a small share of clicks -> use `page` table for click totals.
+- **3 standard questions** (proved 15 Dec 2026, evidence `~/.local/share/claude-cookbook/evidence/seo-search-console/2026-12-15/` on laptop):
+  1. Seen, not clicked: impressions >= 20 & CTR < 2% -> read that page's title/description w/ Firecrawl; rewrite only if they miss the term.
+  2. Quick wins: avg position 4-20 & impressions >= 10 -> strengthen that page for that term.
+  3. Lost clicks & indexing: dimension `page`, last 28d vs 28d before. URL Inspection `google api <account> POST https://searchconsole.googleapis.com/v1/urlInspection/index:inspect '{"inspectionUrl":"<page>","siteUrl":"<property>"}'` (verdict, coverageState, googleCanonical, lastCrawlTime). Sitemaps `google api <account> GET https://www.googleapis.com/webmasters/v3/sites/<url-encoded property>/sitemaps` (errors, warnings, lastDownloaded; its `indexed` count reads 0 even for indexed pages -> trust URL Inspection).
+  - < 3 rows in 28d: widen to 90d once & say so. Business Profile links (`?utm_…`) show as own pages -> count w/ their canonical page.
+- **On-page:** `firecrawl_scrape` (`formats: ["links"]` = smallest format still returning `metadata`, 1 credit; `maxAge: 0` = skip cache so live title shows) -> title, description, og tags & final URL (redirects, e.g. password page) in `metadata`. Headings & canonical: read raw HTML (`curl -sL`), NOT `includeTags` markdown (why: 15 Dec 2026 it joined words of `<h2>`s holding inline spans, while HTML was fine).
+- **Not covered (no free source):** keyword volumes, competitor rankings, backlinks. Need DataForSEO (USD 50 min top-up) or Ahrefs/Semrush = new paid service -> ask owner first.

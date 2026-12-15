@@ -20,7 +20,7 @@ Added by owner (12 & 13 November 2026) as a trial so Claude can sign in w/o owne
 
 ## Sign in & site work
 - `agent-browser login "<item title>"`: browser reads URL, username, pw, and (if present) one-time code, submits form, waits up to 20s for form to clear, and returns ONLY `ok`, final URL, and page title.
-- Unusual-form flags: `--user-selector`, `--password-selector`, `--submit-selector`, plus `--reveal-selector '<selector>'` clicked after page loads for forms revealed by a click on same URL (e.g. "Continue with email"; OpenSEO: `'text=Continue with email'`).
+- Unusual-form flags: `--user-selector`, `--password-selector`, `--submit-selector`, plus `--reveal-selector '<selector>'` clicked after page loads for forms revealed by a click on same URL (e.g. `'text=Continue with email'`).
 - Site cmds (1 cmd -> 1 short JSON reply): `agent-browser goto <url>`, `text` (4,000 chars unless `--max` set), `snapshot` (accessibility tree), `click <selector>`, `fill <selector> <value>`, `press <key>`, `eval <expression>`, `screenshot <path>`, `status`, `stop`.
 - NEVER `fill` a cred by hand (because that puts it in conversation).
 

@@ -2,7 +2,7 @@
 
 Per-session Claude Code loads (job, usage, route) via "Connecting a new app or service" (`recipes/connecting.md`): Cookbook -> maker's official connector/CLI -> community CLI -> small API script -> MCP last. Project-only MCPs -> project scope, not user scope.
 
-- **Census (2 Nov 2026):** fresh desktop `session_connectors_status` + prior 30d calls, each `tool_use` id once (`scripts/usage-census.mjs` beside this file). "Folders" = calling transcript folders, not projects. Calls reflect pre-2 Nov setup (before user-scope Aikido, GitHub, REA & 3 Cloudflare servers left, OpenSEO -> project scope, 2 unused connectors disconnected). 0 calls = removal candidate.
+- **Census (2 Nov 2026):** fresh desktop `session_connectors_status` + prior 30d calls, each `tool_use` id once (`scripts/usage-census.mjs` beside this file). "Folders" = calling transcript folders, not projects. Calls reflect pre-2 Nov setup (before user-scope Aikido, GitHub, REA & 3 Cloudflare servers left, 1 plugin (since retired) -> project scope, 2 unused connectors disconnected). 0 calls = removal candidate.
 - **Load cost (16 Nov 2026):** per-server session-start cost + prior 30d calls (`recipes/connecting-load.md`); 2 servers changed loading that day (see rows).
 - **Project scope (plugins):** `false` in user settings, `true` in project tracked `.claude/settings.json`.
 
@@ -12,7 +12,6 @@ Per-session Claude Code loads (job, usage, route) via "Connecting a new app or s
 |---|---|---|---|---|---|
 | graphify | user, HTTP | code graph: symbols, callers, impact, tests | 685 (5) | 28 | User-scope MCP (no CLI). Keep: most called, across code projects |
 | firecrawl | user, HTTP | hosted scrape, search, crawl, map, agent | 273 (11) | 31 | MCP + `firecrawl` CLI (scripts). Keep: page-extraction; crawl & agent have ask rules. Deferred 16 Nov (`"alwaysLoad": false`): was 5 full-loaded tools (11,407 tokens/session) -> 1,376 now, every tool via tool search |
-| openseo | plugin, HTTP | SEO: audits, keywords, competitors, backlinks, local SEO, reports | 186 (3 projects), 30d to 16 Nov | 85 | Project scope (`"openseo@openseo": false`; `true` in 2 site projects). Done 16 Nov (2 Nov move had not held: on in user settings): 2,303 tokens/session, 32/557 sessions |
 | Firecrawl | claude.ai connector | search, developer, research indexes | 1 (1) | 10 | Disconnected 3 Nov: dup of user `firecrawl` (same tools); connectors used only in Claude Code |
 | parallel-search | plugin, HTTP | web search/fetch; since 0.12.0 (14 Nov 2026) research (needs sign-in, not set up), typed decisions, verticals, image search | 383 (17) | 8 (2 pre-0.12.0) | Plugin MCP; `parallel-cli` (extract, research). Keep: default research. 2->8 names after move to `mcp.parallel.ai/mcp/claude`; `web_search`, `web_fetch` kept names |
 | cloudflare | plugin, HTTP | API `execute`, `search`, docs | 25 (5) | 4 | Plugin MCP; Wrangler (D1), API (Workers logs)—MCP login lacks those scopes. Keep: 4 names, full API |

@@ -140,7 +140,7 @@ test("claude mcp list: each hosted part's server is matched against its Connecte
     tool("graphify", "Graphify", "active", hosted("graphify")),
     tool("firecrawl", "Firecrawl", "active", hosted("firecrawl")),
     tool("example-connector", "Example connector", "trial", hosted("Example")),
-    tool("openseo", "OpenSEO", "active", hosted("openseo")),
+    tool("wix", "Wix", "active", hosted("wix")),
   );
   const calls = [];
   const run = async (argv) => { calls.push(argv); return { code: 0, stdout: listing, stderr: "" }; };
@@ -148,9 +148,9 @@ test("claude mcp list: each hosted part's server is matched against its Connecte
   assert.equal(calls.length, 1, "one claude mcp list run for all servers");
   assert.deepEqual(calls[0], ["claude", "mcp", "list"]);
   assert.deepEqual(r.working.sort(), ["Example connector", "Parallel"]);
-  assert.deepEqual(r.broken.map((b) => b.service).sort(), ["Firecrawl", "Graphify", "OpenSEO"]);
+  assert.deepEqual(r.broken.map((b) => b.service).sort(), ["Firecrawl", "Graphify", "Wix"]);
   assert.match(r.broken.find((b) => b.service === "Graphify").error, /Needs authentication/);
-  assert.match(r.broken.find((b) => b.service === "OpenSEO").error, /not listed/);
+  assert.match(r.broken.find((b) => b.service === "Wix").error, /not listed/);
   assert.deepEqual(r.unchecked, []);
 });
 

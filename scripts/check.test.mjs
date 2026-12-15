@@ -178,8 +178,6 @@ test("feed: a changelog page on an allowed host passes; the same path on another
 });
 test("the real catalog keeps the shapes the first real run corrected (13 November 2026)", () => {
   const partOf = (id, name) => catalog.tools.find((t) => t.id === id).parts.find((p) => p.name === name);
-  // The OpenSEO plugin's version is its manifest's (1.0.x), not the app's GitHub releases (0.1.x).
-  assert.equal(partOf("openseo", "plugin").feed.kind, "marketplace");
   // Safe Chain is a CI pin: the Claude plugin's version (1.2.x) is not Safe Chain's (1.5.x).
   assert.equal(partOf("aikido", "safe-chain").installed.kind, "none");
   assert.equal(partOf("aikido", "safe-chain").feed.repository, "AikidoSec/safe-chain");
@@ -261,8 +259,8 @@ test("a bold first choice must name a listed tool", () => {
 });
 
 test("a tool with a recipe is named in the skill", () => {
-  const text = withTools((t) => (t.find((x) => x.id === "openseo").name = "Open SEO Pro", t));
-  assert.ok(errors({ catalogText: text }).some((e) => /\(openseo\): name not mentioned/.test(e)));
+  const text = withTools((t) => (t.find((x) => x.id === "firecrawl").name = "Firecrawl Pro", t));
+  assert.ok(errors({ catalogText: text }).some((e) => /\(firecrawl\): name not mentioned/.test(e)));
 });
 
 test("no dollar sign before a digit: Claude Code fills it with an argument", () => {
