@@ -1180,14 +1180,21 @@ export function findBoardOverlaps(item, activeClaims, options = {}) {
   for (const claim of activeClaims) {
     const matches = [];
     const seenMatches = new Set();
+    const claimRepo = normalizeRepo(claim.repo);
+    const sameClaimRepo = sameRepo(item.repo, claim.repo);
+    // Queue item IDs are only unique per queue/repo, so slice:<id> / slice/<id> tags
+    // match only in the same repo (or when a synthetic claim has no repo set).
+    const allowSliceMatch = !claimRepo || sameClaimRepo;
     for (const rawArea of claim.areas ?? []) {
       if (isReservedSliceArea(rawArea)) {
-        const sliceId = parseSliceAreaTag(rawArea);
-        if (sliceId && itemId && sliceId === itemId) {
-          const key = `slice:${sliceId}`;
-          if (!seenMatches.has(key)) {
-            seenMatches.add(key);
-            matches.push(key);
+        if (allowSliceMatch) {
+          const sliceId = parseSliceAreaTag(rawArea);
+          if (sliceId && itemId && sliceId === itemId) {
+            const key = `slice:${sliceId}`;
+            if (!seenMatches.has(key)) {
+              seenMatches.add(key);
+              matches.push(key);
+            }
           }
         }
         continue;
@@ -1201,7 +1208,7 @@ export function findBoardOverlaps(item, activeClaims, options = {}) {
         }
       }
     }
-    if (sameRepo(item.repo, claim.repo)) {
+    if (sameClaimRepo) {
       for (const rawFile of claim.files ?? []) {
         const claimFile = normalizeFilePath(rawFile);
         if (!claimFile || sharedFiles.has(claimFile)) continue;
@@ -1672,15 +1679,15 @@ export function countQueueActiveLanes(queue, activeClaims, options = {}) {
   return count;
 }
 
-// Explicit `slice:<id>` / `slice/<id>` match (any repo), or same repository + exact non-reserved area tag
+// Same repository and an explicit `slice:<id>` / `slice/<id>` match, exact non-reserved area tag,
 // or overlapping non-shared owned file: the claim is that item's own chat.
 export function claimOwnsItem(claim, item, options = {}) {
   if (!claim || typeof claim !== "object" || !item || typeof item !== "object") return false;
+  if (!sameRepo(item.repo, claim.repo)) return false;
   const itemId = normalizeSliceId(item.id);
   if (itemId && (claim.areas ?? []).some((area) => parseSliceAreaTag(area) === itemId)) {
     return true;
   }
-  if (!sameRepo(item.repo, claim.repo)) return false;
   const itemAreas = new Set(
     (item.areas ?? []).map(normalizeTag).filter((a) => a && !isReservedSliceArea(a)),
   );

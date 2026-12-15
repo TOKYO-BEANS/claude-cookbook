@@ -2319,7 +2319,7 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
     });
   });
 
-  it("matches slice:<id> / slice/<id> strictly by exact normalized item.id across repos without prefix or generic slice fallthrough", () => {
+  it("matches slice:<id> / slice/<id> strictly by exact normalized item.id in same repo without cross-repo, prefix, or generic slice fallthrough", () => {
     const alpha = makeItem({
       id: "alpha-task",
       repo: "TOKYO-BEANS/claude-cookbook",
@@ -2339,24 +2339,55 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
       ownedFiles: ["scripts/short.mjs"],
     });
 
-    // Exact match across a different repo; both slice:<id> and slice/<id> deduplicate to one slice:<id> match
-    const crossRepoClaim = {
-      chat: "c-slice-cross",
-      repo: "TOKYO-BEANS/other-repo",
+    // Exact match in the same repo (case + .git normalized); slice:<id> and slice/<id> deduplicate to one slice:<id> match
+    const sameRepoClaim = {
+      chat: "c-slice-same",
+      repo: "tokyo-beans/Claude-Cookbook.git",
       areas: ["SLICE:Alpha-Task", "slice/alpha-task"],
       files: [],
       state: "waiting",
     };
-    const overlaps = findBoardOverlaps(alpha, [crossRepoClaim]);
+    const overlaps = findBoardOverlaps(alpha, [sameRepoClaim]);
     assert.equal(overlaps.length, 1);
     assert.deepEqual(overlaps[0].matches, ["slice:alpha-task"]);
-    assert.equal(claimOwnsItem(crossRepoClaim, alpha), true);
+    assert.equal(claimOwnsItem(sameRepoClaim, alpha), true);
+
+    // Different repo sharing the same slice ID must NOT block or falsely claim ownership
+    const otherRepoClaim = {
+      chat: "c-slice-other-repo",
+      repo: "TOKYO-BEANS/other-repo",
+      areas: ["slice:alpha-task"],
+      files: [],
+      state: "waiting",
+    };
+    assert.equal(findBoardOverlaps(alpha, [otherRepoClaim]).length, 0);
+    assert.equal(claimOwnsItem(otherRepoClaim, alpha), false);
+    const otherRepoInProgress = makeItem({
+      id: "alpha-task",
+      repo: "TOKYO-BEANS/claude-cookbook",
+      areas: ["cookbook/alpha"],
+      ownedFiles: ["scripts/alpha.mjs"],
+      status: "in-progress",
+    });
+    // Parked chat on another repo with same ID must not hide this repo's unclaimed in-progress item
+    assert.equal(countQueueActiveLanes(makeQueue([otherRepoInProgress]), [otherRepoClaim]), 1);
+
+    // A claim with no repo set still blocks overlap by exact slice ID, while never falsely claiming ownership
+    const repolessClaim = {
+      chat: "c-slice-norepo",
+      repo: "",
+      areas: ["slice:alpha-task"],
+      files: [],
+      state: "waiting",
+    };
+    assert.deepEqual(findBoardOverlaps(alpha, [repolessClaim])[0].matches, ["slice:alpha-task"]);
+    assert.equal(claimOwnsItem(repolessClaim, alpha), false);
 
     // Never prefix-matched in either direction
-    assert.equal(findBoardOverlaps(alphaNext, [crossRepoClaim]).length, 0);
-    assert.equal(findBoardOverlaps(shorter, [crossRepoClaim]).length, 0);
-    assert.equal(claimOwnsItem(crossRepoClaim, alphaNext), false);
-    assert.equal(claimOwnsItem(crossRepoClaim, shorter), false);
+    assert.equal(findBoardOverlaps(alphaNext, [sameRepoClaim]).length, 0);
+    assert.equal(findBoardOverlaps(shorter, [sameRepoClaim]).length, 0);
+    assert.equal(claimOwnsItem(sameRepoClaim, alphaNext), false);
+    assert.equal(claimOwnsItem(sameRepoClaim, shorter), false);
 
     // Malformed / bare / wildcard / nested slice tags never fall through to generic `slice` area-prefix overlap,
     // even against an unvalidated synthetic item whose areas list contains `slice` or `slice/*`.
@@ -2403,8 +2434,7 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
     assert.equal(claims[0].state, "waiting");
     assert.deepEqual(claims[0].areas, ["slice:gap-closure"]);
 
-    // Case 1: slice stays `ready` while waiting lane holds `slice:gap-closure` -> blocked from duplicate launch,
-    // while sibling slice sharing the previously-held file/area launches cleanly.
+    // Case 1: BEFORE dropping shared ownedFiles, holding scripts/shared.mjs blocks the sibling slice too.
     const gapReady = makeItem({
       id: "gap-closure",
       priority: 10,
@@ -2419,6 +2449,21 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
       ownedFiles: ["scripts/shared.mjs"],
       status: "ready",
     });
+    const claimWithSharedFile = [{ ...claims[0], files: ["scripts/shared.mjs"] }];
+    assert.deepEqual(findBoardOverlaps(siblingReady, claimWithSharedFile)[0].matches, ["file:scripts/shared.mjs"]);
+    const blockedBeforeDrop = pickNextSlice({
+      queue: makeQueue([gapReady, siblingReady]),
+      maxLanes: 4,
+      boardClaims: claimWithSharedFile,
+      budget: HEALTHY_BUDGET,
+    });
+    assert.equal(blockedBeforeDrop.action, "idle");
+    assert.equal(blockedBeforeDrop.skipped.length, 2);
+
+    // AFTER dropping shared ownedFiles (files: []) and keeping only `slice:gap-closure`,
+    // `gap-closure` stays blocked while sibling sharing `scripts/shared.mjs` launches cleanly.
+    assert.equal(findBoardOverlaps(siblingReady, claims).length, 0);
+    assert.deepEqual(findBoardOverlaps(gapReady, claims)[0].matches, ["slice:gap-closure"]);
     const pick1 = pickNextSlice({
       queue: makeQueue([gapReady, siblingReady]),
       maxLanes: 4,
@@ -2427,6 +2472,7 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
     });
     assert.equal(pick1.action, "launch");
     assert.equal(pick1.item.id, "gap-closure-followup");
+    assert.deepEqual(pick1.item.ownedFiles, ["scripts/shared.mjs"]);
     assert.equal(pick1.activeLanes, 0);
     assert.equal(pick1.waitingBoardClaims, 1);
     assert.equal(pick1.skipped.length, 1);
@@ -2452,18 +2498,27 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
     assert.equal(countQueueActiveLanes(makeQueue([gapInProgress]), claims), 0);
     assert.equal(countQueueActiveLanes(makeQueue([gapInProgress, unclaimedPrefix]), claims), 1);
 
-    // Cross-repo working claim with slice:<id> counts as 1 active lane and does not double-count the in-progress item.
-    const crossWorking = {
-      chat: "c-work-cross",
-      repo: "TOKYO-BEANS/other-repo",
+    // Same-repo working claim with slice/<id> counts as 1 active lane and does not double-count the in-progress item;
+    // a cross-repo claim with the same slice ID does not interfere with this repo's queue lane count.
+    const sameRepoWorking = {
+      chat: "c-work-same",
+      repo: "TOKYO-BEANS/claude-cookbook",
       areas: ["slice/gap-closure"],
       files: [],
       state: "working",
     };
-    assert.equal(countQueueActiveLanes(makeQueue([gapInProgress]), [crossWorking]), 1);
+    assert.equal(countQueueActiveLanes(makeQueue([gapInProgress]), [sameRepoWorking]), 1);
+    const otherRepoWaiting = {
+      chat: "c-wait-other-repo",
+      repo: "TOKYO-BEANS/other-repo",
+      areas: ["slice/gap-closure"],
+      files: [],
+      state: "waiting",
+    };
+    assert.equal(countQueueActiveLanes(makeQueue([gapInProgress]), [otherRepoWaiting]), 1);
   });
 
-  it("seeded property test: slice-ID tags match iff exact normalized item.id and never leak on malformed tags", () => {
+  it("seeded property test: slice-ID tags match iff exact normalized item.id and compatible repo, never leaking on malformed tags", () => {
     let seed = 0x51c31d01;
     const nextU32 = () => {
       seed ^= seed << 13;
@@ -2474,11 +2529,12 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
     const pick = (arr) => arr[nextU32() % arr.length];
     const ids = ["ab", "alpha", "alpha-1", "alpha-10", "beta-slice", "gamma-02"];
     const repos = ["TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/other-repo", ""];
-    const cov = { exactMatch: 0, differentId: 0, malformed: 0 };
+    const cov = { exactSameRepo: 0, exactOtherRepo: 0, exactNoRepo: 0, differentId: 0, malformed: 0 };
 
-    for (let i = 0; i < 300; i += 1) {
+    for (let i = 0; i < 400; i += 1) {
       const itemId = pick(ids);
       const item = makeItem({ id: itemId, repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/disjoint"], ownedFiles: [] });
+      const claimRepo = pick(repos);
       const mode = pick(["colon", "slash", "malformed"]);
       let tag;
       let expectedId = null;
@@ -2490,19 +2546,28 @@ describe("work-queue.mjs slice-ID board claims (slice:<id> / slice/<id>)", () =>
         const prefix = mode === "colon" ? pick(["slice:", "SLICE:"]) : pick(["slice/", "SLICE/"]);
         tag = `${prefix}${targetId}`;
         expectedId = targetId;
-        if (targetId === itemId) cov.exactMatch += 1;
-        else cov.differentId += 1;
+        if (targetId === itemId) {
+          if (claimRepo === "TOKYO-BEANS/claude-cookbook") cov.exactSameRepo += 1;
+          else if (claimRepo === "") cov.exactNoRepo += 1;
+          else cov.exactOtherRepo += 1;
+        } else {
+          cov.differentId += 1;
+        }
       }
       assert.equal(parseSliceAreaTag(tag), expectedId, tag);
-      const claim = { chat: "c-prop", repo: pick(repos), areas: [tag], files: [] };
+      const claim = { chat: "c-prop", repo: claimRepo, areas: [tag], files: [] };
       const ov = findBoardOverlaps(item, [claim]);
       const owns = claimOwnsItem(claim, item);
-      const shouldMatch = expectedId !== null && expectedId === itemId;
-      assert.equal(ov.length, shouldMatch ? 1 : 0, `${tag} vs ${itemId}`);
-      assert.equal(owns, shouldMatch, `claimOwnsItem(${tag}, ${itemId})`);
-      if (shouldMatch) assert.deepEqual(ov[0].matches, [`slice:${itemId}`]);
+      const idMatches = expectedId !== null && expectedId === itemId;
+      const shouldOverlap = idMatches && (claimRepo === "" || claimRepo === "TOKYO-BEANS/claude-cookbook");
+      const shouldOwn = idMatches && claimRepo === "TOKYO-BEANS/claude-cookbook";
+      assert.equal(ov.length, shouldOverlap ? 1 : 0, `${tag} (${claimRepo}) vs ${itemId}`);
+      assert.equal(owns, shouldOwn, `claimOwnsItem(${tag}, ${claimRepo}, ${itemId})`);
+      if (shouldOverlap) assert.deepEqual(ov[0].matches, [`slice:${itemId}`]);
     }
-    assert.ok(cov.exactMatch > 0 && cov.differentId > 0 && cov.malformed > 0);
+    for (const [k, v] of Object.entries(cov)) {
+      assert.ok(v > 0, `Property branch ${k} never reached`);
+    }
   });
 });
 
