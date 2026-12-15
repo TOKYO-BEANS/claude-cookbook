@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import {
   ALLOWED_VISUAL_JUDGE_MODELS,
   DEFAULT_MODELS,
@@ -44,6 +45,7 @@ import {
   decodePng,
   defaultClaudeVisualJudgeRunner,
   defaultGeminiVisualJudgeRunner,
+  diffRgbaTwoScale,
   disagreementWithMeasurement,
   encodePngRgba,
   estimateImageTokens,
@@ -783,6 +785,361 @@ describe("visual-judge.mjs PNG diff, vertical tiling, and UI checklist v2 rules"
     assert.equal(classifyVisualRoute([{ status: "same" }, { status: "changed-as-declared" }], true), "changed-as-declared");
   });
 
+  it("matches textbook PNG codec and diffRgbaTwoScale bit-for-bit across all filter types, color types, and misaligned views", () => {
+    const makePrng = (seed) => {
+      let a = seed >>> 0;
+      return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+    const refCrc32 = (buf) => {
+      let c = 0xffffffff;
+      for (let i = 0; i < buf.length; i++) {
+        c ^= buf[i];
+        for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : c >>> 1;
+      }
+      return (c ^ 0xffffffff) >>> 0;
+    };
+    const refPaeth = (a, b, c) => {
+      const p = a + b - c;
+      const pa = Math.abs(p - a);
+      const pb = Math.abs(p - b);
+      const pc = Math.abs(p - c);
+      if (pa <= pb && pa <= pc) return a;
+      return pb <= pc ? b : c;
+    };
+    const refChunk = (type, data) => {
+      const out = Buffer.alloc(12 + data.length);
+      out.writeUInt32BE(data.length, 0);
+      out.write(type, 4, 4, "ascii");
+      data.copy(out, 8);
+      out.writeUInt32BE(refCrc32(out.subarray(4, 8 + data.length)), 8 + data.length);
+      return out;
+    };
+    const encodeFilteredPng = ({ width, height, colorType, pixels, rowFilters, palette = null, trns = null }) => {
+      const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+      const stride = width * bpp;
+      const raw = Buffer.alloc((stride + 1) * height);
+      for (let y = 0; y < height; y++) {
+        const filter = rowFilters[y];
+        const dst = y * (stride + 1);
+        const src = y * stride;
+        raw[dst] = filter;
+        for (let x = 0; x < stride; x++) {
+          const cur = pixels[src + x];
+          const left = x >= bpp ? pixels[src + x - bpp] : 0;
+          const up = y > 0 ? pixels[src - stride + x] : 0;
+          const upLeft = y > 0 && x >= bpp ? pixels[src - stride + x - bpp] : 0;
+          if (filter === 0) raw[dst + 1 + x] = cur;
+          else if (filter === 1) raw[dst + 1 + x] = (cur - left) & 0xff;
+          else if (filter === 2) raw[dst + 1 + x] = (cur - up) & 0xff;
+          else if (filter === 3) raw[dst + 1 + x] = (cur - ((left + up) >>> 1)) & 0xff;
+          else raw[dst + 1 + x] = (cur - refPaeth(left, up, upLeft)) & 0xff;
+        }
+      }
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(height, 4);
+      ihdr[8] = 8;
+      ihdr[9] = colorType;
+      const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), refChunk("IHDR", ihdr)];
+      if (palette) parts.push(refChunk("PLTE", palette));
+      if (trns) parts.push(refChunk("tRNS", trns));
+      parts.push(refChunk("IDAT", deflateSync(raw)), refChunk("IEND", Buffer.alloc(0)));
+      return Buffer.concat(parts);
+    };
+    const refDiffRgbaTwoScale = (before, after, options = {}) => {
+      const strongThreshold = options.strongThreshold ?? 48;
+      const weakThreshold = options.weakThreshold ?? 8;
+      const blockSize = options.blockSize ?? 16;
+      const blockThreshold = options.blockThreshold ?? 6;
+      const withImage = options.withImage === true;
+      const width = Math.max(before.width, after.width);
+      const height = Math.max(before.height, after.height);
+      const blocksWide = Math.ceil(width / blockSize);
+      const blocksHigh = Math.ceil(height / blockSize);
+      const blockSum = new Float64Array(blocksWide * blocksHigh * 3);
+      const blockArea = new Uint32Array(blocksWide * blocksHigh);
+      const strongMask = new Uint8Array(width * height);
+      const rows = new Uint32Array(height);
+      let strongPixels = 0;
+      let weakPixels = 0;
+      for (let y = 0; y < height; y++) {
+        const blockRow = Math.floor(y / blockSize) * blocksWide;
+        for (let x = 0; x < width; x++) {
+          const inBefore = x < before.width && y < before.height;
+          const inAfter = x < after.width && y < after.height;
+          let delta = inBefore !== inAfter ? 255 : 0;
+          if (inBefore && inAfter) {
+            const bi = (y * before.width + x) * 4;
+            const ai = (y * after.width + x) * 4;
+            const dr = before.rgba[bi] - after.rgba[ai];
+            const dg = before.rgba[bi + 1] - after.rgba[ai + 1];
+            const db = before.rgba[bi + 2] - after.rgba[ai + 2];
+            const da = before.rgba[bi + 3] - after.rgba[ai + 3];
+            delta = Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db), Math.abs(da));
+            const block = blockRow + Math.floor(x / blockSize);
+            blockSum[block * 3] += dr;
+            blockSum[block * 3 + 1] += dg;
+            blockSum[block * 3 + 2] += db;
+            blockArea[block] += 1;
+          }
+          if (delta > weakThreshold) weakPixels++;
+          if (delta > strongThreshold) {
+            strongPixels++;
+            strongMask[y * width + x] = 1;
+            rows[y] += 1;
+          }
+        }
+      }
+      let blocks = 0;
+      const moved = new Uint8Array(blocksWide * blocksHigh);
+      for (let i = 0; i < blockArea.length; i++) {
+        const area = blockArea[i];
+        if (area === 0) continue;
+        const shift = Math.max(Math.abs(blockSum[i * 3]), Math.abs(blockSum[i * 3 + 1]), Math.abs(blockSum[i * 3 + 2])) / area;
+        if (shift > blockThreshold) {
+          blocks++;
+          moved[i] = 1;
+          const top = Math.floor(i / blocksWide) * blockSize;
+          const endY = Math.min(height, top + blockSize);
+          for (let y = top; y < endY; y++) rows[y] += blockSize;
+        }
+      }
+      let imageRgba = null;
+      if (withImage) {
+        imageRgba = new Uint8Array(width * height * 4);
+        for (let y = 0; y < height; y++) {
+          const blockRow = Math.floor(y / blockSize) * blocksWide;
+          for (let x = 0; x < width; x++) {
+            const o = (y * width + x) * 4;
+            let r = 255;
+            let g = 255;
+            let b = 255;
+            if (x < after.width && y < after.height) {
+              const ai = (y * after.width + x) * 4;
+              const lum = Math.round((after.rgba[ai] * 0.3 + after.rgba[ai + 1] * 0.59 + after.rgba[ai + 2] * 0.11) * 0.35 + 165);
+              r = lum;
+              g = lum;
+              b = lum;
+            }
+            if (moved[blockRow + Math.floor(x / blockSize)] === 1) {
+              r = 255;
+              g = Math.round(g * 0.72);
+              b = Math.round(b * 0.3);
+            }
+            if (strongMask[y * width + x] === 1) {
+              r = 230;
+              g = 0;
+              b = 160;
+            }
+            imageRgba[o] = r;
+            imageRgba[o + 1] = g;
+            imageRgba[o + 2] = b;
+            imageRgba[o + 3] = 255;
+          }
+        }
+      }
+      return {
+        width,
+        height,
+        beforeWidth: before.width,
+        beforeHeight: before.height,
+        afterWidth: after.width,
+        afterHeight: after.height,
+        sameSize: before.width === after.width && before.height === after.height,
+        strongPixels,
+        weakPixels,
+        blocks,
+        rows,
+        imageRgba,
+      };
+    };
+
+    // 1. Native zlib.crc32 parity in encodePngRgba + chunk CRC verification & rejection in decodePng.
+    const pngRand = makePrng(20261215);
+    const seenFilters = new Set();
+    const seenColorTypes = new Set();
+    const colorTypes = [0, 2, 3, 4, 6];
+    const edgeDims = [
+      [1, 1],
+      [1, 7],
+      [7, 1],
+      [2, 5],
+      [5, 2],
+    ];
+    for (let trial = 0; trial < 60; trial++) {
+      const [width, height] =
+        trial < edgeDims.length
+          ? edgeDims[trial]
+          : [1 + ((pngRand() * 24) | 0), 1 + ((pngRand() * 24) | 0)];
+      const colorType = colorTypes[trial % colorTypes.length];
+      seenColorTypes.add(colorType);
+      const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+      const pixels = new Uint8Array(width * height * bpp);
+      const palette = colorType === 3 ? Buffer.alloc(16 * 3) : null;
+      const trns = colorType === 3 ? Buffer.alloc(8) : null;
+      if (palette) {
+        for (let i = 0; i < palette.length; i++) palette[i] = (pngRand() * 256) | 0;
+        for (let i = 0; i < trns.length; i++) trns[i] = (pngRand() * 256) | 0;
+        for (let i = 0; i < pixels.length; i++) pixels[i] = (pngRand() * 16) | 0;
+      } else {
+        for (let i = 0; i < pixels.length; i++) pixels[i] = (pngRand() * 256) | 0;
+      }
+      const rowFilters = Array.from({ length: height }, (_, y) => {
+        const f = trial < 10 ? (trial + y) % 5 : (pngRand() * 5) | 0;
+        seenFilters.add(f);
+        return f;
+      });
+      const png = encodeFilteredPng({ width, height, colorType, pixels, rowFilters, palette, trns });
+      const decoded = decodePng(png);
+      assert.equal(decoded.width, width);
+      assert.equal(decoded.height, height);
+
+      const expectedRgba = new Uint8Array(width * height * 4);
+      if (colorType === 6) {
+        expectedRgba.set(pixels);
+      } else if (colorType === 2) {
+        for (let i = 0, j = 0; i < pixels.length; i += 3, j += 4) {
+          expectedRgba[j] = pixels[i];
+          expectedRgba[j + 1] = pixels[i + 1];
+          expectedRgba[j + 2] = pixels[i + 2];
+          expectedRgba[j + 3] = 255;
+        }
+      } else if (colorType === 4) {
+        for (let i = 0, j = 0; i < pixels.length; i += 2, j += 4) {
+          expectedRgba[j] = pixels[i];
+          expectedRgba[j + 1] = pixels[i];
+          expectedRgba[j + 2] = pixels[i];
+          expectedRgba[j + 3] = pixels[i + 1];
+        }
+      } else if (colorType === 0) {
+        for (let i = 0, j = 0; i < pixels.length; i++, j += 4) {
+          expectedRgba[j] = pixels[i];
+          expectedRgba[j + 1] = pixels[i];
+          expectedRgba[j + 2] = pixels[i];
+          expectedRgba[j + 3] = 255;
+        }
+      } else {
+        for (let i = 0, j = 0; i < pixels.length; i++, j += 4) {
+          const idx = pixels[i];
+          expectedRgba[j] = palette[idx * 3];
+          expectedRgba[j + 1] = palette[idx * 3 + 1];
+          expectedRgba[j + 2] = palette[idx * 3 + 2];
+          expectedRgba[j + 3] = idx < trns.length ? trns[idx] : 255;
+        }
+      }
+      assert.deepEqual(decoded.rgba, expectedRgba, `PNG decode mismatch on trial ${trial} (${width}x${height} colorType=${colorType})`);
+
+      if (colorType === 6) {
+        const reEncoded = encodePngRgba(width, height, expectedRgba);
+        // Verify every chunk CRC written by encodePngRgba matches textbook refCrc32.
+        let off = 8;
+        while (off + 12 <= reEncoded.length) {
+          const len = reEncoded.readUInt32BE(off);
+          const gotCrc = reEncoded.readUInt32BE(off + 8 + len);
+          assert.equal(gotCrc, refCrc32(reEncoded.subarray(off + 4, off + 8 + len)));
+          off += 12 + len;
+        }
+        assert.deepEqual(decodePng(reEncoded).rgba, expectedRgba);
+      }
+    }
+    assert.deepEqual([...seenFilters].sort((a, b) => a - b), [0, 1, 2, 3, 4]);
+    assert.deepEqual([...seenColorTypes].sort((a, b) => a - b), [0, 2, 3, 4, 6]);
+
+    // Corrupted CRC and unknown filter type (>=5) still fail closed.
+    const validPng = solidPng(4, 4, 10, 20, 30);
+    const badCrcPng = Buffer.from(validPng);
+    badCrcPng[badCrcPng.length - 1] ^= 0x01;
+    assert.throws(() => decodePng(badCrcPng), (e) => e instanceof VisualJudgeError && e.code === "INVALID_INPUT");
+    const badFilterRaw = Buffer.from([5, 0, 0, 0, 0]);
+    const badFilterIhdr = Buffer.alloc(13);
+    badFilterIhdr.writeUInt32BE(1, 0);
+    badFilterIhdr.writeUInt32BE(1, 4);
+    badFilterIhdr[8] = 8;
+    badFilterIhdr[9] = 6;
+    const badFilterPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      refChunk("IHDR", badFilterIhdr),
+      refChunk("IDAT", deflateSync(badFilterRaw)),
+      refChunk("IEND", Buffer.alloc(0)),
+    ]);
+    assert.throws(() => decodePng(badFilterPng), (e) => e instanceof VisualJudgeError && e.code === "INVALID_INPUT");
+
+    // 2. Seeded randomized bit-exact parity for diffRgbaTwoScale (aligned & odd/misaligned views, thresholds, sizes).
+    const diffRand = makePrng(20261216);
+    const wrapWithOffset = (pixels, byteOffset) => {
+      const backing = new Uint8Array(byteOffset + pixels.length + 7);
+      backing.fill(0xee);
+      backing.set(pixels, byteOffset);
+      return new Uint8Array(backing.buffer, byteOffset, pixels.length);
+    };
+    const blockSizes = [1, 2, 3, 5, 8, 16, 32];
+    const strongThresholds = [-1, 0, 12, 48, 255];
+    const weakThresholds = [-1, 0, 4, 8, 255];
+    const blockThresholds = [-1, 0, 2, 6, 20];
+    const seenOffsets = new Set();
+    for (let trial = 0; trial < 80; trial++) {
+      const bw = 1 + ((diffRand() * 34) | 0);
+      const bh = 1 + ((diffRand() * 34) | 0);
+      const sameDim = trial % 3 !== 0;
+      const aw = sameDim ? bw : 1 + ((diffRand() * 34) | 0);
+      const ah = sameDim ? bh : 1 + ((diffRand() * 34) | 0);
+      const bPixels = new Uint8Array(bw * bh * 4);
+      for (let i = 0; i < bPixels.length; i++) bPixels[i] = (diffRand() * 256) | 0;
+      let aPixels;
+      const mode = trial % 4;
+      if (sameDim && mode === 0) {
+        aPixels = new Uint8Array(bPixels);
+      } else if (sameDim && mode === 1) {
+        aPixels = new Uint8Array(bPixels);
+        const edits = 1 + ((diffRand() * Math.min(30, bw * bh)) | 0);
+        for (let e = 0; e < edits; e++) {
+          const idx = ((diffRand() * (bw * bh)) | 0) * 4;
+          aPixels[idx + ((diffRand() * 4) | 0)] = (diffRand() * 256) | 0;
+        }
+      } else {
+        aPixels = new Uint8Array(aw * ah * 4);
+        for (let i = 0; i < aPixels.length; i++) aPixels[i] = (diffRand() * 256) | 0;
+      }
+      const bOff = trial % 8;
+      const aOff = (trial * 3 + 1) % 8;
+      seenOffsets.add(bOff);
+      seenOffsets.add(aOff);
+      const before = { width: bw, height: bh, rgba: wrapWithOffset(bPixels, bOff) };
+      const after =
+        sameDim && trial % 16 === 0
+          ? before
+          : { width: aw, height: ah, rgba: wrapWithOffset(aPixels, aOff) };
+      const opts = {
+        blockSize: blockSizes[trial % blockSizes.length],
+        strongThreshold: strongThresholds[trial % strongThresholds.length],
+        weakThreshold: weakThresholds[(trial * 2) % weakThresholds.length],
+        blockThreshold: blockThresholds[(trial * 3) % blockThresholds.length],
+        withImage: trial % 2 === 0,
+      };
+      const got = diffRgbaTwoScale(before, after, opts);
+      const want = refDiffRgbaTwoScale(before, after, opts);
+      assert.deepEqual(got, want, `diffRgbaTwoScale mismatch on trial ${trial} (b=${bw}x${bh}@${bOff}, a=${aw}x${ah}@${aOff}, opts=${JSON.stringify(opts)})`);
+    }
+    assert.deepEqual([...seenOffsets].sort((a, b) => a - b), [0, 1, 2, 3, 4, 5, 6, 7]);
+
+    // 3. comparePngTwoScale with withImage:true returns null diffPng when identical and bit-exact diffPng when differing.
+    const samePng = solidPng(20, 20, 40, 80, 120);
+    const sameCmp = comparePngTwoScale(samePng, samePng, { withImage: true });
+    assert.equal(sameCmp.differs, false);
+    assert.equal(sameCmp.diffPng, null);
+    const changedPng = pngWithBand(20, 20, 6, 12);
+    const diffPngCmp = comparePngTwoScale(samePng, changedPng, { withImage: true });
+    assert.equal(diffPngCmp.differs, true);
+    assert.ok(diffPngCmp.diffPng !== null);
+    const expectedImg = refDiffRgbaTwoScale(decodePng(samePng), decodePng(changedPng), { withImage: true }).imageRgba;
+    assert.deepEqual(decodePng(diffPngCmp.diffPng).rgba, expectedImg);
+  });
+
   it("evaluates UI Checklist v2 rules (cap floor, Item 12 rank regressions, Item 11 palette, broken-is-not-removed, 2nd-round confirmation)", () => {
     assert.equal(UI_CHECKLIST_VERSION, 2);
     assert.equal(Object.keys(UI_CHECKLIST_ITEMS).length, 14);
@@ -948,6 +1305,44 @@ describe("visual-judge.mjs adversarial security and stream lockdown", () => {
     );
     assert.equal(disagreementWithMeasurement({ difference_seen: true }, true), null);
     assert.ok(disagreementWithMeasurement({ difference_seen: true }, false) !== null);
+  });
+
+  it("redacts depot_project_* and sk-proj-* tokens cleanly in linear time without false positives", () => {
+    const depotProject = "depot_" + "project_" + "a1B2c3D4e5F6g7H8i9J0k1L2";
+    const depotOrg = "depot_" + "org_" + "a1B2c3D4e5F6g7H8i9J0k1L2";
+    const depotUser = "depot_" + "user_" + "a1B2c3D4e5F6g7H8i9J0k1L2";
+    const depotProj = "depot_" + "proj_" + "a1B2c3D4e5F6g7H8i9J0k1L2";
+    const skProj = "sk-" + "proj-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4";
+    const skLive = "sk-" + "live-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4";
+    const skTest = "sk-" + "test-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4";
+    const skLegacy = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+    const skAnt = "sk-" + "ant-" + "api03-a1B2c3D4e5F6g7H8i9J0k1L2";
+
+    for (const [label, tok, expectedKind] of [
+      ["depot_project", depotProject, "depot-token"],
+      ["depot_org", depotOrg, "depot-token"],
+      ["depot_user", depotUser, "depot-token"],
+      ["depot_proj", depotProj, "depot-token"],
+      ["sk-proj", skProj, "openai-key"],
+      ["sk-live", skLive, "openai-key"],
+      ["sk-test", skTest, "openai-key"],
+      ["sk-legacy", skLegacy, "openai-key"],
+      ["sk-ant", skAnt, "anthropic-key"],
+    ]) {
+      const res = redactSecrets(`prefix ${tok} suffix`);
+      assert.equal(res.text, `prefix [redacted:${expectedKind}] suffix`, `${label} should redact as ${expectedKind}`);
+      assert.equal(res.count, 1, `${label} count`);
+    }
+
+    const benign = "depot_project_short sk-proj-short desktop-proj-item normal prose";
+    assert.deepEqual(redactSecrets(benign), { text: benign, count: 0 });
+
+    // Linear-time guard (no ReDoS on repetitive prefixes).
+    const started = performance.now();
+    for (const piece of ["sk-proj-", "sk-live-", "sk-a ", "depot_project_"]) {
+      redactSecrets(piece.repeat(25_000));
+    }
+    assert.ok(performance.now() - started < 2_000, `redaction took ${Math.round(performance.now() - started)} ms`);
   });
 
   it("enforces Claude and Gemini CLI/settings lockdown and stream refusals fail-closed", () => {

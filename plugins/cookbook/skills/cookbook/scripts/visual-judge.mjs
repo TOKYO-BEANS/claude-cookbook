@@ -22,7 +22,7 @@ import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { deflateSync, inflateSync } from "node:zlib";
+import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
 import { safeReadRegularFileNoFollow, writeFileAtomic } from "./lib/atomic-io.mjs";
 import { DEFAULT_MODELS, decide, geminiStatus, readUsage, resolveModels } from "./model-budget.mjs";
 
@@ -127,11 +127,11 @@ const SECRET_PATTERNS = Object.freeze([
   ["github-token", /\bgithub_pat_[A-Za-z0-9_]{50,}/g],
   ["github-token", /\bgh[pousr]_[A-Za-z0-9]{36,}/g],
   ["anthropic-key", /\bsk-ant-[A-Za-z0-9_-]{20,}/g],
-  ["openai-key", /\bsk-[A-Za-z0-9]{32,}/g],
+  ["openai-key", /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,}/g],
   ["slack-token", /\bxox[baprs]-[A-Za-z0-9-]{10,}/g],
   ["google-api-key", /\bAIza[0-9A-Za-z_-]{35}/g],
   ["stripe-key", /\b[rs]k_live_[0-9a-zA-Z]{20,}/g],
-  ["depot-token", /\bdepot_(?:org|user|proj)_[A-Za-z0-9_-]{20,}/g],
+  ["depot-token", /\bdepot_(?:org|user|proj|project)_[A-Za-z0-9_-]{20,}/g],
   ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g],
 ]);
 const BEARER_RE = /(Authorization:[ \t]*Bearer[ \t]+)[A-Za-z0-9._~+/-]+=*/gi;
@@ -804,29 +804,8 @@ export function worstCaseVisualRunUsd(model, { promptTokens, maxTokens = VISUAL_
 // Zero-Dependency PNG Codec, Two-Scale Pixel Diff, Bands & Vertical Tiling
 // ---------------------------------------------------------------------------------------------
 
-const CRC_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? (0xedb88320 ^ (c >>> 1)) >>> 0 : c >>> 1;
-    table[i] = c;
-  }
-  return table;
-})();
-
 function crc32(buf) {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function paethPredictor(a, b, c) {
-  const p = a + b - c;
-  const pa = Math.abs(p - a);
-  const pb = Math.abs(p - b);
-  const pc = Math.abs(p - c);
-  if (pa <= pb && pa <= pc) return a;
-  return pb <= pc ? b : c;
+  return zlibCrc32(buf);
 }
 
 export function decodePng(buffer) {
@@ -926,23 +905,56 @@ export function decodePng(buffer) {
   }
 
   const recon = new Uint8Array(stride * height);
+  const rowStride = stride + 1;
   for (let y = 0; y < height; y++) {
-    const srcRow = y * (stride + 1);
+    const srcRow = y * rowStride;
+    const srcStart = srcRow + 1;
     const dstRow = y * stride;
     const filterType = raw[srcRow];
-    for (let x = 0; x < stride; x++) {
-      const byte = raw[srcRow + 1 + x];
-      const left = x >= bpp ? recon[dstRow + x - bpp] : 0;
-      const up = y > 0 ? recon[dstRow - stride + x] : 0;
-      const upLeft = y > 0 && x >= bpp ? recon[dstRow - stride + x - bpp] : 0;
-      let val;
-      if (filterType === 0) val = byte;
-      else if (filterType === 1) val = (byte + left) & 0xff;
-      else if (filterType === 2) val = (byte + up) & 0xff;
-      else if (filterType === 3) val = (byte + ((left + up) >>> 1)) & 0xff;
-      else if (filterType === 4) val = (byte + paethPredictor(left, up, upLeft)) & 0xff;
-      else throw new VisualJudgeError("INVALID_INPUT", `unknown PNG filter type ${filterType}`);
-      recon[dstRow + x] = val;
+    if (filterType === 0) {
+      recon.set(raw.subarray(srcStart, srcStart + stride), dstRow);
+    } else if (filterType === 1) {
+      for (let x = 0; x < bpp; x++) recon[dstRow + x] = raw[srcStart + x];
+      for (let x = bpp; x < stride; x++) recon[dstRow + x] = (raw[srcStart + x] + recon[dstRow + x - bpp]) & 0xff;
+    } else if (filterType === 2) {
+      if (y === 0) {
+        recon.set(raw.subarray(srcStart, srcStart + stride), dstRow);
+      } else {
+        const prevRow = dstRow - stride;
+        for (let x = 0; x < stride; x++) recon[dstRow + x] = (raw[srcStart + x] + recon[prevRow + x]) & 0xff;
+      }
+    } else if (filterType === 3) {
+      if (y === 0) {
+        for (let x = 0; x < bpp; x++) recon[dstRow + x] = raw[srcStart + x];
+        for (let x = bpp; x < stride; x++) recon[dstRow + x] = (raw[srcStart + x] + (recon[dstRow + x - bpp] >>> 1)) & 0xff;
+      } else {
+        const prevRow = dstRow - stride;
+        for (let x = 0; x < bpp; x++) recon[dstRow + x] = (raw[srcStart + x] + (recon[prevRow + x] >>> 1)) & 0xff;
+        for (let x = bpp; x < stride; x++) {
+          recon[dstRow + x] = (raw[srcStart + x] + ((recon[dstRow + x - bpp] + recon[prevRow + x]) >>> 1)) & 0xff;
+        }
+      }
+    } else if (filterType === 4) {
+      if (y === 0) {
+        for (let x = 0; x < bpp; x++) recon[dstRow + x] = raw[srcStart + x];
+        for (let x = bpp; x < stride; x++) recon[dstRow + x] = (raw[srcStart + x] + recon[dstRow + x - bpp]) & 0xff;
+      } else {
+        const prevRow = dstRow - stride;
+        for (let x = 0; x < bpp; x++) recon[dstRow + x] = (raw[srcStart + x] + recon[prevRow + x]) & 0xff;
+        for (let x = bpp; x < stride; x++) {
+          const a = recon[dstRow + x - bpp];
+          const b = recon[prevRow + x];
+          const c = recon[prevRow + x - bpp];
+          const p = a + b - c;
+          const pa = p >= a ? p - a : a - p;
+          const pb = p >= b ? p - b : b - p;
+          const pc = p >= c ? p - c : c - p;
+          const pred = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+          recon[dstRow + x] = (raw[srcStart + x] + pred) & 0xff;
+        }
+      }
+    } else {
+      throw new VisualJudgeError("INVALID_INPUT", `unknown PNG filter type ${filterType}`);
     }
   }
 
@@ -1025,7 +1037,50 @@ export function encodePngRgba(width, height, rgba) {
   ]);
 }
 
-export function diffRgbaTwoScale(before, after, options = {}) {
+function renderDiffImageRgba(width, height, blockSize, blocksWide, after, moved, strongMask) {
+  const imageRgba = new Uint8Array(width * height * 4);
+  const afterWidth = after.width;
+  const afterHeight = after.height;
+  const afterRgba = after.rgba;
+  for (let y = 0; y < height; y++) {
+    const blockRow = ((y / blockSize) | 0) * blocksWide;
+    const dstRow = y * width;
+    const inAfterY = y < afterHeight;
+    const afterRow = y * afterWidth;
+    for (let x = 0; x < width; x++) {
+      const o = (dstRow + x) * 4;
+      if (strongMask !== null && strongMask[dstRow + x] === 1) {
+        imageRgba[o] = 230;
+        imageRgba[o + 1] = 0;
+        imageRgba[o + 2] = 160;
+        imageRgba[o + 3] = 255;
+        continue;
+      }
+      let r = 255;
+      let g = 255;
+      let b = 255;
+      if (inAfterY && x < afterWidth) {
+        const ai = (afterRow + x) * 4;
+        const lum = Math.round((afterRgba[ai] * 0.3 + afterRgba[ai + 1] * 0.59 + afterRgba[ai + 2] * 0.11) * 0.35 + 165);
+        r = lum;
+        g = lum;
+        b = lum;
+      }
+      if (moved !== null && moved[blockRow + ((x / blockSize) | 0)] === 1) {
+        r = 255;
+        g = Math.round(g * 0.72);
+        b = Math.round(b * 0.3);
+      }
+      imageRgba[o] = r;
+      imageRgba[o + 1] = g;
+      imageRgba[o + 2] = b;
+      imageRgba[o + 3] = 255;
+    }
+  }
+  return imageRgba;
+}
+
+function diffRgbaTwoScaleCore(before, after, options = {}) {
   for (const [label, img] of [
     ["before", before],
     ["after", after],
@@ -1048,117 +1103,259 @@ export function diffRgbaTwoScale(before, after, options = {}) {
   const weakThreshold = options.weakThreshold ?? 8;
   const blockSize = options.blockSize ?? 16;
   const blockThreshold = options.blockThreshold ?? 6;
-  const withImage = options.withImage === true;
+  const needMask = options.withImage === true;
   if (!Number.isInteger(blockSize) || blockSize < 1 || blockSize > 256) {
     throw new VisualJudgeError("INVALID_INPUT", "blockSize must be an integer between 1 and 256");
   }
-  const width = Math.max(before.width, after.width);
-  const height = Math.max(before.height, after.height);
+  const bWidth = before.width;
+  const bHeight = before.height;
+  const aWidth = after.width;
+  const aHeight = after.height;
+  const bRgba = before.rgba;
+  const aRgba = after.rgba;
+  const width = Math.max(bWidth, aWidth);
+  const height = Math.max(bHeight, aHeight);
   if (width * height > MAX_PNG_PIXELS) {
     throw new VisualJudgeError("INVALID_INPUT", `combined diff canvas ${width}x${height} exceeds safe pixel limit`);
   }
+  const sameSize = bWidth === aWidth && bHeight === aHeight;
   const blocksWide = Math.ceil(width / blockSize);
   const blocksHigh = Math.ceil(height / blockSize);
+  const canFastSkip = weakThreshold >= 0 && strongThreshold >= 0;
+
+  // Fast-path byte-identical same-size RGBA buffers (common unchanged-route case) via zero-copy native memcmp.
+  if (
+    sameSize &&
+    canFastSkip &&
+    blockThreshold >= 0 &&
+    (bRgba === aRgba ||
+      Buffer.from(bRgba.buffer, bRgba.byteOffset, bRgba.byteLength).equals(
+        Buffer.from(aRgba.buffer, aRgba.byteOffset, aRgba.byteLength),
+      ))
+  ) {
+    return {
+      diff: {
+        width,
+        height,
+        beforeWidth: bWidth,
+        beforeHeight: bHeight,
+        afterWidth: aWidth,
+        afterHeight: aHeight,
+        sameSize: true,
+        strongPixels: 0,
+        weakPixels: 0,
+        blocks: 0,
+        rows: new Uint32Array(height),
+        imageRgba: null,
+      },
+      blockSize,
+      blocksWide,
+      moved: null,
+      strongMask: null,
+    };
+  }
+
   const blockSum = new Float64Array(blocksWide * blocksHigh * 3);
   const blockArea = new Uint32Array(blocksWide * blocksHigh);
-  const strongMask = new Uint8Array(width * height);
+  const strongMask = needMask ? new Uint8Array(width * height) : null;
   const rows = new Uint32Array(height);
   let strongPixels = 0;
   let weakPixels = 0;
 
-  for (let y = 0; y < height; y++) {
-    const blockRow = Math.floor(y / blockSize) * blocksWide;
-    for (let x = 0; x < width; x++) {
-      const inBefore = x < before.width && y < before.height;
-      const inAfter = x < after.width && y < after.height;
-      let delta = inBefore !== inAfter ? 255 : 0;
-      if (inBefore && inAfter) {
-        const bi = (y * before.width + x) * 4;
-        const ai = (y * after.width + x) * 4;
-        const dr = before.rgba[bi] - after.rgba[ai];
-        const dg = before.rgba[bi + 1] - after.rgba[ai + 1];
-        const db = before.rgba[bi + 2] - after.rgba[ai + 2];
-        const da = before.rgba[bi + 3] - after.rgba[ai + 3];
-        delta = Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db), Math.abs(da));
-        const block = blockRow + Math.floor(x / blockSize);
-        blockSum[block * 3] += dr;
-        blockSum[block * 3 + 1] += dg;
-        blockSum[block * 3 + 2] += db;
-        blockArea[block] += 1;
+  const overlapW = Math.min(bWidth, aWidth);
+  const overlapH = Math.min(bHeight, aHeight);
+  const overlapBlocksWide = Math.ceil(overlapW / blockSize);
+  const overlapBlocksHigh = Math.ceil(overlapH / blockSize);
+  for (let by = 0; by < overlapBlocksHigh; by++) {
+    const bh = Math.min(blockSize, overlapH - by * blockSize);
+    const rowBase = by * blocksWide;
+    for (let bx = 0; bx < overlapBlocksWide; bx++) {
+      const bw = Math.min(blockSize, overlapW - bx * blockSize);
+      blockArea[rowBase + bx] = bw * bh;
+    }
+  }
+
+  if (canFastSkip) {
+    const b32 = bRgba.byteOffset % 4 === 0 ? new Uint32Array(bRgba.buffer, bRgba.byteOffset, bRgba.byteLength >>> 2) : null;
+    const a32 = aRgba.byteOffset % 4 === 0 ? new Uint32Array(aRgba.buffer, aRgba.byteOffset, aRgba.byteLength >>> 2) : null;
+    const overhangWeak = 255 > weakThreshold;
+    const overhangStrong = 255 > strongThreshold;
+
+    if (b32 !== null && a32 !== null) {
+      for (let y = 0; y < overlapH; y++) {
+        const blockRow = ((y / blockSize) | 0) * blocksWide;
+        const bRow32 = y * bWidth;
+        const aRow32 = y * aWidth;
+        const dstRow = y * width;
+        let rowStrong = 0;
+        for (let x = 0; x < overlapW; x++) {
+          if (b32[bRow32 + x] === a32[aRow32 + x]) continue;
+          const bi = (bRow32 + x) * 4;
+          const ai = (aRow32 + x) * 4;
+          const dr = bRgba[bi] - aRgba[ai];
+          const dg = bRgba[bi + 1] - aRgba[ai + 1];
+          const db = bRgba[bi + 2] - aRgba[ai + 2];
+          const da = bRgba[bi + 3] - aRgba[ai + 3];
+          const adr = dr < 0 ? -dr : dr;
+          const adg = dg < 0 ? -dg : dg;
+          const adb = db < 0 ? -db : db;
+          const ada = da < 0 ? -da : da;
+          let delta = adr > adg ? adr : adg;
+          if (adb > delta) delta = adb;
+          if (ada > delta) delta = ada;
+          const b3 = (blockRow + ((x / blockSize) | 0)) * 3;
+          blockSum[b3] += dr;
+          blockSum[b3 + 1] += dg;
+          blockSum[b3 + 2] += db;
+          if (delta > weakThreshold) weakPixels++;
+          if (delta > strongThreshold) {
+            strongPixels++;
+            if (strongMask !== null) strongMask[dstRow + x] = 1;
+            rowStrong++;
+          }
+        }
+        if (rowStrong !== 0) rows[y] += rowStrong;
       }
-      if (delta > weakThreshold) weakPixels++;
-      if (delta > strongThreshold) {
-        strongPixels++;
-        strongMask[y * width + x] = 1;
-        rows[y] += 1;
+    } else {
+      for (let y = 0; y < overlapH; y++) {
+        const blockRow = ((y / blockSize) | 0) * blocksWide;
+        const bRow4 = y * bWidth * 4;
+        const aRow4 = y * aWidth * 4;
+        const dstRow = y * width;
+        let rowStrong = 0;
+        for (let x = 0; x < overlapW; x++) {
+          const bi = bRow4 + x * 4;
+          const ai = aRow4 + x * 4;
+          const dr = bRgba[bi] - aRgba[ai];
+          const dg = bRgba[bi + 1] - aRgba[ai + 1];
+          const db = bRgba[bi + 2] - aRgba[ai + 2];
+          const da = bRgba[bi + 3] - aRgba[ai + 3];
+          if ((dr | dg | db | da) === 0) continue;
+          const adr = dr < 0 ? -dr : dr;
+          const adg = dg < 0 ? -dg : dg;
+          const adb = db < 0 ? -db : db;
+          const ada = da < 0 ? -da : da;
+          let delta = adr > adg ? adr : adg;
+          if (adb > delta) delta = adb;
+          if (ada > delta) delta = ada;
+          const b3 = (blockRow + ((x / blockSize) | 0)) * 3;
+          blockSum[b3] += dr;
+          blockSum[b3 + 1] += dg;
+          blockSum[b3 + 2] += db;
+          if (delta > weakThreshold) weakPixels++;
+          if (delta > strongThreshold) {
+            strongPixels++;
+            if (strongMask !== null) strongMask[dstRow + x] = 1;
+            rowStrong++;
+          }
+        }
+        if (rowStrong !== 0) rows[y] += rowStrong;
+      }
+    }
+
+    if (overhangWeak || overhangStrong) {
+      const rightW = width - overlapW;
+      if (rightW > 0) {
+        for (let y = 0; y < overlapH; y++) {
+          if (overhangWeak) weakPixels += rightW;
+          if (overhangStrong) {
+            strongPixels += rightW;
+            if (strongMask !== null) {
+              const start = y * width + overlapW;
+              strongMask.fill(1, start, start + rightW);
+            }
+            rows[y] += rightW;
+          }
+        }
+      }
+      if (overlapH < height) {
+        const tallW = bHeight > aHeight ? bWidth : aWidth;
+        for (let y = overlapH; y < height; y++) {
+          if (overhangWeak) weakPixels += tallW;
+          if (overhangStrong) {
+            strongPixels += tallW;
+            if (strongMask !== null) {
+              const start = y * width;
+              strongMask.fill(1, start, start + tallW);
+            }
+            rows[y] += tallW;
+          }
+        }
+      }
+    }
+  } else {
+    for (let y = 0; y < height; y++) {
+      const blockRow = Math.floor(y / blockSize) * blocksWide;
+      for (let x = 0; x < width; x++) {
+        const inBefore = x < bWidth && y < bHeight;
+        const inAfter = x < aWidth && y < aHeight;
+        let delta = inBefore !== inAfter ? 255 : 0;
+        if (inBefore && inAfter) {
+          const bi = (y * bWidth + x) * 4;
+          const ai = (y * aWidth + x) * 4;
+          const dr = bRgba[bi] - aRgba[ai];
+          const dg = bRgba[bi + 1] - aRgba[ai + 1];
+          const db = bRgba[bi + 2] - aRgba[ai + 2];
+          const da = bRgba[bi + 3] - aRgba[ai + 3];
+          delta = Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db), Math.abs(da));
+          const b3 = (blockRow + Math.floor(x / blockSize)) * 3;
+          blockSum[b3] += dr;
+          blockSum[b3 + 1] += dg;
+          blockSum[b3 + 2] += db;
+        }
+        if (delta > weakThreshold) weakPixels++;
+        if (delta > strongThreshold) {
+          strongPixels++;
+          if (strongMask !== null) strongMask[y * width + x] = 1;
+          rows[y] += 1;
+        }
       }
     }
   }
 
   let blocks = 0;
-  const moved = new Uint8Array(blocksWide * blocksHigh);
+  const moved = needMask ? new Uint8Array(blocksWide * blocksHigh) : null;
   for (let i = 0; i < blockArea.length; i++) {
     const area = blockArea[i];
     if (area === 0) continue;
     const shift = Math.max(Math.abs(blockSum[i * 3]), Math.abs(blockSum[i * 3 + 1]), Math.abs(blockSum[i * 3 + 2])) / area;
     if (shift > blockThreshold) {
       blocks++;
-      moved[i] = 1;
+      if (moved !== null) moved[i] = 1;
       const top = Math.floor(i / blocksWide) * blockSize;
       const endY = Math.min(height, top + blockSize);
       for (let y = top; y < endY; y++) rows[y] += blockSize;
     }
   }
 
-  let imageRgba = null;
-  if (withImage) {
-    imageRgba = new Uint8Array(width * height * 4);
-    for (let y = 0; y < height; y++) {
-      const blockRow = Math.floor(y / blockSize) * blocksWide;
-      for (let x = 0; x < width; x++) {
-        const o = (y * width + x) * 4;
-        let r = 255;
-        let g = 255;
-        let b = 255;
-        if (x < after.width && y < after.height) {
-          const ai = (y * after.width + x) * 4;
-          const lum = Math.round((after.rgba[ai] * 0.3 + after.rgba[ai + 1] * 0.59 + after.rgba[ai + 2] * 0.11) * 0.35 + 165);
-          r = lum;
-          g = lum;
-          b = lum;
-        }
-        if (moved[blockRow + Math.floor(x / blockSize)] === 1) {
-          r = 255;
-          g = Math.round(g * 0.72);
-          b = Math.round(b * 0.3);
-        }
-        if (strongMask[y * width + x] === 1) {
-          r = 230;
-          g = 0;
-          b = 160;
-        }
-        imageRgba[o] = r;
-        imageRgba[o + 1] = g;
-        imageRgba[o + 2] = b;
-        imageRgba[o + 3] = 255;
-      }
-    }
-  }
-
   return {
-    width,
-    height,
-    beforeWidth: before.width,
-    beforeHeight: before.height,
-    afterWidth: after.width,
-    afterHeight: after.height,
-    sameSize: before.width === after.width && before.height === after.height,
-    strongPixels,
-    weakPixels,
-    blocks,
-    rows,
-    imageRgba,
+    diff: {
+      width,
+      height,
+      beforeWidth: bWidth,
+      beforeHeight: bHeight,
+      afterWidth: aWidth,
+      afterHeight: aHeight,
+      sameSize,
+      strongPixels,
+      weakPixels,
+      blocks,
+      rows,
+      imageRgba: null,
+    },
+    blockSize,
+    blocksWide,
+    moved,
+    strongMask,
   };
+}
+
+export function diffRgbaTwoScale(before, after, options = {}) {
+  const { diff, blockSize, blocksWide, moved, strongMask } = diffRgbaTwoScaleCore(before, after, options);
+  if (options.withImage === true) {
+    diff.imageRgba = renderDiffImageRgba(diff.width, diff.height, blockSize, blocksWide, after, moved, strongMask);
+  }
+  return diff;
 }
 
 export function beyondVisualNoise(result, limits = {}) {
@@ -1228,13 +1425,16 @@ export function slicePngIntoTiles(pngBuffer, options) {
 export function comparePngTwoScale(beforePng, afterPng, options = {}) {
   const before = decodePng(beforePng);
   const after = decodePng(afterPng);
-  const diff = diffRgbaTwoScale(before, after, options);
+  const { diff, blockSize, blocksWide, moved, strongMask } = diffRgbaTwoScaleCore(before, after, options);
   const differs = beyondVisualNoise(diff, options);
   const bands = bandsFromDiffRows(diff.rows, {
     ...(options.bandGap !== undefined ? { gap: options.bandGap } : {}),
     ...(options.maxBands !== undefined ? { max: options.maxBands } : {}),
   });
-  const diffPng = differs && diff.imageRgba !== null ? encodePngRgba(diff.width, diff.height, diff.imageRgba) : null;
+  const diffPng =
+    differs && options.withImage === true
+      ? encodePngRgba(diff.width, diff.height, renderDiffImageRgba(diff.width, diff.height, blockSize, blocksWide, after, moved, strongMask))
+      : null;
   return {
     before: { width: before.width, height: before.height },
     after: { width: after.width, height: after.height },

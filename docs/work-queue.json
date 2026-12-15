@@ -215,7 +215,7 @@
         "scripts/agentshield.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Promote bit-exact PNG/pixel-diff optimizations and secret-redaction hardening into Cookbook without altering any visual-check gate semantics or evidence format: (1) in visual-judge.mjs, replace the hand-rolled JS crc32 loop with Node 24+ native zlib.crc32, hoist PNG scanline unfiltering, and add Uint32Array 32-bit identical-pixel fast-skip in diffRgbaTwoScale (keep all before and after tiles intact; prove bit-exact parity and local before/after benchmark); (2) close secret-redaction gaps by matching depot_(?:org|user|proj|project)_ and sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,} in visual-judge.mjs and adding depot_(?:org|user|proj|project)_ to agentshield/sanitize.mjs TOKEN_HINT and token patterns, with unit tests in scripts/visual-judge.test.mjs and scripts/agentshield.test.mjs.",
       "priority": 20,
