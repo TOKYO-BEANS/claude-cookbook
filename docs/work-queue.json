@@ -178,6 +178,48 @@
       "preferredTeammate": "auto",
       "brief": "Harden plugins/cookbook/skills/cookbook/scripts/lib/atomic-io.mjs and scripts/atomic-io.test.mjs: add fsOps.oNoFollow <= 0x7fffffff upper-bound validation; use { bigint: true } on lstatSync/fstatSync in the oNoFollow===0 Windows fallback, comparing BigInt dev/ino directly (rejecting 0n/0 ino, validating numeric mock IDs with Number.isSafeInteger) and using BigInt(maxBytes) size comparisons so 64-bit NTFS File Reference Numbers never lose low bits; treat FreeBSD EMLINK alongside ELOOP for symlink refusal; add optional singleLink (nlink === 1) guard and safeReadRegularFileAsync (single FileHandle open/fstat/bounded-read); add regression tests including a name-swap TOCTOU check proving callers never re-open by path.",
       "priority": 20
+    },
+    {
+      "id": "work-queue-slice-id-claims-and-quota-raw",
+      "title": "Support slice:<id> board claims and preserve raw quota usage in work-queue.mjs",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/work-queue"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/work-queue.mjs",
+        "scripts/work-queue.test.mjs",
+        "plugins/cookbook/skills/cookbook/recipes/work-queue.md"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Promote two work-queue.mjs capabilities into Cookbook's canonical script: (1) parseSliceAreaTag(value) and exact slice:<id> / slice/<id> board-claim matching in findBoardOverlaps and claimOwnsItem (never prefix-matched, never falling through to generic slice area-prefix overlaps), plus reserving slice and slice/* out of queue item areas in validateQueue() so code-done waiting lanes can release shared ownedFiles while preventing duplicate launches of their slice; (2) extractQuotaUsageRaw(raw) preserving normalized raw quota usage telemetry (usage.week, usage.fable, gemini.usage) on interpretBudget(raw).raw for status dashboards. Update recipes/work-queue.md within its byte budget (verify node scripts/check.mjs --room) and add unit tests in scripts/work-queue.test.mjs.",
+      "priority": 10,
+      "note": "Queued by 15 Dec 2026 daily cross-repo harvest scan."
+    },
+    {
+      "id": "visual-judge-fast-png-and-secret-redaction",
+      "title": "Add native zlib.crc32 / Uint32Array PNG diff speedup and close secret-redaction regex gaps",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/visual-judge",
+        "cookbook/agentshield"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+        "scripts/visual-judge.test.mjs",
+        "plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs",
+        "scripts/agentshield.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Promote bit-exact PNG/pixel-diff optimizations and secret-redaction hardening into Cookbook without altering any visual-check gate semantics or evidence format: (1) in visual-judge.mjs, replace the hand-rolled JS crc32 loop with Node 24+ native zlib.crc32, hoist PNG scanline unfiltering, and add Uint32Array 32-bit identical-pixel fast-skip in diffRgbaTwoScale (keep all before and after tiles intact; prove bit-exact parity and local before/after benchmark); (2) close secret-redaction gaps by matching depot_(?:org|user|proj|project)_ and sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,} in visual-judge.mjs and adding depot_(?:org|user|proj|project)_ to agentshield/sanitize.mjs TOKEN_HINT and token patterns, with unit tests in scripts/visual-judge.test.mjs and scripts/agentshield.test.mjs.",
+      "priority": 20,
+      "note": "Queued by 15 Dec 2026 daily cross-repo harvest scan."
     }
   ]
 }
