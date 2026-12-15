@@ -1,6 +1,7 @@
-# Options weighed: cloud sandboxes, boat or Depot
+# Options weighed: sandboxes (Spine local rootless, Depot, boat)
 
-- **Decision (26 Nov 2026): Depot sandboxes; boat cancelled** (owner yes, "Reduce Costs and Improve Workflows" chat). boat: USD 20/month (+ USD 30/month AI cred proxy, switched off that day); used 1.6% of plan (10,725/2,000,000 s in 10 days). Depot already paid per use for CI.
+- **Decision (15 Dec 2026, Spine-primary switch):** **Spine local rootless sandbox (`bin/spine-sandbox.mjs`)** owns pre-push tests & isolated runs for all `TOKYO-BEANS/*` repos (`USD 0/run`, measured `~0.33–0.96 s` local rootless Docker overhead vs `8.96–32.4 s` Depot cloud VM upload+boot, unconditional `--network none`, `noexec /tmp` + `/out`, `:ro /workspace`, `TOKYO-BEANS/*` origin check). **Depot Sandboxes** are restricted strictly to untrusted third-party pre-install vetting (`--vet`, refused fail-closed by `spine-sandbox.mjs` w/ exit `75`) plus **2-day warm backup until 17 Dec 2026** ONLY where a host profile is still rolling out (zero new Depot tooling/polish; zero cancellations until owner Stop #1 yes after burn-in).
+- **Prior decision (26 Nov 2026): Depot sandboxes; boat cancelled** (owner yes, "Reduce Costs and Improve Workflows" chat). boat: USD 20/month (+ USD 30/month AI cred proxy, switched off that day); used 1.6% of plan (10,725/2,000,000 s in 10 days). Depot already paid per use for CI.
 - **Measured (20 Nov 2026):** repo suite at `main` (745 tests incl. install), Node 24, 5 runs each, medians:
 
 | Sandbox | Wall | Boot | Upload | Tests | Cost/run |

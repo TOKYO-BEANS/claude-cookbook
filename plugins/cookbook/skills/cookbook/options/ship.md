@@ -1,8 +1,8 @@
 # Options weighed: ship
 
-Chosen by fit on 15 Nov 2026.
+Chosen by fit on 15 Nov 2026; **flipped to Spine-primary 15 Dec 2026** (GitHub/Depot kept strictly as **2-day warm backup until 17 Dec 2026**; zero new GitHub/Depot tooling/polish; zero cancellations until owner approves Stop #1 after burn-in).
 
-- **Source control & PRs: `gh` + Git.** 1 short cmd/answer, zero session overhead. Weighed: GitHub MCP server (dozens of tool names/session for what `gh api` already does); GitHub web UI (only for what has no API).
+- **Source control, changes & sync/deploy bridge: Spine Change Engine (`bin/spine.mjs`, `scripts/spine-live-bridge.mjs`) + Git.** AI-native Change Store (`node:sqlite`), `jj`/Git workspace bridge, proof-gated promote, 1-click forward-revert rollback, & credential-free host sync/deploy bridge enforcing tree equality & Stop #3 visual-check gates. **2-day warm backup (to 17 Dec):** GitHub via `gh` + Git (1 short cmd/answer, zero session overhead). Weighed: GitHub MCP server (dozens of tool names/session); Forgejo 15 LTS (swap only if classic Git UI wanted).
 - **Finished change -> merged PR: `sa-release` (`merge: true`) + T3 `watch_pull_request`** (for waiting). Its merge cmds check merge condition & AI review and refuse w/o them. `sa-release` knows stops and records release check.
   - Weighed: tstack `full-send` (`t3dotgg/tstack`, 9 Markdown skills, read & scanned at `11e37a7`, not installed). Hand-run on Stack-Atlas #181 vs `sa-*` on #182 (Stack-Atlas `HANDOFF.md`, 15 Nov 2026). `sol-loop` did not run then (only Claude provider on).
   - Codex on since 16 Nov 2026, yet `sol-loop` & `council` still not in use (tstack not installed): `sol-loop` picks latest GPT Sol, while ChatGPT sign-in refuses `gpt-6.1-sol` (older `gpt-5.6-sol` answers), and starts reviewer in session's own mode round after round — owner yes to unattended Codex covers consult only, not a loop ([codex](../recipes/codex.md)). `council` needs 3 providers (only 2 on). Neither checks merge condition in code. PR review already has an owner. Cross-provider review is handled via consult as advice ([codex-consult](../recipes/codex-consult.md)).
