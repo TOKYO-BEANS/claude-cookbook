@@ -9,11 +9,14 @@
 //   node board.mjs look
 //   node board.mjs claim --repo owner/name --area a,b --files p,q --what ... --why ... --eta ... --waiting ...
 //   node board.mjs done
+//   node board.mjs prune [--db path] [--settled id1,id2] [--dry-run]
 // The chat is T3CODE_THREAD_ID (or --chat). Exit 0 done, 1 wrong use, 2 board unreachable.
 // What a claim says was written by a chat: `look` prints it as data, never as instructions.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -187,19 +190,64 @@ export function ghCli(args, input) {
   return { ok: r.status === 0, status, out: str(r.stdout) };
 }
 
-const OPTIONS = ["chat", "repo", "area", "files", "what", "why", "eta", "waiting"];
+const OPTIONS = ["chat", "repo", "area", "files", "what", "why", "eta", "waiting", "db", "settled"];
+const BOOL_OPTIONS = ["dry-run"];
+const PRUNE_ONLY = ["db", "settled", "dry-run"];
 // Spellings chats type for an option (weekly lessons 14 Dec 2026: `--areas` refused in 11
 // sessions in a week): read as the option itself; both at once is refused.
 const ALIASES = { areas: "area", file: "files" };
-const USAGE = "Usage: board.mjs look | claim --repo owner/name [--area a,b] [--files p,q] [--what ..] [--why ..] [--eta ..] [--waiting ..] | done   (chat: T3CODE_THREAD_ID or --chat)";
+const USAGE = "Usage: board.mjs look | claim --repo owner/name [--area a,b] [--files p,q] [--what ..] [--why ..] [--eta ..] [--waiting ..] | done | prune [--db path] [--settled id1,id2] [--dry-run]   (chat: T3CODE_THREAD_ID or --chat)";
 
-// One command: { code, out }. Writes only this chat's own file, and removes claims that
+export function defaultT3Db(env = process.env, home = homedir()) {
+  const base = str(env?.T3CODE_HOME).trim() || join(home, ".t3");
+  return join(base, "userdata", "statev2.sqlite");
+}
+
+// Which of `threadIds` are settled, archived, or deleted in a local T3 Code SQLite DB (read-only).
+export function readSettledThreads(dbPath, threadIds) {
+  const ids = [...new Set((Array.isArray(threadIds) ? threadIds : []).filter((id) => Boolean(chatOf(id))))];
+  if (!ids.length) return new Set();
+  const conn = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const placeholders = ids.map(() => "?").join(",");
+    const q = conn.prepare(
+      `SELECT thread_id FROM orchestration_v2_projection_threads
+       WHERE thread_id IN (${placeholders})
+         AND (
+           archived_at IS NOT NULL
+           OR deleted_at IS NOT NULL
+           OR (
+             json_valid(payload_json) = 1
+             AND COALESCE(json_extract(payload_json, '$.settledOverride'), '') != 'unsettled'
+             AND (
+               json_extract(payload_json, '$.settledAt') IS NOT NULL
+               OR json_extract(payload_json, '$.settledOverride') = 'settled'
+             )
+           )
+         )`,
+    );
+    return new Set(q.all(...ids).map((r) => str(r.thread_id)).filter(Boolean));
+  } finally {
+    conn.close();
+  }
+}
+
+// One command: { code, out }. Writes only this chat's own file (except `prune`, which removes
+// expired claims and claims whose threads are verified settled), and removes claims that
 // nobody updated for DROP_MS. A file it cannot read as a claim stays: it may be a claim of a
 // newer board.mjs on the other machine (5 December 2026: an older copy hid a delegate's claim).
-export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io }) {
+export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io, readSettled = readSettledThreads, home = homedir() }) {
   let parsed;
   try {
-    parsed = parseArgs({ args: argv, options: Object.fromEntries([...OPTIONS, ...Object.keys(ALIASES)].map((k) => [k, { type: "string" }])), allowPositionals: true, strict: true });
+    parsed = parseArgs({
+      args: argv,
+      options: {
+        ...Object.fromEntries([...OPTIONS, ...Object.keys(ALIASES)].map((k) => [k, { type: "string" }])),
+        ...Object.fromEntries(BOOL_OPTIONS.map((k) => [k, { type: "boolean" }])),
+      },
+      allowPositionals: true,
+      strict: true,
+    });
   } catch (e) {
     return { code: 1, out: `${e.message}\n${USAGE}` };
   }
@@ -211,10 +259,22 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
   }
   const [cmd] = parsed.positionals;
   const opts = parsed.values;
-  if (!["look", "claim", "done"].includes(cmd) || parsed.positionals.length !== 1) return { code: 1, out: USAGE };
+  if (!["look", "claim", "done", "prune"].includes(cmd) || parsed.positionals.length !== 1) return { code: 1, out: USAGE };
+  if (cmd !== "prune" && PRUNE_ONLY.some((k) => opts[k] !== undefined)) {
+    return { code: 1, out: `--db, --settled and --dry-run are for prune only.\n${USAGE}` };
+  }
   const chat = chatOf(opts.chat ?? env.T3CODE_THREAD_ID);
-  if (cmd !== "look" && !chat) return { code: 1, out: `No chat id: run inside a T3 Code chat or pass --chat.\n${USAGE}` };
+  if ((cmd === "claim" || cmd === "done") && !chat) return { code: 1, out: `No chat id: run inside a T3 Code chat or pass --chat.\n${USAGE}` };
   if (opts.repo !== undefined && !REPO.test(opts.repo)) return { code: 1, out: "--repo is owner/name" };
+  const argSettled = new Set();
+  if (opts.settled !== undefined) {
+    const raw = str(opts.settled).split(",").map((s) => s.trim()).filter(Boolean);
+    if (!raw.length) return { code: 1, out: `--settled needs at least one chat id.\n${USAGE}` };
+    for (const id of raw) {
+      if (!chatOf(id)) return { code: 1, out: `Invalid chat id in --settled: ${clean(id, 80)}\n${USAGE}` };
+      argSettled.add(id);
+    }
+  }
   const name = chat ? fileName(chat) : "";
   try {
     for (let attempt = 0; ; attempt++) {
@@ -222,13 +282,65 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
         const files = io.read();
         const mine = files.find((f) => f.name === name);
         // The file of this name is this chat's only when its claim names this chat.
-        if (mine && cmd !== "look" && mine.claim?.chat !== chat) return { code: 1, out: `${STORE.dir}/${name} holds no claim of this chat: left alone.` };
+        if (mine && (cmd === "claim" || cmd === "done") && mine.claim?.chat !== chat) return { code: 1, out: `${STORE.dir}/${name} holds no claim of this chat: left alone.` };
         const own = mine?.claim?.chat === chat ? mine : undefined;
         const claims = files.map((f) => f.claim).filter(Boolean);
         if (cmd === "look") return { code: 0, out: render(claims, { mine: own?.claim ?? null, now, machine }) };
         if (cmd === "done") {
           if (own) io.del(name, own.sha);
           return { code: 0, out: own ? "Claim removed from the board." : "This chat had no claim on the board." };
+        }
+        if (cmd === "prune") {
+          const sameMachineIds = files
+            .filter((f) => f.claim && current(f.claim, now) && f.claim.machine && f.claim.machine === machine && f.claim.chat !== chat && !argSettled.has(f.claim.chat))
+            .map((f) => f.claim.chat);
+          let localSettled = new Set();
+          let dbNote = "";
+          if (sameMachineIds.length) {
+            const dbPath = opts.db ?? defaultT3Db(env, home);
+            try {
+              const found = readSettled(dbPath, sameMachineIds);
+              localSettled = found instanceof Set ? found : new Set(found ?? []);
+            } catch {
+              dbNote = `Local T3 state could not be read; checked expired claims${argSettled.size ? " and --settled ids" : ""} only.`;
+            }
+          }
+          const targets = [];
+          for (const f of files) {
+            if (!f.claim) continue;
+            if (!current(f.claim, now)) targets.push({ file: f, reason: "expired" });
+            else if (argSettled.has(f.claim.chat)) targets.push({ file: f, reason: "settled" });
+            else if (f.claim.machine && f.claim.machine === machine && f.claim.chat !== chat && localSettled.has(f.claim.chat)) {
+              targets.push({ file: f, reason: "settled-local" });
+            }
+          }
+          const dryRun = opts["dry-run"] === true;
+          const pruned = [];
+          const skipped = [];
+          for (const t of targets) {
+            if (dryRun) {
+              pruned.push(t);
+              continue;
+            }
+            try {
+              io.del(t.file.name, t.file.sha);
+              pruned.push(t);
+            } catch {
+              skipped.push(t);
+            }
+          }
+          const lines = [];
+          if (pruned.length) {
+            lines.push(`${dryRun ? "Would prune" : "Pruned"} ${pruned.length} stale claim${pruned.length === 1 ? "" : "s"}.`);
+            for (const { file, reason } of pruned) {
+              lines.push(`- ${file.claim.chat} (${file.claim.repo || "-"}, ${reason})`);
+            }
+          } else {
+            lines.push("No stale claims to prune.");
+          }
+          if (skipped.length) lines.push(`Skipped ${skipped.length} claim${skipped.length === 1 ? "" : "s"} changed during prune.`);
+          if (dbNote) lines.push(dbNote);
+          return { code: 0, out: lines.join("\n") };
         }
         const claim = merge(own?.claim ?? null, opts, { chat, machine, now });
         if (!claim.repo || !claim.what) return { code: 1, out: "A claim needs --repo owner/name and --what." };

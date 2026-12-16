@@ -2,7 +2,11 @@
 // told which share an area or a file with its own, across machines.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DROP_MS, STALE_MS, STORE, chatOf, clean, fileName, filePath, ghStore, merge, overlaps, parseClaim, render, run, tag } from "../plugins/cookbook/skills/cookbook/scripts/board.mjs";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DROP_MS, STALE_MS, STORE, chatOf, clean, fileName, filePath, ghStore, merge, overlaps, parseClaim, readSettledThreads, render, run, tag } from "../plugins/cookbook/skills/cookbook/scripts/board.mjs";
 
 const NOW = Date.parse("2026-12-05T12:00:00Z");
 const HOUR = 3_600_000;
@@ -237,4 +241,87 @@ test("ghStore reads all claims in one GraphQL call and writes through the conten
   assert.deepEqual(calls.at(-1).body, { ref: `refs/heads/${STORE.branch}`, sha: "c" });
   replies.push({ ok: false, status: 0, out: "" });
   assert.throws(() => s.read(), /read: gh failed/);
+});
+
+test("prune removes settled local claims, --settled ids, and expired claims while keeping active and other-machine claims", () => {
+  const dir = mkdtempSync(join(tmpdir(), "board-prune-"));
+  const dbPath = join(dir, "statev2.sqlite");
+  try {
+    const conn = new DatabaseSync(dbPath);
+    conn.exec(`CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      archived_at TEXT,
+      deleted_at TEXT,
+      payload_json TEXT NOT NULL
+    )`);
+    const ins = conn.prepare("INSERT INTO orchestration_v2_projection_threads (thread_id, archived_at, deleted_at, payload_json) VALUES (?, ?, ?, ?)");
+    const settledLocal = "mcp:launch:111111111111";
+    const archivedLocal = "mcp:launch:222222222222";
+    const unsettledOverride = "mcp:launch:333333333333";
+    const activeLocal = "mcp:launch:444444444444";
+    const remoteSettled = "mcp:launch:555555555555";
+    const remoteActive = "mcp:launch:666666666666";
+    const expiredClaim = "mcp:launch:777777777777";
+    ins.run(settledLocal, null, null, JSON.stringify({ settledAt: "2026-12-05T10:00:00Z", settledOverride: "settled" }));
+    ins.run(archivedLocal, "2026-12-05T09:00:00Z", null, JSON.stringify({}));
+    ins.run(unsettledOverride, null, null, JSON.stringify({ settledAt: "2026-12-05T08:00:00Z", settledOverride: "unsettled" }));
+    ins.run(activeLocal, null, null, JSON.stringify({ pinnedAt: "2026-12-05T11:00:00Z" }));
+    conn.close();
+
+    assert.deepEqual(
+      [...readSettledThreads(dbPath, [settledLocal, archivedLocal, unsettledOverride, activeLocal])].sort(),
+      [settledLocal, archivedLocal].sort(),
+    );
+
+    const io = memory();
+    go(io, settledLocal, ["claim", "--repo", "o/r", "--what", "done local"], { machine: "spine" });
+    go(io, archivedLocal, ["claim", "--repo", "o/r", "--what", "archived local"], { machine: "spine" });
+    go(io, unsettledOverride, ["claim", "--repo", "o/r", "--what", "reopened"], { machine: "spine" });
+    go(io, activeLocal, ["claim", "--repo", "o/r", "--what", "pinned active"], { machine: "spine" });
+    go(io, remoteSettled, ["claim", "--repo", "o/r", "--what", "done remote"], { machine: "mk-ThinkPad-T14-Gen-4" });
+    go(io, remoteActive, ["claim", "--repo", "o/r", "--what", "waiting remote"], { machine: "mk-ThinkPad-T14-Gen-4" });
+    // Plant an expired (>7d) claim directly so `claim` above doesn't auto-drop it before `prune` runs.
+    io.files.set(fileName(expiredClaim), {
+      text: JSON.stringify({ v: 1, chat: expiredClaim, machine: "other-host", repo: "o/r", areas: [], files: [], what: "old", why: "", eta: "", waiting: "", updated: new Date(NOW - DROP_MS - HOUR).toISOString() }),
+      sha: "exp1",
+    });
+    io.files.set("unknown.json", { text: "not a claim", sha: "u1" });
+
+    const dry = go(io, A, ["prune", "--db", dbPath, "--settled", remoteSettled, "--dry-run"]);
+    assert.equal(dry.code, 0, dry.out);
+    assert.match(dry.out, /Would prune 4 stale claims\./);
+    assert.equal(io.files.size, 8, "dry-run deletes nothing");
+
+    const real = go(io, A, ["prune", "--db", dbPath, "--settled", remoteSettled]);
+    assert.equal(real.code, 0, real.out);
+    assert.match(real.out, /Pruned 4 stale claims\./);
+    assert.match(real.out, /expired/);
+    assert.match(real.out, /settled-local/);
+    assert.match(real.out, new RegExp(`${remoteSettled}.*settled\\)`));
+    assert.deepEqual(
+      [...io.files.keys()].sort(),
+      [fileName(unsettledOverride), fileName(activeLocal), fileName(remoteActive), "unknown.json"].sort(),
+    );
+
+    const again = go(io, A, ["prune", "--db", dbPath]);
+    assert.equal(again.code, 0, again.out);
+    assert.equal(again.out, "No stale claims to prune.");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("prune handles unreadable DB gracefully and rejects invalid options", () => {
+  const io = memory();
+  go(io, B, ["claim", "--repo", "o/r", "--what", "active"]);
+  const missingDb = go(io, A, ["prune", "--db", "/nonexistent/path/statev2.sqlite"]);
+  assert.equal(missingDb.code, 0, missingDb.out);
+  assert.match(missingDb.out, /No stale claims to prune\./);
+  assert.match(missingDb.out, /Local T3 state could not be read/);
+  assert.ok(io.files.has(fileName(B)), "unreadable DB never drops active claims");
+
+  assert.equal(go(io, A, ["prune", "--settled", "bad"]).code, 1);
+  assert.equal(go(io, A, ["prune", "--settled", ""]).code, 1);
+  assert.equal(go(io, A, ["look", "--dry-run"]).code, 1);
+  assert.equal(go(io, A, ["done", "--settled", B]).code, 1);
 });

@@ -128,11 +128,11 @@ function stopTree(child) {
   for (const pid of below) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
 }
 
-export function defaultRun(argv, { timeoutMs = COMMAND_TIMEOUT_MS, maxBytes = OUTPUT_LIMIT, home = homedir(), input, env } = {}) {
+export function defaultRun(argv, { timeoutMs = COMMAND_TIMEOUT_MS, maxBytes = OUTPUT_LIMIT, home = homedir(), input, env, cwd: cwdOverride } = {}) {
   return new Promise((resolve) => {
     let cwd;
     try {
-      cwd = join(home, ".local", "share", "stack-updates");
+      cwd = typeof cwdOverride === "string" && cwdOverride ? cwdOverride : join(home, ".local", "share", "stack-updates");
       mkdirSync(cwd, { recursive: true });
     } catch (e) {
       return resolve({ code: -1, stdout: "", stderr: `cannot create the working folder: ${cause(e)}` });

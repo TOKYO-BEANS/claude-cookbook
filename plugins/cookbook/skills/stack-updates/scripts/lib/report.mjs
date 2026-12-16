@@ -236,10 +236,13 @@ function costLine(result) {
   const r = isObject(result.reads) ? result.reads : null;
   const bits = [];
   // Only reads that returned answers count as read; a failed read is named apart.
-  const read = count(r?.count), failed = count(r?.failed), missing = count(r?.missingUsage);
+  const read = count(r?.count), failed = count(r?.failed), missing = count(r?.missingUsage), gemini = count(r?.gemini);
   const tokens = read ? `${fmt(r.input)} input and ${fmt(r.output)} output tokens${missing ? ` (${missing} without a token count)` : ""}` : "";
-  if (failed) bits.push(`release notes on the Claude plan: ${read} read, ${failed} failed${tokens ? `; ${tokens}` : ""}`);
-  else if (read) bits.push(`${plural(read, "release note")} read on the Claude plan: ${tokens}`);
+  const provider = gemini > 0
+    ? (gemini >= read ? "on Gemini 4 Neon failover" : `on the Claude plan + Gemini 4 Neon failover (${gemini} Gemini)`)
+    : "on the Claude plan";
+  if (failed) bits.push(`release notes ${provider}: ${read} read, ${failed} failed${tokens ? `; ${tokens}` : ""}`);
+  else if (read) bits.push(`${plural(read, "release note")} read ${provider}: ${tokens}`);
   const paid = list(result.paidChecks).filter((s) => typeof s === "string").map((s) => inert(s));
   if (paid.length === 1) bits.push(`one paid ${paid[0]} check`);
   else if (paid.length > 1) bits.push(`${paid.length} paid checks (${paid.join(", ")})`);

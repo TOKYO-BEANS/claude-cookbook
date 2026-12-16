@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { markSeen, noticeText, readSeen } from "../plugins/cookbook/skills/stack-updates/scripts/lib/notice.mjs";
-import { PLUGIN_ID, RUN_TIMEOUT_MS, daily, resolveScript, runChild } from "../plugins/cookbook/skills/stack-updates/scripts/daily.mjs";
+import { PLUGIN_ID, RUN_TIMEOUT_MS, actionableItems, daily, maybeAutoDispatch, resolveScript, runChild } from "../plugins/cookbook/skills/stack-updates/scripts/daily.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/stack-updates-notice.mjs", import.meta.url));
 const HOOKS_JSON = fileURLToPath(new URL("../plugins/cookbook/hooks/hooks.json", import.meta.url));
@@ -290,4 +290,119 @@ test("runChild: keeps only stderr, and at the time limit stops the process and w
   assert.equal(await waitGone(hung.pid), true);
   if (process.platform === "win32") assert.equal(await waitGone(grandchild), true, "the tree was stopped, not only the child");
   else if (alive(grandchild)) process.kill(grandchild, "SIGKILL");
+});
+
+test("daily auto-dispatch launches one deduplicated morning thread on Gemini failover for routine/broken items and obeys start-check & wait", async (t) => {
+  const home = tmp(t);
+  const folder = join(home, ".claude", "plugins", "cache", "claude-cookbook", "cookbook", "0.99.0");
+  plugin(folder);
+  const cookbookScripts = join(folder, "skills", "cookbook", "scripts");
+  mkdirSync(cookbookScripts, { recursive: true });
+  writeFileSync(join(cookbookScripts, "intake.mjs"), "// stub");
+  writeFileSync(join(cookbookScripts, "codex-start-check.mjs"), "// stub");
+  install(home, folder);
+  const repoDir = join(home, "work", "claude-cookbook");
+  mkdirSync(repoDir, { recursive: true });
+
+  const stateDir = join(home, ".local", "share", "stack-updates");
+  const day = "2026-12-16";
+  const runDir = join(stateDir, "runs", day);
+  mkdirSync(runDir, { recursive: true });
+
+  // Quiet / ask-only result launches nothing.
+  writeFileSync(join(runDir, "result.json"), JSON.stringify({
+    date: day,
+    apply: { routine: [], waiting: [], ask: [{ key: "mise/cli", from: "1.0.0", to: "2.0.0", kind: "command", reason: "major" }] },
+    broken: [],
+  }));
+  assert.equal(actionableItems({ apply: { routine: [] }, broken: [] }).signature, "");
+  let spawned = 0;
+  const noneRes = await daily({
+    home,
+    now: new Date(`${day}T07:00:00`),
+    run: () => ({ status: 0, stdout: "", stderr: "" }),
+    spawnTool: () => { spawned++; return { status: 0, stdout: "" }; },
+  });
+  assert.equal(noneRes, 0);
+  assert.equal(spawned, 0, "ask-only report launches nothing");
+
+  // Routine + broken items trigger intake plan -> start check -> t3 thread start -> deduplicated on re-run.
+  writeFileSync(join(runDir, "result.json"), JSON.stringify({
+    date: day,
+    apply: { routine: [{ key: "shopify-cli/cli", from: "5.2.1", to: "5.2.5", kind: "pinned" }], waiting: [], ask: [] },
+    broken: [{ service: "Parallel", error: "exit 1" }],
+  }));
+  const toolCalls = [];
+  const spawnTool = (cmd, args) => {
+    toolCalls.push({ cmd, args });
+    if (cmd === process.execPath && args[0].endsWith("intake.mjs")) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          action: "launch",
+          modelSelection: { provider: "antigravity", instanceId: "antigravity", model: "gemini-4-neon", options: { thought_level: "high" } },
+          workspaceStrategy: { type: "worktree", baseRef: "origin/spine-mirror/main", startFromOrigin: true },
+        }),
+      };
+    }
+    if (cmd === process.execPath && args[0].endsWith("codex-start-check.mjs")) return { status: 0, stdout: "start Codex here: yes\n" };
+    if (cmd === "t3") return { status: 0, stdout: "mcp:launch:morning123\n", stderr: "" };
+    throw new Error(`unexpected ${cmd} ${args.join(" ")}`);
+  };
+
+  assert.equal(await daily({ home, now: new Date(`${day}T07:00:00`), run: () => ({ status: 0, stdout: "", stderr: "" }), spawnTool }), 0);
+  assert.equal(toolCalls.length, 3);
+  const t3Call = toolCalls[2];
+  assert.equal(t3Call.cmd, "t3");
+  assert.ok(t3Call.args.includes("--provider") && t3Call.args.includes("antigravity"));
+  assert.ok(t3Call.args.includes("--model") && t3Call.args.includes("gemini-4-neon"));
+  assert.ok(t3Call.args.includes("thought_level=high"));
+  const brief = t3Call.args.at(-1);
+  assert.match(brief, /shopify-cli\/cli.*5\.2\.1 -> 5\.2\.5/);
+  assert.match(brief, /Parallel/);
+  assert.match(brief, /NEVER open `runs\/2026-12-16\/texts\/`/);
+  assert.match(brief, /Stop #5/);
+
+  const rec = JSON.parse(readFileSync(join(stateDir, "daily.json"), "utf8"));
+  assert.deepEqual(rec.dispatch, { action: "dispatched", threadId: "mcp:launch:morning123" });
+
+  // Second run on same day & signature deduplicates cleanly (zero extra t3 launches).
+  const before = toolCalls.length;
+  assert.equal(await daily({ home, now: new Date(`${day}T07:05:00`), run: () => ({ status: 0, stdout: "", stderr: "" }), spawnTool }), 0);
+  assert.equal(toolCalls.length, before, "deduplicated same-day dispatch makes no extra spawn calls");
+  assert.equal(JSON.parse(readFileSync(join(stateDir, "daily.json"), "utf8")).dispatch.action, "deduped");
+
+  // Start check refusal (exit 1) blocks non-Claude launch.
+  mkdirSync(join(stateDir, "runs", "2026-12-17"), { recursive: true });
+  writeFileSync(join(stateDir, "runs", "2026-12-17", "result.json"), JSON.stringify({
+    date: "2026-12-17",
+    apply: { routine: [{ key: "uv/cli", from: "0.13.13", to: "0.13.16", kind: "command" }] },
+    broken: [],
+  }));
+  const blocked = maybeAutoDispatch({
+    home,
+    stateDir,
+    day: "2026-12-17",
+    scriptPath: resolveScript(home),
+    repoDir,
+    spawnTool: (cmd, args) => {
+      if (args[0]?.endsWith("intake.mjs")) {
+        return { status: 0, stdout: JSON.stringify({ action: "launch", modelSelection: { provider: "antigravity", instanceId: "antigravity", model: "gemini-4-neon" } }) };
+      }
+      if (args[0]?.endsWith("codex-start-check.mjs")) return { status: 1, stdout: "no" };
+      throw new Error("t3 must not run when start check refuses");
+    },
+  });
+  assert.equal(blocked.action, "blocked");
+
+  // Intake wait action defers cleanly without launching.
+  const waited = maybeAutoDispatch({
+    home,
+    stateDir,
+    day: "2026-12-17",
+    scriptPath: resolveScript(home),
+    repoDir,
+    spawnTool: () => ({ status: 0, stdout: JSON.stringify({ action: "wait", why: "both Claude and Gemini drained" }) }),
+  });
+  assert.equal(waited.action, "waiting");
 });

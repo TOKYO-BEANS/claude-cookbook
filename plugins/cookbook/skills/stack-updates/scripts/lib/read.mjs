@@ -36,11 +36,17 @@
 // result names no other model; any tool use or tool result anywhere in the stream
 // fails it; the answer comes only from the final result event.
 import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { defaultRun } from "./inventory.mjs";
 
 export const READ_MODEL = "claude-opus-5-5";
 export const READ_EFFORT = "high";
 export const READ_BUDGET_USD = "0.50";
+export const GEMINI_READ_MODEL = "gemini-4-neon";
+export const GEMINI_READ_EFFORT = "high";
+export const GEMINI_NO_TOOLS_AGENT = "cookbook-no-tools";
 export const READ_TIMEOUT_MS = 120_000;
 export const READ_OUTPUT_LIMIT = 400_000; // bytes of the stream read; a longer stream is a failed read
 export const RELEASE_TEXT_LIMIT = 12_000; // characters of release text per change
@@ -49,6 +55,26 @@ export const ANSWER_LIMIT = 300; // characters per answer
 const META_LIMIT = 200;
 const REASON_LIMIT = 180;
 export const ANSWER_KEYS = Object.freeze(["changed", "affects", "adopt"]);
+
+export const GEMINI_STRICT_DENY_SETTINGS = Object.freeze({
+  agentMode: "",
+  toolPermission: "strict",
+  allowNonWorkspaceAccess: false,
+  useG1Credits: false,
+  enableTerminalSandbox: true,
+  permissions: Object.freeze({
+    allow: Object.freeze([]),
+    deny: Object.freeze([
+      "read_file(*)",
+      "write_file(*)",
+      "command(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "download_url(*)",
+      "mcp(*)",
+    ]),
+  }),
+});
 
 const SYSTEM_PROMPT =
   "You read release notes for the owner of a small tool stack and answer three questions about one update as one JSON object. " +
@@ -111,6 +137,131 @@ export function readEnv(base = process.env) {
   env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL = "1";
   env.DISABLE_AUTOUPDATER = "1"; // runEnv drops the base's own value in any letter case
   return env;
+}
+
+const GEMINI_DROP_PREFIXES = ["GEMINI", "GOOGLE", "CLOUDSDK", "VERTEX", "ANTHROPIC", "CLAUDE"];
+
+/** Environment overrides for locked-down `agy` failover: zero API keys, zero Vertex/ADC vars, zero proxies. */
+export function readGeminiEnv(base = process.env) {
+  const env = {
+    GEMINI_API_KEY: null,
+    GOOGLE_API_KEY: null,
+    GOOGLE_APPLICATION_CREDENTIALS: null,
+    GOOGLE_CLOUD_PROJECT: null,
+    GOOGLE_CLOUD_LOCATION: null,
+    ANTHROPIC_API_KEY: null,
+    ANTHROPIC_AUTH_TOKEN: null,
+    ANTHROPIC_BASE_URL: null,
+  };
+  for (const k of NETWORK_ENV) env[k] = null;
+  for (const k of Object.keys(base)) {
+    const up = k.toUpperCase();
+    if (GEMINI_DROP_PREFIXES.some((p) => up.startsWith(p))) env[k] = null;
+  }
+  env.DISABLE_AUTOUPDATER = "1";
+  return env;
+}
+
+function readOptionalJson(filePath) {
+  if (!existsSync(filePath)) return { ok: true, value: null };
+  let raw;
+  try {
+    raw = readFileSync(filePath, "utf8");
+  } catch (e) {
+    return { ok: false, error: `could not read agy settings (${cause(e)})` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "agy settings file is not valid JSON" };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "agy settings file must be a JSON object" };
+  }
+  return { ok: true, value: parsed };
+}
+
+/** Verifies Antigravity user settings allow subscription-only, non-paid-credit, non-always-proceed execution. */
+export function assertGeminiSubscriptionSettings(home = homedir()) {
+  const cli = readOptionalJson(join(home, ".gemini", "antigravity-cli", "settings.json"));
+  if (!cli.ok) return cli;
+  if (cli.value) {
+    const s = cli.value;
+    if (typeof s.modelProvider === "string" && s.modelProvider.trim().length > 0) {
+      return { ok: false, error: `agy modelProvider "${oneLine(s.modelProvider)}" is not subscription auth` };
+    }
+    if (s.useG1Credits === true) return { ok: false, error: "agy useG1Credits is enabled" };
+    if (s.gcp && typeof s.gcp === "object" && !Array.isArray(s.gcp) && Object.keys(s.gcp).length > 0) {
+      return { ok: false, error: "agy gcp config is present" };
+    }
+    if (s.auth && typeof s.auth === "object" && typeof s.auth.type === "string" && s.auth.type.trim() && s.auth.type.trim() !== "oauth-personal") {
+      return { ok: false, error: `agy auth.type "${oneLine(s.auth.type)}" is not oauth-personal` };
+    }
+    if (s.toolPermission === "always-proceed") return { ok: false, error: 'agy toolPermission is "always-proceed"' };
+  }
+  const globalCfg = readOptionalJson(join(home, ".gemini", "config", "config.json"));
+  if (!globalCfg.ok) return globalCfg;
+  if (globalCfg.value?.enableAdc === true) return { ok: false, error: "agy enableAdc is enabled" };
+  return { ok: true };
+}
+
+function writeNoToolsGeminiAgent(workDir) {
+  const agentDir = join(workDir, ".agents", "agents", GEMINI_NO_TOOLS_AGENT);
+  mkdirSync(agentDir, { recursive: true, mode: 0o700 });
+  const content = [
+    "---",
+    `name: ${GEMINI_NO_TOOLS_AGENT}`,
+    "description: Tool-free release-note reader for Cookbook stack-updates.",
+    "tools: []",
+    "mainAgent: true",
+    "subagent: false",
+    "model: inherit",
+    "commandExecutionPolicy: off",
+    "mcpServers: []",
+    "skills: []",
+    "plugins: []",
+    "---",
+    "",
+    SYSTEM_PROMPT,
+    "",
+  ].join("\n");
+  const file = join(agentDir, "agent.md");
+  writeFileSync(file, content, { encoding: "utf8", mode: 0o600 });
+  return file;
+}
+
+function writeGeminiStrictSettings(settingsDir) {
+  const file = join(settingsDir, "settings.json");
+  writeFileSync(file, `${JSON.stringify(GEMINI_STRICT_DENY_SETTINGS)}\n`, { encoding: "utf8", mode: 0o600 });
+  return file;
+}
+
+/**
+ * `buildGeminiRequest(change, tool, recipeText, releaseText, { settingsFile, timeoutMs, agy }) -> { argv, stdin, env }`.
+ * Mirrors `buildRequest` for locked-down tool-free Gemini 4 Neon High failover: fixed argv,
+ * fenced release notes and recipe passed only as JSON stdin user message.
+ */
+export function buildGeminiRequest(change, tool, recipeText, releaseText, { settingsFile, timeoutMs = READ_TIMEOUT_MS, agy = "agy" } = {}) {
+  const { stdin: prompt } = buildRequest(change, tool, recipeText, releaseText);
+  const timeoutSeconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const argv = [
+    agy,
+    "--model", GEMINI_READ_MODEL,
+    "--effort", GEMINI_READ_EFFORT,
+    "--agent", GEMINI_NO_TOOLS_AGENT,
+    "--sandbox",
+    ...(settingsFile ? ["--settings", settingsFile] : []),
+    "--input-format", "stream-json",
+    "--output-format", "stream-json",
+    "--disable-slash-commands",
+    "--print-timeout", `${timeoutSeconds}s`,
+  ];
+  return {
+    argv,
+    stdin: `${JSON.stringify({ event: "user", message: { content: prompt } })}\n`,
+    env: readGeminiEnv(),
+  };
 }
 
 /**
@@ -288,13 +439,111 @@ function lastSubtype(stdout) {
   try { const e = JSON.parse(line); return e?.type === "result" ? oneLine(e.subtype, "") : ""; } catch { return ""; }
 }
 
+const GEMINI_MODEL_MATCH = new RegExp(`^${GEMINI_READ_MODEL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:-high)?$`, "i");
+
+function geminiUsageOf(u) {
+  if (!u || typeof u !== "object" || !Number.isFinite(u.input_tokens) || !Number.isFinite(u.output_tokens)) return undefined;
+  const n = (v) => (Number.isFinite(v) && v >= 0 ? v : 0);
+  return { input: n(u.input_tokens) + n(u.cache_read_tokens), output: n(u.output_tokens) };
+}
+
+/** Verifies locked-down `agy --output-format stream-json` output -> `{ text, usage }` or `{ error }`. */
+export function readGeminiStream(stdout) {
+  const events = [];
+  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { return { error: "the gemini stream is not JSON lines" }; }
+    if (e === null || typeof e !== "object" || Array.isArray(e)) return { error: "the gemini stream is not JSON lines" };
+    events.push(e);
+  }
+  const inits = events.filter((e) => e.event === "init");
+  if (inits.length === 0) return { error: "the gemini stream has no init event" };
+  if (inits.length > 1) return { error: "the gemini stream has more than one init event" };
+  const results = events.filter((e) => e.event === "result");
+  if (results.length > 1) return { error: "the gemini stream has more than one result event" };
+  const init = inits[0]?.init;
+  if (!init || typeof init !== "object" || Array.isArray(init)) return { error: "the gemini init payload is missing" };
+  if (init.permission_mode !== "strict") return { error: `gemini permission_mode was ${cutPoints(oneLine(init.permission_mode, "missing"), 40)}` };
+  if (typeof init.agent === "string" && init.agent.trim() && init.agent.trim() !== GEMINI_NO_TOOLS_AGENT) {
+    return { error: `gemini agent was ${cutPoints(oneLine(init.agent), 60)}` };
+  }
+  if (typeof init.model !== "string" || !GEMINI_MODEL_MATCH.test(init.model.trim())) {
+    return { error: `the gemini model was ${cutPoints(oneLine(init.model, "not named"), 60)}` };
+  }
+  for (const e of events) {
+    if (e.event === "step_update" && e.step_update?.step_type === "tool") return { error: "gemini invoked a tool" };
+    const hit = hasToolBlock(e);
+    if (hit === null) return { error: "the gemini stream is nested too deeply to check" };
+    if (hit) return { error: "gemini invoked a tool" };
+  }
+  const last = events.at(-1);
+  if (last?.event !== "result" || !last.result || typeof last.result !== "object") return { error: "the gemini stream has no final result" };
+  const r = last.result;
+  const status = String(r.status ?? "").trim().toUpperCase();
+  const errMsg = String(r.error ?? "").trim();
+  if (status !== "SUCCESS" || errMsg.length > 0 || typeof r.response !== "string") {
+    return { error: `the gemini run ended with ${cutPoints(oneLine(errMsg || status, "an error"), 60)}` };
+  }
+  return { text: r.response, usage: geminiUsageOf(r.usage) };
+}
+
+/** True only when Claude failed for availability/quota/exit reasons (never security refusals or malformed answers). */
+export function shouldFailoverToGemini(reason) {
+  const s = String(reason ?? "");
+  return /^(?:exit \d+|timed out after |the run ended with error_)/i.test(s) ||
+    /(?:spawn|ENOENT|EACCES|rate.?limit|quota|usage.?limit|weekly limit|overloaded|5\d\d)/i.test(s);
+}
+
+async function runGeminiRead(change, tool, recipeText, releaseText, { run, home, agy = "agy" }) {
+  const homeDir = home || homedir();
+  const check = assertGeminiSubscriptionSettings(homeDir);
+  if (!check.ok) return { error: check.error };
+  let workDir = null;
+  let settingsDir = null;
+  try {
+    workDir = mkdtempSync(join(tmpdir(), "cookbook-read-gemini-"));
+    settingsDir = mkdtempSync(join(tmpdir(), "cookbook-read-gemini-cfg-"));
+    writeNoToolsGeminiAgent(workDir);
+    const settingsFile = writeGeminiStrictSettings(settingsDir);
+    const { argv, stdin, env } = buildGeminiRequest(change, tool, recipeText, releaseText, { settingsFile, agy });
+    let res;
+    try {
+      res = await run(argv, { home: homeDir, cwd: workDir, timeoutMs: READ_TIMEOUT_MS, maxBytes: READ_OUTPUT_LIMIT, input: stdin, env });
+    } catch (e) {
+      return { error: cause(e) };
+    }
+    if (!res || typeof res !== "object") return { error: "the gemini command gave no result" };
+    if (res.timedOut) return { error: `timed out after ${READ_TIMEOUT_MS / 1000} s` };
+    if (res.truncated) return { error: `the output passed ${READ_OUTPUT_LIMIT.toLocaleString("en-US")} bytes and was cut` };
+    if (res.code !== 0) {
+      const detail = String(res.stderr ?? "").trim().split(/\r?\n/)[0].trim();
+      return { error: `exit ${res.code}${detail ? `: ${detail}` : ""}` };
+    }
+    const read = readGeminiStream(res.stdout);
+    if (read.error) return { error: read.error };
+    const answers = parseAnswers(read.text);
+    if (!answers) return { error: "the answer was not three short fields" };
+    return { answers, usage: read.usage };
+  } finally {
+    if (settingsDir) {
+      try { rmSync(settingsDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+    if (workDir) {
+      try { rmSync(workDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
+  }
+}
+
 /**
- * `readChange(change, tool, recipeText, releaseText, { run, home }) -> Promise<Change>`:
+ * `readChange(change, tool, recipeText, releaseText, { run, home, failover, agy }) -> Promise<Change>`:
  * a new change with `answers` (and `readUsage` when this result reports tokens), or
  * with `notRead: "failed: <reason>"` and no answers. A `readUsage` already on the
  * input change never survives. The input change is not changed.
+ * When `failover: true` and Claude fails for quota/availability reasons, falls over
+ * automatically to locked-down tool-free Gemini 4 Neon High (`agy`).
  */
-export async function readChange(change, tool, recipeText, releaseText, { run = defaultRun, home } = {}) {
+export async function readChange(change, tool, recipeText, releaseText, { run = defaultRun, home, failover = false, agy = "agy" } = {}) {
   const fresh = (fields) => {
     const out = { ...change, ...fields };
     delete out.readUsage;
@@ -305,23 +554,41 @@ export async function readChange(change, tool, recipeText, releaseText, { run = 
   if (typeof releaseText !== "string" || !releaseText.trim()) return failed("no release text");
   const { argv, stdin, env } = buildRequest(change, tool, recipeText, releaseText);
   let res;
+  let claudeError = null;
   try {
     res = await run(argv, { home, timeoutMs: READ_TIMEOUT_MS, maxBytes: READ_OUTPUT_LIMIT, input: stdin, env });
   } catch (e) {
-    return failed(cause(e));
+    claudeError = cause(e);
   }
-  if (!res || typeof res !== "object") return failed("the command gave no result");
-  if (res.timedOut) return failed(`timed out after ${READ_TIMEOUT_MS / 1000} s`);
-  if (res.truncated) return failed(`the output passed ${READ_OUTPUT_LIMIT.toLocaleString("en-US")} bytes and was cut`);
-  if (res.code !== 0) {
-    const detail = String(res.stderr ?? "").trim().split(/\r?\n/)[0].trim() || lastSubtype(res.stdout);
-    return failed(`exit ${res.code}${detail ? `: ${detail}` : ""}`);
+  if (!claudeError) {
+    if (!res || typeof res !== "object") claudeError = "the command gave no result";
+    else if (res.timedOut) claudeError = `timed out after ${READ_TIMEOUT_MS / 1000} s`;
+    else if (res.truncated) claudeError = `the output passed ${READ_OUTPUT_LIMIT.toLocaleString("en-US")} bytes and was cut`;
+    else if (res.code !== 0) {
+      const detail = String(res.stderr ?? "").trim().split(/\r?\n/)[0].trim() || lastSubtype(res.stdout);
+      claudeError = `exit ${res.code}${detail ? `: ${detail}` : ""}`;
+    } else {
+      const read = readStream(res.stdout);
+      if (read.error) claudeError = read.error;
+      else {
+        const answers = parseAnswers(read.text);
+        if (!answers) claudeError = "the answer was not three short fields";
+        else {
+          const out = fresh({ answers, notRead: null });
+          if (read.usage) out.readUsage = read.usage;
+          return out;
+        }
+      }
+    }
   }
-  const read = readStream(res.stdout);
-  if (read.error) return failed(read.error);
-  const answers = parseAnswers(read.text);
-  if (!answers) return failed("the answer was not three short fields");
-  const out = fresh({ answers, notRead: null });
-  if (read.usage) out.readUsage = read.usage;
-  return out;
+  if (failover && shouldFailoverToGemini(claudeError)) {
+    const fb = await runGeminiRead(change, tool, recipeText, releaseText, { run, home, agy });
+    if (fb.answers) {
+      const out = fresh({ answers: fb.answers, notRead: null, readProvider: "gemini" });
+      if (fb.usage) out.readUsage = fb.usage;
+      return out;
+    }
+    return failed(`${claudeError}; gemini failover: ${fb.error}`);
+  }
+  return failed(claudeError);
 }

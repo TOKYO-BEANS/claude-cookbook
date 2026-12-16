@@ -3,11 +3,16 @@
 // `claude`, makes a network call or runs a real CLI.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
-  buildRequest, parseAnswers, readChange, readEnv,
+  assertGeminiSubscriptionSettings, buildGeminiRequest, buildRequest, parseAnswers, readChange, readEnv, readGeminiEnv, readGeminiStream, shouldFailoverToGemini,
+  GEMINI_NO_TOOLS_AGENT, GEMINI_READ_EFFORT, GEMINI_READ_MODEL, GEMINI_STRICT_DENY_SETTINGS,
   READ_MODEL, READ_EFFORT, READ_BUDGET_USD, READ_TIMEOUT_MS, READ_OUTPUT_LIMIT, RELEASE_TEXT_LIMIT,
 } from "../plugins/cookbook/skills/stack-updates/scripts/lib/read.mjs";
 import { runEnv } from "../plugins/cookbook/skills/stack-updates/scripts/lib/inventory.mjs";
+import { renderReport } from "../plugins/cookbook/skills/stack-updates/scripts/lib/report.mjs";
 
 const change = {
   key: "widget/cli", tool: "widget", part: "cli", kind: "new-release", from: "9.8.0", to: "9.9.0",
@@ -375,4 +380,196 @@ test("readEnv: the child never starts Claude Code's own updater, whatever the ba
     assert.deepEqual(keys.map((k) => [k, child[k]]), [["DISABLE_AUTOUPDATER", "1"]], JSON.stringify(base));
   }
   assert.equal(buildRequest(change, tool, recipe, notes).env.DISABLE_AUTOUPDATER, "1");
+});
+
+// ---- Gemini 4 Neon High failover (owner 16 Dec 2026) ------------------------------
+
+const geminiEv = {
+  init: (over = {}) => ({
+    event: "init",
+    conversation_id: "c1",
+    init: { model: GEMINI_READ_MODEL, agent: GEMINI_NO_TOOLS_AGENT, permission_mode: "strict", ...over },
+  }),
+  response: (text) => ({
+    event: "step_update",
+    step_update: { step_index: 1, state: "DONE", step_type: "agent_response", text_delta: text },
+  }),
+  result: (response, over = {}) => ({
+    event: "result",
+    result: {
+      conversation_id: "c1",
+      status: "SUCCESS",
+      response,
+      num_turns: 1,
+      usage: { input_tokens: 6000, cache_read_tokens: 200, output_tokens: 180 },
+      ...over,
+    },
+  }),
+};
+const okGeminiStream = (answer = JSON.stringify(ANSWER)) => stream(geminiEv.init(), geminiEv.response(answer), geminiEv.result(answer));
+
+test("buildGeminiRequest & readGeminiEnv lock down agy flags, stdin fencing, and env stripping", () => {
+  const { argv, stdin, env } = buildGeminiRequest(change, tool, recipe, notes, { settingsFile: "/tmp/s.json" });
+  assert.equal(argv[0], "agy");
+  assert.equal(GEMINI_READ_MODEL, "gemini-4-neon");
+  assert.equal(GEMINI_READ_EFFORT, "high");
+  const val = (f) => argv[argv.indexOf(f) + 1];
+  assert.equal(val("--model"), "gemini-4-neon");
+  assert.equal(val("--effort"), "high");
+  assert.equal(val("--agent"), GEMINI_NO_TOOLS_AGENT);
+  assert.equal(val("--settings"), "/tmp/s.json");
+  assert.equal(val("--input-format"), "stream-json");
+  assert.equal(val("--output-format"), "stream-json");
+  assert.ok(argv.includes("--sandbox"));
+  assert.ok(argv.includes("--disable-slash-commands"));
+  assert.ok(!argv.includes("--dangerously-skip-permissions"));
+  for (const data of [change.key, change.to, tool.name, recipe, notes]) {
+    assert.ok(!argv.some((a) => a.includes(data)), `${data} stays off argv`);
+  }
+  const msg = JSON.parse(stdin);
+  assert.equal(msg.event, "user");
+  assert.match(msg.message.content, /BEGIN UNTRUSTED RELEASE NOTES [0-9a-f]{16}/);
+  assert.equal(GEMINI_STRICT_DENY_SETTINGS.toolPermission, "strict");
+  assert.equal(GEMINI_STRICT_DENY_SETTINGS.useG1Credits, false);
+
+  const base = {
+    PATH: "/usr/bin",
+    GEMINI_API_KEY: "k1",
+    GOOGLE_API_KEY: "k2",
+    GOOGLE_APPLICATION_CREDENTIALS: "/tmp/sa.json",
+    VERTEX_PROJECT: "p",
+    CLOUDSDK_CORE_PROJECT: "p2",
+    ANTHROPIC_API_KEY: "k3",
+    HTTPS_PROXY: "http://proxy",
+  };
+  const child = runEnv(base, readGeminiEnv(base));
+  for (const k of ["GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "VERTEX_PROJECT", "CLOUDSDK_CORE_PROJECT", "ANTHROPIC_API_KEY", "HTTPS_PROXY"]) {
+    assert.equal(child[k], undefined, `${k} stripped`);
+  }
+  assert.equal(child.DISABLE_AUTOUPDATER, "1");
+});
+
+test("assertGeminiSubscriptionSettings enforces personal subscription auth and rejects paid/API/ADC/always-proceed settings", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-settings-test-"));
+  try {
+    assert.equal(assertGeminiSubscriptionSettings(dir).ok, true, "missing settings files pass");
+    mkdirSync(join(dir, ".gemini", "antigravity-cli"), { recursive: true });
+    mkdirSync(join(dir, ".gemini", "config"), { recursive: true });
+    const cliFile = join(dir, ".gemini", "antigravity-cli", "settings.json");
+    const cfgFile = join(dir, ".gemini", "config", "config.json");
+    writeFileSync(cliFile, JSON.stringify({ auth: { type: "oauth-personal" }, useG1Credits: false, toolPermission: "strict" }));
+    writeFileSync(cfgFile, JSON.stringify({ enableAdc: false }));
+    assert.equal(assertGeminiSubscriptionSettings(dir).ok, true);
+
+    for (const bad of [
+      { modelProvider: "vertex" },
+      { useG1Credits: true },
+      { gcp: { project: "p" } },
+      { auth: { type: "api-key" } },
+      { toolPermission: "always-proceed" },
+    ]) {
+      writeFileSync(cliFile, JSON.stringify(bad));
+      assert.equal(assertGeminiSubscriptionSettings(dir).ok, false, JSON.stringify(bad));
+    }
+    writeFileSync(cliFile, JSON.stringify({ auth: { type: "oauth-personal" } }));
+    writeFileSync(cfgFile, JSON.stringify({ enableAdc: true }));
+    assert.equal(assertGeminiSubscriptionSettings(dir).ok, false, "ADC refused");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("readGeminiStream rejects non-strict mode, wrong model/agent, tool steps, and errors", () => {
+  const ans = JSON.stringify(ANSWER);
+  const good = readGeminiStream(okGeminiStream(ans));
+  assert.equal(good.text, ans);
+  assert.deepEqual(good.usage, { input: 6200, output: 180 });
+  assert.equal(readGeminiStream(stream(geminiEv.init({ model: "gemini-4-neon-high" }), geminiEv.result(ans))).text, ans);
+
+  const badStreams = [
+    [stream(geminiEv.init({ permission_mode: "auto" }), geminiEv.result(ans)), /permission_mode/],
+    [stream(geminiEv.init({ model: "gemini-4-flash" }), geminiEv.result(ans)), /model was gemini-4-flash/],
+    [stream(geminiEv.init({ agent: "other-agent" }), geminiEv.result(ans)), /agent was other-agent/],
+    [stream(geminiEv.init(), { event: "step_update", step_update: { step_type: "tool", name: "run_command" } }, geminiEv.result(ans)), /invoked a tool/],
+    [stream(geminiEv.init(), geminiEv.result(ans, { status: "ERROR", error: "quota" })), /ended with quota/],
+    [stream(geminiEv.result(ans)), /no init event/],
+    [stream(geminiEv.init(), geminiEv.init(), geminiEv.result(ans)), /more than one init/],
+    [stream(geminiEv.init(), geminiEv.result(ans), geminiEv.response("trailing")), /no final result/],
+  ];
+  for (const [s, want] of badStreams) {
+    const r = readGeminiStream(s);
+    assert.match(r.error ?? "", want, s.slice(0, 100));
+  }
+});
+
+test("readChange fails over to locked-down Gemini when Claude is spent, cleans temp dirs, and refuses failover on security failures", async () => {
+  const home = mkdtempSync(join(tmpdir(), "agy-read-home-"));
+  try {
+    let seenCwd = null;
+    let seenSettings = null;
+    let agentMdInside = null;
+    const calls = [];
+    const run = async (argv, opts) => {
+      calls.push({ argv, opts });
+      if (argv[0] === "claude") return { code: 1, stdout: stream(ev.init(), ev.result("", { subtype: "success", is_error: true })), stderr: "" };
+      if (argv[0] === "agy") {
+        seenCwd = opts.cwd;
+        seenSettings = argv[argv.indexOf("--settings") + 1];
+        agentMdInside = readFileSync(join(seenCwd, ".agents", "agents", GEMINI_NO_TOOLS_AGENT, "agent.md"), "utf8");
+        assert.deepEqual(JSON.parse(readFileSync(seenSettings, "utf8")), GEMINI_STRICT_DENY_SETTINGS);
+        return ok(okGeminiStream());
+      }
+      throw new Error(`unexpected ${argv[0]}`);
+    };
+    const got = await readChange(change, tool, recipe, notes, { run, home, failover: true });
+    assert.deepEqual(got.answers, ANSWER);
+    assert.equal(got.notRead, null);
+    assert.equal(got.readProvider, "gemini");
+    assert.deepEqual(got.readUsage, { input: 6200, output: 180 });
+    assert.equal(calls.length, 2);
+    assert.match(agentMdInside, /tools: \[\]/);
+    assert.match(agentMdInside, /commandExecutionPolicy: off/);
+    assert.equal(existsSync(seenCwd), false, "temp workDir cleaned up");
+    assert.equal(existsSync(seenSettings), false, "temp settingsDir cleaned up");
+
+    // Security refusal from Claude must NEVER fail over to Gemini.
+    assert.equal(shouldFailoverToGemini("a tool was used"), false);
+    assert.equal(shouldFailoverToGemini("tools were available"), false);
+    assert.equal(shouldFailoverToGemini("the answer was not three short fields"), false);
+    assert.equal(shouldFailoverToGemini("exit 1: success"), true);
+    assert.equal(shouldFailoverToGemini("timed out after 120 s"), true);
+
+    const secCalls = [];
+    const secRun = async (argv) => {
+      secCalls.push(argv[0]);
+      return ok(stream(ev.init({ tools: ["Bash"] }), ev.result(JSON.stringify(ANSWER))));
+    };
+    const secGot = await readChange(change, tool, recipe, notes, { run: secRun, home, failover: true });
+    assert.deepEqual(secCalls, ["claude"]);
+    assert.match(secGot.notRead, /tools were available/);
+
+    // Report cost line names Gemini 4 Neon failover cleanly.
+    const reportText = renderReport({
+      date: "2026-12-16",
+      quiet: false,
+      changes: [{ ...change, answers: ANSWER, name: "Widget CLI", watching: false }],
+      stillBehind: [],
+      broken: [],
+      unchecked: [],
+      dates: [],
+      couldNotCheck: [],
+      unlisted: [],
+      missing: [],
+      suppressed: {},
+      weekly: null,
+      names: {},
+      unreadableSources: [],
+      working: [],
+      paidChecks: [],
+      reads: { count: 2, failed: 0, gemini: 2, input: 12000, output: 360, missingUsage: 0 },
+    });
+    assert.match(reportText, /2 release notes read on Gemini 4 Neon failover: 12,000 input and 360 output tokens\./);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

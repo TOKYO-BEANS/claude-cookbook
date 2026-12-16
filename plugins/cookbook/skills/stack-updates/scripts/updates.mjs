@@ -685,7 +685,14 @@ async function stageRead(ctx) {
   // Reads made in this run folder so far: a second read stage adds to them.
   const prev = isObject(result.reads) ? result.reads : {};
   const n = (v) => (Number.isSafeInteger(v) && v >= 0 ? v : 0);
-  const reads = { count: n(prev.count), failed: n(prev.failed), input: n(prev.input), output: n(prev.output), missingUsage: n(prev.missingUsage) };
+  const reads = {
+    count: n(prev.count),
+    failed: n(prev.failed),
+    input: n(prev.input),
+    output: n(prev.output),
+    missingUsage: n(prev.missingUsage),
+    ...(n(prev.gemini) > 0 ? { gemini: n(prev.gemini) } : {}),
+  };
   for (let i = 0; i < changes.length; i++) {
     const c = changes[i];
     if (isObject(c.answers)) continue;
@@ -716,9 +723,10 @@ async function stageRead(ctx) {
       c.notRead = "cap";
       continue;
     }
-    const done = await readChange(c, tool, recipe, noteText, { run: ctx.run, home: ctx.home });
+    const done = await readChange(c, tool, recipe, noteText, { run: ctx.run, home: ctx.home, failover: ctx.failover !== false });
     if (isObject(done.answers)) {
       reads.count += 1;
+      if (done.readProvider === "gemini") reads.gemini = n(reads.gemini) + 1;
       if (isObject(done.readUsage)) {
         reads.input += n(done.readUsage.input);
         reads.output += n(done.readUsage.output);
