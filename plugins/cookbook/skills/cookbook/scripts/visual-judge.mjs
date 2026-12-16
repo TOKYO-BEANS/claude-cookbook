@@ -4151,7 +4151,7 @@ function isCodexForbiddenError(errorText, stderr) {
 
 export function parseCodexVisualJudgeStream(stdout, stderr, expectedModel, options = {}) {
   assertAllowedCodexVisualJudgeModel(expectedModel);
-  const { outputText = null, maxBudgetUsd = null, resolvedModels = DEFAULT_MODELS } =
+  const { outputText = null, requireOutputText = false, maxBudgetUsd = null, resolvedModels = DEFAULT_MODELS } =
     options && typeof options === "object" ? options : {};
   if (maxBudgetUsd !== null && maxBudgetUsd !== undefined && (!(maxBudgetUsd > 0) || !Number.isFinite(maxBudgetUsd))) {
     throw new VisualJudgeError("INVALID_INPUT", "visual judge requires a positive finite maxBudgetUsd");
@@ -4174,6 +4174,7 @@ export function parseCodexVisualJudgeStream(stdout, stderr, expectedModel, optio
   // Inspect all item and lifecycle cardinality violations BEFORE invalid-JSONL, missing-thread,
   // or transport fallbacks so security refusals always fail closed and never trigger failover.
   const turnStartIdx = events.findIndex((e) => e.type === "turn.started");
+  const turnCompletedIdx = events.findIndex((e) => e.type === "turn.completed");
   let threadStartedCount = 0;
   let turnCompletedCount = 0;
   for (let i = 0; i < events.length; i++) {
@@ -4191,7 +4192,10 @@ export function parseCodexVisualJudgeStream(stdout, stderr, expectedModel, optio
       ev.type === "item.completed" ||
       ev.item !== undefined
     ) {
-      const beforeTurnStart = turnStartIdx >= 0 && i < turnStartIdx;
+      // Tolerate the pre-turn code-mode startup notice before `turn.started` (or on early
+      // startup failures before any turn started or completed), while still failing closed if
+      // a turn completed without `turn.started`.
+      const beforeTurnStart = turnStartIdx >= 0 ? i < turnStartIdx : turnCompletedIdx < 0;
       const check = validateCodexVisualItemEvent(ev, { beforeTurnStart });
       if (check.violation) return { ok: false, unavailableReason: check.violation };
       continue;
@@ -4336,6 +4340,9 @@ export function parseCodexVisualJudgeStream(stdout, stderr, expectedModel, optio
     return { ok: false, ...base, unavailableReason: err instanceof Error ? err.message : String(err) };
   }
 
+  if (requireOutputText === true && (outputText === null || outputText === undefined)) {
+    return { ok: false, ...base, unavailableReason: "refused: codex did not write the required -o output file" };
+  }
   if (outputText !== null && outputText !== undefined) {
     let rawFileObj;
     try {
@@ -4533,6 +4540,7 @@ export function defaultCodexVisualJudgeRunner(opts = {}) {
             exitCode,
             timedOut: false,
             outputText,
+            requireOutputText: true,
             ...(outputRefusal !== undefined ? { liveRefusalReason: outputRefusal } : {}),
           });
         });
@@ -4752,12 +4760,27 @@ export async function runVisualJudge(input, options = {}) {
             durationMs: Date.now() - attemptStart,
           };
         }
+        const parsed = parseCodexVisualJudgeStream(res.stdout, res.stderr, model, {
+          outputText: res.outputText ?? null,
+          requireOutputText: res.requireOutputText === true,
+          maxBudgetUsd,
+          resolvedModels: plan.models,
+        });
+        if (parsed.ok && res.exitCode !== undefined && res.exitCode !== 0) {
+          return {
+            parsed: {
+              ...parsed,
+              ok: false,
+              verdict: undefined,
+              unavailableReason: `codex visual judge exited abnormally (exitCode=${String(res.exitCode)})`,
+            },
+            timedOut: false,
+            stderr: res.stderr,
+            durationMs: Date.now() - attemptStart,
+          };
+        }
         return {
-          parsed: parseCodexVisualJudgeStream(res.stdout, res.stderr, model, {
-            outputText: res.outputText ?? null,
-            maxBudgetUsd,
-            resolvedModels: plan.models,
-          }),
+          parsed,
           timedOut: false,
           stderr: res.stderr,
           durationMs: Date.now() - attemptStart,

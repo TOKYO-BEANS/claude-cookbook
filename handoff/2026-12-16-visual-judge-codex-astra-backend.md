@@ -24,7 +24,7 @@
 - Independent non-author semantic audit of `plugins/cookbook/skills/cookbook/recipes/visual-check.md`: PASS (0 HIGH, 0 MEDIUM findings).
 - `node --test scripts/visual-judge.test.mjs`: 21/21 passed (6 suites, 0 failed).
 - Spine local rootless sandbox (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`) full suite (`npm test`): run and verified prior to Spine submission.
-- Spine Change submission (`bridge submit --wait`), mirror sync (`spine-mirror/main`), and post-land `release-maintenance` verification recorded in `~/.local/share/claude-cookbook/evidence/release-2026-12-16-visual-judge-codex-astra-backend.log`.
+- Spine Change `chg_9d5843a199e6` (`13f67c147f32fc0f0afd16431cdb113180cd92ab`, proof `96`) landed and synced to `origin/spine-mirror/main`; follow-up review-hardening Change addresses both medium `change-review` findings (early pre-`turn.started` startup notice transport-failover preservation and required `-o` / non-zero `exitCode` fail-closed guards). Final mirror sync and post-land `release-maintenance` verification will be recorded in `~/.local/share/claude-cookbook/evidence/release-2026-12-16-visual-judge-codex-astra-backend.log` after landing.
 
 ## Outstanding
 

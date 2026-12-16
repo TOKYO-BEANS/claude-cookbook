@@ -2713,6 +2713,33 @@ describe("visual-judge.mjs opt-in locked-down OpenAI Codex (gpt-*-astra) backend
     ].join("\n");
     assert.match(parseCodexVisualJudgeStream(startupNoticeNoTurnStart, "", "gpt-6.3-astra").unavailableReason ?? "", /^refused:/);
 
+    // Pre-turn startup code-mode notice followed by pre-turn.started 429/401/503 error MUST classify
+    // as transport error and trigger failover (never get misclassified as a security refusal).
+    for (const errText of ["HTTP 429 rate limit exceeded", "HTTP 401 OAuth token has expired", "HTTP 503 Service Unavailable"]) {
+      const earlyFailStream = [
+        JSON.stringify({ type: "thread.started", thread_id: "thr_1" }),
+        JSON.stringify({ type: "item.completed", item: { id: "i0", type: "error", message: "code-mode host is disabled" } }),
+        JSON.stringify({ type: "error", message: errText }),
+      ].join("\n");
+      const parsedEarly = parseCodexVisualJudgeStream(earlyFailStream, "", "gpt-6.3-astra");
+      assert.equal(parsedEarly.ok, false, errText);
+      assert.equal(/^refused:/i.test(parsedEarly.unavailableReason ?? ""), false, `must not refuse early startup transport error (${errText})`);
+      assert.equal(
+        classifyFailoverDecision({ unavailableReason: parsedEarly.unavailableReason, apiError: parsedEarly.apiError }).shouldFailover,
+        true,
+        `early startup transport error (${errText}) must trigger failover`,
+      );
+    }
+
+    // Missing required -o output file fails closed when requireOutputText === true.
+    const missingRequiredOut = parseCodexVisualJudgeStream(makeCodexSuccessStream(passVerdict), "", "gpt-6.3-astra", {
+      outputText: null,
+      requireOutputText: true,
+    });
+    assert.equal(missingRequiredOut.ok, false);
+    assert.match(missingRequiredOut.unavailableReason ?? "", /^refused:.*required -o output file/);
+    assert.equal(classifyFailoverDecision({ unavailableReason: missingRequiredOut.unavailableReason }).shouldFailover, false);
+
     // 4. Duplicate thread.started or turn.completed refused fail-closed.
     const dupThread = `${makeCodexSuccessStream(passVerdict)}\n${JSON.stringify({ type: "thread.started", thread_id: "thr_2" })}`;
     assert.match(parseCodexVisualJudgeStream(dupThread, "", "gpt-6.3-astra").unavailableReason ?? "", /^refused:.*more than one thread\.started/);
@@ -2869,6 +2896,45 @@ describe("visual-judge.mjs opt-in locked-down OpenAI Codex (gpt-*-astra) backend
     assert.equal(liveRefused.status, "unavailable");
     assert.equal(liveRefused.fallbackUsed, false);
     assert.match(liveRefused.unavailableReason ?? "", /^refused:.*command_execution/);
+
+    // 2b. Missing -o output file from defaultCodexVisualJudgeRunner and non-zero exitCode fail closed in runVisualJudge.
+    const noOutputFileSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = () => true;
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        child.stdout.end(`${makeCodexSuccessStream(passVerdict)}\n`);
+        child.stderr.end("");
+        child.emit("close", 0);
+      });
+      return child;
+    };
+    const missingOutRun = await runVisualJudge(baseInput, {
+      model: "gpt-6.3-astra",
+      timeoutMs: 5_000,
+      recordedJudgeProviders: ["codex"],
+      codexRunner: defaultCodexVisualJudgeRunner({ codexBin: "/fake/codex", spawn: noOutputFileSpawn }),
+    });
+    assert.equal(missingOutRun.status, "unavailable");
+    assert.match(missingOutRun.unavailableReason ?? "", /^refused:.*required -o output file/);
+
+    const nonZeroExitRun = await runVisualJudge(baseInput, {
+      model: "gpt-6.3-astra",
+      recordedJudgeProviders: ["codex"],
+      codexRunner: async () => ({
+        stdout: makeCodexSuccessStream(passVerdict),
+        stderr: "",
+        exitCode: 1,
+        timedOut: false,
+        outputText: JSON.stringify(passVerdict),
+      }),
+    });
+    assert.equal(nonZeroExitRun.status, "unavailable");
+    assert.match(nonZeroExitRun.unavailableReason ?? "", /exited abnormally \(exitCode=1\)/);
 
     // 3. Claude 429 -> opt-in Codex gpt-6.3-astra failover succeeds when recordedJudgeProviders includes codex.
     const claudeToCodex = await runVisualJudge(baseInput, {
