@@ -546,9 +546,9 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/owner-questions.md": {
-      "compressed_sha": "d40385683c87152f",
-      "bytes": 6310,
-      "est_tokens": 1578,
+      "compressed_sha": "04e31fa053cdc36d",
+      "bytes": 7270,
+      "est_tokens": 1818,
       "audited": true,
       "updated_at": "2026-12-16"
     },
@@ -714,11 +714,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/scheduled-runs.md": {
-      "compressed_sha": "a8a108146026c976",
-      "bytes": 3498,
-      "est_tokens": 875,
+      "compressed_sha": "c3bcd1862770a04c",
+      "bytes": 6566,
+      "est_tokens": 1642,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-16"
     },
     "skills/cookbook/recipes/scripted-runs-rules.md": {
       "compressed_sha": "00df4600229b1edb",
@@ -945,8 +945,8 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/work-queue.md": {
-      "compressed_sha": "af6089acb2f04ed3",
-      "bytes": 7969,
+      "compressed_sha": "222e509799c63d4c",
+      "bytes": 7972,
       "est_tokens": 1993,
       "audited": true,
       "updated_at": "2026-12-16"
