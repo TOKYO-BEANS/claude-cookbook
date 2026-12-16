@@ -235,11 +235,11 @@
         "plugins/cookbook/skills/cookbook/recipes/work-queue.md"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Promote canonical remote baseRef resolution and landMode into Cookbook's universal work-queue.mjs so it stays in sync with Spine-primary shipping: add resolveCanonicalBaseRef({ repoDir, spawnFn }) returning origin/spine-mirror/main when present and not behind origin/main (else origin/main), expose workspaceStrategy ({ type: 'worktree', baseRef, startFromOrigin: true }) alongside top-level startFromOrigin: true and landMode ('spine-change' for own-org repos vs 'github-pr' otherwise) on launchHint and formatNextText, accept optional --repo-dir / --work-root / --base-ref on next, update recipes/work-queue.md within its byte budget (verify node scripts/check.mjs --room), and add unit tests in scripts/work-queue.test.mjs.",
       "priority": 10,
-      "note": "Queued by 16 Dec 2026 daily cross-repo harvest scan."
+      "note": "Shipped resolveCanonicalBaseRef, launchHint.workspaceStrategy/landMode, formatNextText, and --repo-dir/--work-root/--base-ref on next"
     },
     {
       "id": "visual-judge-codex-astra-backend",

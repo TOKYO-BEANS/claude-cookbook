@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -22,6 +22,7 @@ import {
   BOARD_DROP_MS,
   BOARD_STALE_MS,
   buildStatusReport,
+  CANONICAL_MIRROR_REF,
   claimOwnsItem,
   claimState,
   computeWake,
@@ -30,7 +31,9 @@ import {
   DEFAULT_SHARED_QUEUE_FILES,
   earliestFutureWait,
   extractQuotaUsageRaw,
+  FALLBACK_MAIN_REF,
   findBoardOverlaps,
+  formatNextText,
   interpretBudget,
   isSharedQueueFile,
   isStackAtlasRepo,
@@ -47,6 +50,7 @@ import {
   parseSliceAreaTag,
   parseWakeTimestampMs,
   pickNextSlice,
+  resolveCanonicalBaseRef,
   resolveSharedQueueFiles,
   runCli,
   safeReadRegularFile,
@@ -2776,5 +2780,458 @@ describe("work-queue.mjs normalized raw quota telemetry (extractQuotaUsageRaw & 
     const waitAuto = selectTeammate(ownAuto, soonerCodexWait, 0);
     assert.equal(waitAuto.runnable, false);
     assert.equal(waitAuto.waitUntil, resetMs - 5000);
+  });
+});
+
+describe("work-queue.mjs canonical baseRef resolution, workspaceStrategy, and landMode", () => {
+  const healthyBudget = interpretBudget({
+    source: "live",
+    decision: {
+      model: "opus",
+      held: false,
+      why: "ahead of pace",
+      claude: {
+        model: "opus",
+        available: true,
+        why: "ahead of pace",
+        target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+      },
+      gemini: {
+        available: true,
+        drained: false,
+        why: "Gemini has capacity",
+        target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+      },
+    },
+  });
+
+  it("resolves origin/spine-mirror/main when present and not behind origin/main, else falls back to origin/main", () => {
+    assert.equal(CANONICAL_MIRROR_REF, "origin/spine-mirror/main");
+    assert.equal(FALLBACK_MAIN_REF, "origin/main");
+
+    // Mirror present and ahead/equal (merge-base --is-ancestor exits 0)
+    const mirrorAhead = resolveCanonicalBaseRef({
+      repoDir: "/tmp/fake-cookbook",
+      spawnFn: (_cmd, args) => {
+        if (args.includes("rev-parse")) return { status: 0, stdout: "abcdef1\n", stderr: "", error: null };
+        if (args.includes("merge-base")) return { status: 0, stdout: "", stderr: "", error: null };
+        return { status: 1, stdout: "", stderr: "", error: null };
+      },
+    });
+    assert.equal(mirrorAhead, CANONICAL_MIRROR_REF);
+
+    // Mirror present but behind/diverged from origin/main (merge-base exits 1)
+    const mirrorBehind = resolveCanonicalBaseRef({
+      repoDir: "/tmp/fake-cookbook",
+      spawnFn: (_cmd, args) => {
+        if (args.includes("rev-parse")) return { status: 0, stdout: "abcdef1\n", stderr: "", error: null };
+        if (args.includes("merge-base")) return { status: 1, stdout: "", stderr: "", error: null };
+        return { status: 1, stdout: "", stderr: "", error: null };
+      },
+    });
+    assert.equal(mirrorBehind, FALLBACK_MAIN_REF);
+
+    // Mirror missing -> fallback to origin/main
+    const mirrorMissing = resolveCanonicalBaseRef({
+      repoDir: "/tmp/fake-cookbook",
+      spawnFn: (_cmd, args) => {
+        if (args.includes(CANONICAL_MIRROR_REF)) return { status: 128, stdout: "", stderr: "not found", error: null };
+        return { status: 0, stdout: "abcdef1\n", stderr: "", error: null };
+      },
+    });
+    assert.equal(mirrorMissing, FALLBACK_MAIN_REF);
+
+    // Mirror present and origin/main missing -> mirror wins
+    const mainMissing = resolveCanonicalBaseRef({
+      repoDir: "/tmp/fake-cookbook",
+      spawnFn: (_cmd, args) => {
+        if (args.includes(CANONICAL_MIRROR_REF)) return { status: 0, stdout: "abcdef1\n", stderr: "", error: null };
+        if (args.includes(FALLBACK_MAIN_REF)) return { status: 128, stdout: "", stderr: "not found", error: null };
+        return { status: 1, stdout: "", stderr: "", error: null };
+      },
+    });
+    assert.equal(mainMissing, CANONICAL_MIRROR_REF);
+
+    // Spawn error or signal-killed git process fails safe to origin/main even on main check
+    const spawnErr = resolveCanonicalBaseRef({
+      repoDir: "/tmp/fake-cookbook",
+      spawnFn: (_cmd, args) => {
+        if (args.includes(CANONICAL_MIRROR_REF)) return { status: 0, stdout: "abcdef1\n", stderr: "", error: null };
+        return { status: null, stdout: "", stderr: "", error: new Error("ETIMEDOUT") };
+      },
+    });
+    assert.equal(spawnErr, FALLBACK_MAIN_REF);
+
+    const signalKilled = resolveCanonicalBaseRef({
+      repoDir: "/tmp/fake-cookbook",
+      spawnFn: (_cmd, args) => {
+        if (args.includes(CANONICAL_MIRROR_REF)) return { status: 0, stdout: "abcdef1\n", stderr: "", error: null };
+        return { status: null, signal: "SIGTERM", stdout: "", stderr: "", error: null };
+      },
+    });
+    assert.equal(signalKilled, FALLBACK_MAIN_REF);
+
+    // Invalid / missing / NUL repoDir falls back safely without calling spawnFn
+    let called = 0;
+    const noopSpawn = () => {
+      called += 1;
+      return { status: 0, stdout: "", stderr: "", error: null };
+    };
+    assert.equal(resolveCanonicalBaseRef({ repoDir: "", spawnFn: noopSpawn }), FALLBACK_MAIN_REF);
+    assert.equal(resolveCanonicalBaseRef({ repoDir: "   ", spawnFn: noopSpawn }), FALLBACK_MAIN_REF);
+    assert.equal(resolveCanonicalBaseRef({ repoDir: "/tmp/bad\0dir", spawnFn: noopSpawn }), FALLBACK_MAIN_REF);
+    assert.equal(resolveCanonicalBaseRef({ repoDir: null, spawnFn: noopSpawn }), FALLBACK_MAIN_REF);
+    assert.equal(resolveCanonicalBaseRef({}), FALLBACK_MAIN_REF);
+    assert.equal(called, 0);
+  });
+
+  it("verifies real git ref ancestry (ahead, equal, behind, missing) and arbitrary-dir origin matching", () => {
+    withTempDir((dir) => {
+      const repoDir = join(dir, "wt-arbitrary-name");
+      mkdirSync(repoDir);
+      const git = (...args) => {
+        const r = spawnSync("git", ["-C", repoDir, ...args], { encoding: "utf8" });
+        assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      git("init", "-b", "main");
+      git("config", "user.email", "test@example.com");
+      git("config", "user.name", "Test");
+      git("remote", "add", "origin", "https://github.com/TOKYO-BEANS/claude-cookbook.git");
+      writeFileSync(join(repoDir, "a.txt"), "v1\n", "utf8");
+      git("add", "a.txt");
+      git("commit", "-m", "c1");
+      const c1 = git("rev-parse", "HEAD");
+
+      writeFileSync(join(repoDir, "a.txt"), "v2\n", "utf8");
+      git("add", "a.txt");
+      git("commit", "-m", "c2");
+      const c2 = git("rev-parse", "HEAD");
+
+      // Only origin/main -> origin/main
+      git("update-ref", "refs/remotes/origin/main", c1);
+      assert.equal(resolveCanonicalBaseRef({ repoDir }), FALLBACK_MAIN_REF);
+
+      // Mirror equal to origin/main -> origin/spine-mirror/main
+      git("update-ref", "refs/remotes/origin/spine-mirror/main", c1);
+      assert.equal(resolveCanonicalBaseRef({ repoDir }), CANONICAL_MIRROR_REF);
+
+      // Mirror ahead of origin/main -> origin/spine-mirror/main
+      git("update-ref", "refs/remotes/origin/spine-mirror/main", c2);
+      assert.equal(resolveCanonicalBaseRef({ repoDir }), CANONICAL_MIRROR_REF);
+
+      // pickNextSlice matches arbitrary checkout dir via remote.origin.url
+      const queue = makeQueue([makeItem({ id: "real-git-slice", repo: "TOKYO-BEANS/claude-cookbook" })]);
+      const picked = pickNextSlice({ queue, maxLanes: 4, boardClaims: [], budget: healthyBudget, repoDir });
+      assert.equal(picked.action, "launch");
+      assert.equal(picked.launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+      assert.equal(picked.launchHint.landMode, "spine-change");
+
+      // Mirror behind origin/main -> origin/main
+      git("update-ref", "refs/remotes/origin/main", c2);
+      git("update-ref", "refs/remotes/origin/spine-mirror/main", c1);
+      assert.equal(resolveCanonicalBaseRef({ repoDir }), FALLBACK_MAIN_REF);
+
+      // Non-git docs/work-queue.json (even inside a folder named claude-cookbook) falls through to --work-root real git checkout
+      const workRootDir = join(dir, "real-work-root");
+      const realCookbook = join(workRootDir, "claude-cookbook");
+      mkdirSync(realCookbook, { recursive: true });
+      const gitW = (...args) => {
+        const r = spawnSync("git", ["-C", realCookbook, ...args], { encoding: "utf8" });
+        assert.equal(r.status, 0, `git ${args.join(" ")} failed: ${r.stderr}`);
+        return r.stdout.trim();
+      };
+      gitW("init", "-b", "main");
+      gitW("config", "user.email", "test@example.com");
+      gitW("config", "user.name", "Test");
+      writeFileSync(join(realCookbook, "b.txt"), "x\n", "utf8");
+      gitW("add", "b.txt");
+      gitW("commit", "-m", "init");
+      const headSha = gitW("rev-parse", "HEAD");
+      gitW("update-ref", "refs/remotes/origin/main", headSha);
+      gitW("update-ref", "refs/remotes/origin/spine-mirror/main", headSha);
+
+      const nonGitExport = join(dir, "export", "claude-cookbook");
+      const nonGitQueuePath = join(nonGitExport, "docs", "work-queue.json");
+      const boardPath = join(dir, "real-board.json");
+      const budgetPath = join(dir, "real-budget.json");
+      writeJsonAtomic(nonGitQueuePath, queue);
+      writeFileSync(boardPath, JSON.stringify({ claims: [] }), "utf8");
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          source: "live",
+          decision: {
+            model: "opus",
+            held: false,
+            why: "ok",
+            claude: { model: "opus", available: true, why: "ok", target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } } },
+            gemini: { available: true, drained: false, why: "ok", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
+          },
+        }),
+        "utf8",
+      );
+
+      // When cwd is realCookbook, findRepoRoot(cwd) beats non-git docs/..
+      const viaCwd = runCli(["next", "--file", nonGitQueuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--json"], {
+        cwd: realCookbook,
+      });
+      assert.equal(viaCwd.code, 0, viaCwd.out);
+      assert.equal(JSON.parse(viaCwd.out).launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+
+      // When cwd is non-git, non-git dir named claude-cookbook does NOT shadow --work-root
+      const viaWorkRoot = runCli(
+        ["next", "--file", nonGitQueuePath, "--board-json", boardPath, "--budget-json", budgetPath, "--work-root", workRootDir, "--json"],
+        { cwd: dir },
+      );
+      assert.equal(viaWorkRoot.code, 0, viaWorkRoot.out);
+      assert.equal(JSON.parse(viaWorkRoot.out).launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+    });
+  });
+
+  it("exposes workspaceStrategy, startFromOrigin, and landMode on launchHint and formatNextText for own-org vs external repos", () => {
+    const seenDirs = [];
+    const mockAhead = (_cmd, args) => {
+      const cIdx = args.indexOf("-C");
+      if (cIdx >= 0) seenDirs.push(args[cIdx + 1]);
+      if (args.includes("rev-parse")) return { status: 0, stdout: "1111111\n", stderr: "", error: null };
+      if (args.includes("merge-base")) return { status: 0, stdout: "", stderr: "", error: null };
+      return { status: 1, stdout: "", stderr: "", error: null };
+    };
+
+    // Own-org repo via matching repoDir
+    const ownQueue = makeQueue([
+      makeItem({ id: "own-slice", repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/work-queue"] }),
+    ]);
+    const ownRes = pickNextSlice({
+      queue: ownQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/work/claude-cookbook",
+      spawnFn: mockAhead,
+    });
+    assert.equal(ownRes.action, "launch");
+    assert.deepEqual(ownRes.launchHint.workspaceStrategy, {
+      type: "worktree",
+      baseRef: CANONICAL_MIRROR_REF,
+      startFromOrigin: true,
+    });
+    assert.equal(ownRes.launchHint.startFromOrigin, true);
+    assert.equal(ownRes.launchHint.landMode, "spine-change");
+    assert.equal(seenDirs[0], resolve("/tmp/work/claude-cookbook"));
+
+    const ownText = formatNextText(ownRes);
+    assert.match(ownText, /Launch: top-level worktree thread \(baseRef: origin\/spine-mirror\/main, startFromOrigin: true, OMIT delegatedFrom\) \| landMode: spine-change \(Spine Change:/);
+
+    // T3 worktree layout: <root>/<repoName>/<worktree-id> resolves against the worktree itself
+    seenDirs.length = 0;
+    const wtRes = pickNextSlice({
+      queue: ownQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/.t3/worktrees/claude-cookbook/t3-abc12345",
+      spawnFn: mockAhead,
+    });
+    assert.equal(wtRes.launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+    assert.equal(seenDirs[0], resolve("/tmp/.t3/worktrees/claude-cookbook/t3-abc12345"));
+
+    // Sibling repo lookup when repoDir is another repo, and workRoot override
+    seenDirs.length = 0;
+    const siblingRes = pickNextSlice({
+      queue: ownQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/work/spine",
+      spawnFn: mockAhead,
+    });
+    assert.equal(siblingRes.launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+    assert.equal(seenDirs[0], resolve("/tmp/work/claude-cookbook"));
+
+    seenDirs.length = 0;
+    const workRootRes = pickNextSlice({
+      queue: ownQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/other/spine",
+      workRoot: "/tmp/custom-root",
+      spawnFn: mockAhead,
+    });
+    assert.equal(workRootRes.launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+    assert.equal(seenDirs[0], resolve("/tmp/custom-root/claude-cookbook"));
+
+    // Standalone workRoot without repoDir
+    seenDirs.length = 0;
+    const rootOnlyRes = pickNextSlice({
+      queue: ownQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      workRoot: "/tmp/solo-root",
+      spawnFn: mockAhead,
+    });
+    assert.equal(rootOnlyRes.launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+    assert.equal(seenDirs[0], resolve("/tmp/solo-root/claude-cookbook"));
+
+    // Explicit baseRef overrides canonical git lookup without spawning git
+    seenDirs.length = 0;
+    const overrideRes = pickNextSlice({
+      queue: ownQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/work/claude-cookbook",
+      baseRef: "origin/release/v2",
+      spawnFn: mockAhead,
+    });
+    assert.equal(overrideRes.launchHint.workspaceStrategy.baseRef, "origin/release/v2");
+    assert.equal(seenDirs.length, 0);
+
+    // Invalid baseRef (including empty string) fails closed in pickNextSlice
+    for (const badRef of ["", "   ", "--upload-pack=x", "origin/../main", "origin/main.lock", "bad ref", "origin/.hidden"]) {
+      assert.throws(
+        () => pickNextSlice({ queue: ownQueue, maxLanes: 4, boardClaims: [], budget: healthyBudget, baseRef: badRef }),
+        /baseRef must be a valid git ref/,
+        JSON.stringify(badRef),
+      );
+    }
+
+    // Protected Stack-Atlas repo passed directly to pickNextSlice stays github-pr / origin/main without probing git
+    seenDirs.length = 0;
+    const atlasQueue = makeQueue([
+      makeItem({ id: "atlas-direct", repo: "TOKYO-BEANS/Stack-Atlas", preferredTeammate: "claude", areas: ["sa/a"] }),
+    ]);
+    const atlasRes = pickNextSlice({
+      queue: atlasQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/work/Stack-Atlas",
+      spawnFn: mockAhead,
+    });
+    assert.equal(atlasRes.action, "launch");
+    assert.equal(atlasRes.launchHint.landMode, "github-pr");
+    assert.equal(atlasRes.launchHint.workspaceStrategy.baseRef, FALLBACK_MAIN_REF);
+    assert.equal(seenDirs.length, 0);
+
+    // External (non-TOKYO-BEANS) repo uses github-pr and origin/main without running git mirror probe
+    seenDirs.length = 0;
+    const extQueue = makeQueue([
+      makeItem({ id: "ext-slice", repo: "external-org/tool", preferredTeammate: "auto", areas: ["ext/a"] }),
+    ]);
+    const extRes = pickNextSlice({
+      queue: extQueue,
+      maxLanes: 4,
+      boardClaims: [],
+      budget: healthyBudget,
+      repoDir: "/tmp/work/tool",
+      spawnFn: mockAhead,
+    });
+    assert.equal(extRes.action, "launch");
+    assert.equal(extRes.launchHint.landMode, "github-pr");
+    assert.deepEqual(extRes.launchHint.workspaceStrategy, {
+      type: "worktree",
+      baseRef: FALLBACK_MAIN_REF,
+      startFromOrigin: true,
+    });
+    assert.equal(extRes.launchHint.startFromOrigin, true);
+    assert.equal(seenDirs.length, 0);
+
+    const extText = formatNextText(extRes);
+    assert.match(extText, /Launch: top-level worktree thread \(baseRef: origin\/main, startFromOrigin: true, OMIT delegatedFrom\) \| landMode: github-pr \(GitHub PR\)/);
+  });
+
+  it("accepts optional --repo-dir, --work-root, and --base-ref on CLI next and rejects invalid or misplaced flags", () => {
+    withTempDir((dir) => {
+      const queuePath = join(dir, "docs", "work-queue.json");
+      const boardPath = join(dir, "board.json");
+      const budgetPath = join(dir, "budget.json");
+      writeJsonAtomic(
+        queuePath,
+        makeQueue([makeItem({ id: "cli-base-slice", repo: "TOKYO-BEANS/claude-cookbook", areas: ["cookbook/wq"] })]),
+      );
+      writeFileSync(boardPath, JSON.stringify({ claims: [] }), "utf8");
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          source: "live",
+          decision: {
+            model: "opus",
+            held: false,
+            why: "ok",
+            claude: {
+              model: "opus",
+              available: true,
+              why: "ok",
+              target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } },
+            },
+            gemini: {
+              available: true,
+              drained: false,
+              why: "ok",
+              target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } },
+            },
+          },
+        }),
+        "utf8",
+      );
+
+      const mockAhead = (_cmd, args) => {
+        if (args.includes("rev-parse")) return { status: 0, stdout: "9ccb1a5\n", stderr: "", error: null };
+        if (args.includes("merge-base")) return { status: 0, stdout: "", stderr: "", error: null };
+        return { status: 1, stdout: "", stderr: "", error: null };
+      };
+
+      const baseArgs = ["next", "--file", queuePath, "--board-json", boardPath, "--budget-json", budgetPath];
+
+      // --repo-dir resolves canonical spine-mirror ref in JSON and text
+      const byRepoDir = runCli([...baseArgs, "--repo-dir", "/tmp/work/claude-cookbook", "--json"], {
+        cwd: dir,
+        spawnFn: mockAhead,
+      });
+      assert.equal(byRepoDir.code, 0, byRepoDir.out);
+      const repoDirJson = JSON.parse(byRepoDir.out);
+      assert.equal(repoDirJson.launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+      assert.equal(repoDirJson.launchHint.startFromOrigin, true);
+      assert.equal(repoDirJson.launchHint.landMode, "spine-change");
+
+      // --work-root resolves repo checkout under root
+      const seenRootDirs = [];
+      const byWorkRoot = runCli([...baseArgs, "--work-root", "/tmp/custom-work", "--json"], {
+        cwd: dir,
+        spawnFn: (_cmd, args) => {
+          const cIdx = args.indexOf("-C");
+          if (cIdx >= 0) seenRootDirs.push(args[cIdx + 1]);
+          return mockAhead(_cmd, args);
+        },
+      });
+      assert.equal(byWorkRoot.code, 0, byWorkRoot.out);
+      assert.equal(JSON.parse(byWorkRoot.out).launchHint.workspaceStrategy.baseRef, CANONICAL_MIRROR_REF);
+      assert.equal(seenRootDirs[0], resolve("/tmp/custom-work/claude-cookbook"));
+
+      // --base-ref overrides canonical ref in both JSON and text
+      const byBaseRefText = runCli([...baseArgs, "--base-ref", "origin/custom-base"], {
+        cwd: dir,
+        spawnFn: mockAhead,
+      });
+      assert.equal(byBaseRefText.code, 0, byBaseRefText.out);
+      assert.match(byBaseRefText.out, /baseRef: origin\/custom-base/);
+      assert.match(byBaseRefText.out, /landMode: spine-change/);
+
+      // Reject empty / NUL / invalid values and misplaced flags on non-next commands
+      assert.equal(runCli([...baseArgs, "--repo-dir", ""], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--repo-dir", "/tmp/bad\0dir"], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--work-root", "   "], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--work-root", "/tmp/bad\0root"], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--base-ref", ""], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--base-ref", "origin/main\0x"], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--base-ref", "--bad-flag"], { cwd: dir }).code, 1);
+      assert.equal(runCli([...baseArgs, "--base-ref", "origin/../main"], { cwd: dir }).code, 1);
+      assert.equal(runCli(["status", "--file", queuePath, "--base-ref", "origin/main"], { cwd: dir }).code, 1);
+      assert.equal(runCli(["validate", "--file", queuePath, "--work-root", dir], { cwd: dir }).code, 1);
+    });
   });
 });

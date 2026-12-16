@@ -7,6 +7,7 @@
 //   validate [--file <path>] [--json]
 //   status   [--file <path>] [--json]
 //   next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex]
+//            [--repo-dir <dir>] [--work-root <dir>] [--base-ref <ref>]
 //            [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]
 //   mark     <id> <status> [--file <path>] [--note "..."] [--clear-note] [--json]
 //   add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text>
@@ -30,7 +31,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeReadRegularFileNoFollow, writeFileAtomic } from "./lib/atomic-io.mjs";
 
@@ -54,6 +55,8 @@ export const VALID_STATUSES = Object.freeze(["ready", "in-progress", "blocked-on
 export const VALID_TARGET_MACHINES = Object.freeze(["spine", "laptop"]);
 export const VALID_PREFERRED_TEAMMATES = Object.freeze(["auto", "claude", "gemini", "codex"]);
 export const VALID_CALLERS = Object.freeze(["auto", "claude", "gemini", "codex"]);
+export const CANONICAL_MIRROR_REF = "origin/spine-mirror/main";
+export const FALLBACK_MAIN_REF = "origin/main";
 
 export const DEFAULT_MODELS = Object.freeze({
   fable: Object.freeze({
@@ -130,6 +133,124 @@ export function isTokyoBeansRepo(repo) {
 
 export function isStackAtlasRepo(repo) {
   return normalizeRepo(repo) === "tokyo-beans/stack-atlas";
+}
+
+const BASE_REF_RE = /^[A-Za-z0-9._/+-]{1,200}$/;
+
+function isValidBaseRef(ref) {
+  if (typeof ref !== "string" || !BASE_REF_RE.test(ref)) return false;
+  if (ref.startsWith("-") || ref.startsWith("/") || ref.endsWith("/") || ref.endsWith(".") || ref.endsWith(".lock")) {
+    return false;
+  }
+  if (ref.includes("..") || ref.includes("//") || ref.includes("@{")) return false;
+  return ref
+    .split("/")
+    .every((seg) => seg.length > 0 && seg !== "." && seg !== ".." && !seg.startsWith(".") && !seg.endsWith(".lock"));
+}
+
+function parseBaseRefFlag(raw) {
+  if (typeof raw !== "string") throw new Error("--base-ref must be a valid git ref");
+  const trimmed = raw.trim();
+  if (!isValidBaseRef(trimmed)) {
+    throw new Error(`--base-ref must be a valid git ref (got ${JSON.stringify(raw)})`);
+  }
+  return trimmed;
+}
+
+function parseGitOriginRepo(url) {
+  if (typeof url !== "string") return "";
+  const trimmed = url.trim();
+  const m = /(?:[:/])([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+?)(?:\.git)?\/?$/.exec(trimmed);
+  return m ? normalizeRepo(m[1]) : "";
+}
+
+/**
+ * Resolve the canonical remote base ref for a repository checkout:
+ * returns `origin/spine-mirror/main` when present and not behind `origin/main`,
+ * otherwise falls back to `origin/main`.
+ */
+export function resolveCanonicalBaseRef({ repoDir, spawnFn = spawnSync } = {}) {
+  if (typeof repoDir !== "string" || repoDir.trim() === "" || repoDir.includes("\0")) {
+    return FALLBACK_MAIN_REF;
+  }
+  const targetDir = resolve(repoDir.trim());
+  if (spawnFn === spawnSync && !existsSync(targetDir)) {
+    return FALLBACK_MAIN_REF;
+  }
+  const gitOpts = {
+    encoding: "utf8",
+    timeout: 5_000,
+    stdio: ["ignore", "pipe", "pipe"],
+    shell: false,
+  };
+  const mirrorRes = spawnFn("git", ["-C", targetDir, "rev-parse", "--verify", CANONICAL_MIRROR_REF], gitOpts);
+  if (!mirrorRes || mirrorRes.error || mirrorRes.signal || mirrorRes.status !== 0) {
+    return FALLBACK_MAIN_REF;
+  }
+  const mainRes = spawnFn("git", ["-C", targetDir, "rev-parse", "--verify", FALLBACK_MAIN_REF], gitOpts);
+  if (!mainRes || mainRes.error || mainRes.signal || mainRes.status === null) {
+    return FALLBACK_MAIN_REF;
+  }
+  if (mainRes.status !== 0) {
+    return CANONICAL_MIRROR_REF;
+  }
+  const ancRes = spawnFn(
+    "git",
+    ["-C", targetDir, "merge-base", "--is-ancestor", FALLBACK_MAIN_REF, CANONICAL_MIRROR_REF],
+    gitOpts,
+  );
+  return !ancRes?.error && !ancRes?.signal && ancRes?.status === 0 ? CANONICAL_MIRROR_REF : FALLBACK_MAIN_REF;
+}
+
+function resolveTargetRepoDir({ itemRepo, repoDir, workRoot, spawnFn }) {
+  const repoName = itemRepo.split("/")[1];
+  if (!repoName) return null;
+  const hasRepoDir = typeof repoDir === "string" && repoDir.trim() !== "" && !repoDir.includes("\0");
+  const hasWorkRoot = typeof workRoot === "string" && workRoot.trim() !== "" && !workRoot.includes("\0");
+
+  if (hasRepoDir) {
+    const resolvedRepoDir = resolve(repoDir.trim());
+    if (
+      basename(resolvedRepoDir).toLowerCase() === repoName.toLowerCase() &&
+      (spawnFn !== spawnSync || existsSync(join(resolvedRepoDir, ".git")))
+    ) {
+      return resolvedRepoDir;
+    }
+    // T3 worktrees live at `<root>/<repoName>/<worktree-id>`: resolve directly against the checkout.
+    if (
+      basename(dirname(resolvedRepoDir)).toLowerCase() === repoName.toLowerCase() &&
+      (spawnFn !== spawnSync || existsSync(join(resolvedRepoDir, ".git")))
+    ) {
+      return resolvedRepoDir;
+    }
+    // Arbitrarily named real checkout/worktree (e.g. `/tmp/wt-cookbook`): verify remote.origin.url matches itemRepo.
+    if (spawnFn === spawnSync && existsSync(join(resolvedRepoDir, ".git"))) {
+      const originRes = spawnFn("git", ["-C", resolvedRepoDir, "config", "--get", "remote.origin.url"], {
+        encoding: "utf8",
+        timeout: 5_000,
+        stdio: ["ignore", "pipe", "pipe"],
+        shell: false,
+      });
+      if (!originRes?.error && originRes?.status === 0 && parseGitOriginRepo(originRes.stdout) === normalizeRepo(itemRepo)) {
+        return resolvedRepoDir;
+      }
+    }
+    if (hasWorkRoot) {
+      const candidateDir = join(resolve(workRoot.trim()), repoName);
+      if (spawnFn !== spawnSync || existsSync(candidateDir)) return candidateDir;
+    }
+    const siblingDir = join(dirname(resolvedRepoDir), repoName);
+    if (spawnFn !== spawnSync || existsSync(siblingDir)) {
+      return siblingDir;
+    }
+    return null;
+  }
+
+  if (hasWorkRoot) {
+    const candidateDir = join(resolve(workRoot.trim()), repoName);
+    if (spawnFn !== spawnSync || existsSync(candidateDir)) return candidateDir;
+  }
+  return null;
 }
 
 export function normalizeTag(value) {
@@ -1903,9 +2024,20 @@ export function pickNextSlice({
   queueFile,
   sharedFiles,
   caller = "auto",
+  baseRef = null,
+  repoDir = null,
+  workRoot = null,
+  spawnFn = spawnSync,
 }) {
   if (!VALID_CALLERS.includes(caller)) {
     throw new Error(`caller must be one of ${VALID_CALLERS.join(", ")}`);
+  }
+  let explicitBaseRef = null;
+  if (baseRef !== null && baseRef !== undefined) {
+    if (typeof baseRef !== "string" || !isValidBaseRef(baseRef.trim())) {
+      throw new Error(`baseRef must be a valid git ref (got ${JSON.stringify(baseRef)})`);
+    }
+    explicitBaseRef = baseRef.trim();
   }
   const overlapOptions = {
     ...(queueFile !== undefined ? { queueFile } : {}),
@@ -1993,13 +2125,30 @@ export function pickNextSlice({
     }
 
     const repoShort = item.repo.split("/")[1] ?? item.repo;
+    const isSpinePrimaryRepo = isTokyoBeansRepo(item.repo) && !isStackAtlasRepo(item.repo);
+    const landMode = isSpinePrimaryRepo ? "spine-change" : "github-pr";
+    let resolvedBaseRef = FALLBACK_MAIN_REF;
+    if (explicitBaseRef !== null) {
+      resolvedBaseRef = explicitBaseRef;
+    } else if (isSpinePrimaryRepo) {
+      const targetDir = resolveTargetRepoDir({ itemRepo: item.repo, repoDir, workRoot, spawnFn });
+      if (targetDir) {
+        resolvedBaseRef = resolveCanonicalBaseRef({ repoDir: targetDir, spawnFn });
+      }
+    }
     const launchHint = {
       repo: item.repo,
       targetMachine: item.targetMachine ?? "spine",
       providerInstanceId: selection.providerInstanceId,
       model: selection.model,
       options: selection.options,
+      workspaceStrategy: {
+        type: "worktree",
+        baseRef: resolvedBaseRef,
+        startFromOrigin: true,
+      },
       startFromOrigin: true,
+      landMode,
       omitDelegatedFrom: true,
       codexStartCheckRequired: selection.codexStartCheckRequired,
       ...(selection.codexStartCheckRequired
@@ -2186,7 +2335,7 @@ const USAGE = [
   "Usage:",
   "  work-queue.mjs validate [--file <path>] [--json]",
   "  work-queue.mjs status   [--file <path>] [--json]",
-  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
+  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex] [--repo-dir <dir>] [--work-root <dir>] [--base-ref <ref>] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
   "  work-queue.mjs mark     <id> <status> [--file <path>] [--note \"...\"] [--clear-note] [--json]",
   "  work-queue.mjs add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text> [--files <p,q>] [--depends-on <ids>] [--status ready] [--preferred-teammate auto] [--target-machine spine] [--priority <N>] [--note \"...\"] [--init] [--file <path>] [--json]",
 ].join("\n");
@@ -2267,7 +2416,7 @@ function formatStatusText(report, filePath) {
   return lines.join("\n");
 }
 
-function formatNextText(result) {
+export function formatNextText(result) {
   const lines = [
     `Action: ${result.action} (activeLanes=${result.activeLanes}/${result.maxLanes} via ${result.activeLanesSource}, boardClaims=${result.activeBoardClaims}, waiting=${result.waitingBoardClaims ?? 0})`,
     `Reason: ${result.reason}`,
@@ -2276,8 +2425,19 @@ function formatNextText(result) {
   if (result.action === "launch" && result.item && result.teammate) {
     lines.push(`Slice: ${result.item.id} — ${result.item.title}`);
     lines.push(`Repo: ${result.item.repo} | targetMachine: ${result.item.targetMachine ?? "spine"} | areas: ${result.item.areas.join(", ")}`);
+    const ws = result.launchHint?.workspaceStrategy;
+    const wsType = ws?.type ?? "worktree";
+    const baseRefText = ws?.baseRef ?? FALLBACK_MAIN_REF;
+    const startFromOrigin = ws?.startFromOrigin ?? result.launchHint?.startFromOrigin ?? true;
+    const landMode =
+      result.launchHint?.landMode ??
+      (isTokyoBeansRepo(result.item.repo) && !isStackAtlasRepo(result.item.repo) ? "spine-change" : "github-pr");
+    const landText =
+      landMode === "spine-change"
+        ? "spine-change (Spine Change: spine bridge submit --wait + bridge sync --push-mirror --mirror-branch spine-mirror/main)"
+        : "github-pr (GitHub PR)";
     lines.push(`Teammate: ${result.teammate.label} (${result.teammate.providerInstanceId} / ${result.teammate.model}, options=${JSON.stringify(result.teammate.options)})`);
-    lines.push("Launch: top-level worktree thread (startFromOrigin: true, OMIT delegatedFrom)");
+    lines.push(`Launch: top-level ${wsType} thread (baseRef: ${baseRefText}, startFromOrigin: ${startFromOrigin}, OMIT delegatedFrom) | landMode: ${landText}`);
     if (result.launchHint?.codexStartCheckCmd) {
       lines.push(`Start check (required before non-Claude launch): ${result.launchHint.codexStartCheckCmd}`);
     }
@@ -2301,7 +2461,21 @@ function formatNextText(result) {
 const SUBCOMMAND_FLAGS = Object.freeze({
   validate: new Set(["file", "queue", "json", "help"]),
   status: new Set(["file", "queue", "json", "help"]),
-  next: new Set(["file", "queue", "max-lanes", "active-lanes", "caller", "board-json", "budget-json", "now", "json", "help"]),
+  next: new Set([
+    "file",
+    "queue",
+    "max-lanes",
+    "active-lanes",
+    "caller",
+    "repo-dir",
+    "work-root",
+    "base-ref",
+    "board-json",
+    "budget-json",
+    "now",
+    "json",
+    "help",
+  ]),
   mark: new Set(["file", "queue", "note", "clear-note", "json", "help"]),
   add: new Set([
     "file",
@@ -2337,7 +2511,7 @@ function checkAllowedFlags(cmd, flags) {
 }
 
 function parseNonEmptyPathFlag(raw, name) {
-  if (typeof raw !== "string" || raw.trim().length === 0) {
+  if (typeof raw !== "string" || raw.trim().length === 0 || raw.includes("\0")) {
     throw new Error(`--${name} must be a non-empty path`);
   }
   return raw;
@@ -2355,6 +2529,7 @@ export function runCli(
     boardScript = DEFAULT_BOARD_SCRIPT,
     budgetScript = DEFAULT_BUDGET_SCRIPT,
     runScript = runNodeScript,
+    spawnFn = spawnSync,
   } = {},
 ) {
   let parsed;
@@ -2448,6 +2623,16 @@ export function runCli(
       if (!VALID_CALLERS.includes(caller)) {
         throw new Error(`--caller must be one of ${VALID_CALLERS.join(", ")}`);
       }
+      const explicitRepoDir =
+        flags["repo-dir"] !== undefined ? resolve(cwd, parseNonEmptyPathFlag(flags["repo-dir"], "repo-dir")) : null;
+      const workRoot =
+        flags["work-root"] !== undefined ? resolve(cwd, parseNonEmptyPathFlag(flags["work-root"], "work-root")) : null;
+      const baseRef = flags["base-ref"] !== undefined ? parseBaseRefFlag(flags["base-ref"]) : null;
+      const inferredRepoDir =
+        explicitRepoDir ??
+        findRepoRoot(dirname(filePath)) ??
+        findRepoRoot(cwd) ??
+        (basename(dirname(filePath)) === "docs" ? resolve(dirname(filePath), "..") : null);
 
       let boardClaims = [];
       let staleBoardClaims = [];
@@ -2485,6 +2670,10 @@ export function runCli(
         budget,
         nowMs: now,
         caller,
+        baseRef,
+        repoDir: inferredRepoDir,
+        workRoot,
+        spawnFn,
         ...(relQueueFile ? { queueFile: relQueueFile } : {}),
       });
       return emit(0, { file: filePath, ...result }, formatNextText(result));
