@@ -49,11 +49,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "fc4a640b888aaee9",
-      "bytes": 13951,
-      "est_tokens": 3488,
+      "compressed_sha": "3c62475c0dbd142a",
+      "bytes": 13992,
+      "est_tokens": 3498,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-16"
     },
     "skills/cookbook/connector-register.md": {
       "compressed_sha": "4249849c601d0103",
@@ -119,11 +119,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/options/reach-outside.md": {
-      "compressed_sha": "9d27e7726b300a2f",
-      "bytes": 3590,
-      "est_tokens": 898,
+      "compressed_sha": "1e5ef19f31bc30ab",
+      "bytes": 4895,
+      "est_tokens": 1224,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-16"
     },
     "skills/cookbook/options/sandboxes.md": {
       "compressed_sha": "8586a289211a9411",
@@ -497,11 +497,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/judgement.md": {
-      "compressed_sha": "3283706d8f383bfb",
-      "bytes": 1929,
-      "est_tokens": 483,
+      "compressed_sha": "c85c671a13055772",
+      "bytes": 2269,
+      "est_tokens": 568,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-16"
     },
     "skills/cookbook/recipes/keys.md": {
       "compressed_sha": "bffd9983a4a50bd2",
@@ -665,11 +665,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/research.md": {
-      "compressed_sha": "54f9aa2b2c4fe0e6",
-      "bytes": 2069,
-      "est_tokens": 518,
+      "compressed_sha": "64757ccdf1f051cb",
+      "bytes": 3865,
+      "est_tokens": 967,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-16"
     },
     "skills/cookbook/recipes/review-threads.md": {
       "compressed_sha": "ed40e8d698b761e9",
@@ -847,9 +847,9 @@
       "updated_at": "2026-12-16"
     },
     "skills/cookbook/recipes/update-check.md": {
-      "compressed_sha": "7473ee2542ca09dc",
-      "bytes": 4314,
-      "est_tokens": 1079,
+      "compressed_sha": "b20b1ecdaecb5889",
+      "bytes": 5172,
+      "est_tokens": 1293,
       "audited": true,
       "updated_at": "2026-12-16"
     },

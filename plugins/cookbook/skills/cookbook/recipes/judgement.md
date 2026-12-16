@@ -1,6 +1,6 @@
 # Classification and judgment (Jev)
 
-- **When:** text judgment rules cannot make: routing, tagging, ranking, matching, extraction choices, "is this the same thing", gating actions.
+- **When:** text or image judgment rules cannot make over **local/private state** (`jev-1.14.0`, USD 0.042/M input tok, PNG/JPEG inputs + `Box` image coordinates, 64k def / 262k via `TypeSafe-Danger-Zone-Long-Context: true`): routing, tagging, ranking, matching, extraction choices, "is this the same thing", gating actions. For **live-web** typed verdicts needing current public facts & citations, use **Parallel Decisions** ([research](research.md); NEVER send private data there).
 - **Contract:** typed outputs, explicit "no match / uncertain", cache by input fingerprint, eval on labelled examples NEVER sent as inputs.
 - **Hard limits:** keep exact calculations, permissions & fixed business rules in code. Confidence alone NEVER authorizes writes or clears security findings. Literal fallback NEVER gets validated-classification authority.
 - **Data people use:** judgment changing it needs summary, changes & undo ([agent-changes](agent-changes.md)).

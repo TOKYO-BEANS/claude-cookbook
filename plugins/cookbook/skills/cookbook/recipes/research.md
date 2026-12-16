@@ -9,11 +9,14 @@
 
 ## Sources
 
-1. Parallel Search: 2–3 queries/call (most answers are in excerpts).
-2. Fetch ONLY uncovered pages (Parallel `web_fetch` or Firecrawl scrape).
-3. Technical "has this been solved" queries: Firecrawl developer search + read source issue/PR before trusting.
-4. Cite every claim w/ source URL. Report paid usage seen (`"not reported"` != zero).
-5. Capped search is NEITHER `"no"` NOR full list: count first -> page/narrow & try name variants.
-6. Keep Parallel connector sign-in & script app keys separate. NEVER reuse Account Key as app key. Recurring monitor or private-data upload NEEDS owner's yes for that task.
+1. **Parallel Search** (`parallel-cli search` / MCP `web_search`): 2–3 keyword queries + goal `objective` (USD 1/1k `fast`/`turbo`, USD 5/1k `basic`/`advanced`; incl. Parallel for Coding index; most answers are in excerpts).
+2. **Parallel Decisions** (`parallel-cli decide` / MCP `web_decisions`): live-web typed verdicts (`noul`/`choice`/`score`, <=100 Qs/call, USD 1/1k reqs) w/ citations. Always include an explicit `unknown` choice option for abstention (eval 16 Dec 2026: 4/4 accurate at ~1.8–2.0 s vs Jev direct 1/4 w/o web). Keep **TypeSafe/Jev** for local/private context, images/`Box`, & 262k context; NEVER send private data to Parallel Decisions.
+3. **Fetch ONLY uncovered pages:** `firecrawl-local` first (`FIRECRAWL_CLOUD=off`, `--public-only`, USD 0, fastest on static pages, no PDFs) -> **Firecrawl** Cloud scrape/parse (1k free/mo, map/crawl/indexes/Alexandria) or **Parallel Extract** (`parallel-cli extract` / MCP `web_fetch`, USD 1/1k URLs, handles JS + PDFs & returns focused excerpts; eval 16 Dec 2026: 3/3 incl. PDF).
+4. **Fast multi-source cited answer:** **Parallel Responses** (`POST /v1/responses` / MCP `web_research`, flat USD 0.01 `low` / USD 0.05 `medium` / USD 0.25 `high`, 5–60 s; eval 16 Dec 2026: 2/2 cited in 2.6–5.2 s) when a 4-agent `sa-research` run is overkill or Claude quota is drained.
+5. **Parallel MCP 2.0:** canonical endpoint is `https://mcp.parallel.ai/mcp` (Claude plugin: `/mcp/claude`; replaces legacy `search.parallel.ai/mcp` & `task-mcp.parallel.ai/mcp`). Free unauthed `web_search`/`web_fetch`/`web_decisions`/`image_search` (`fast`); auth unlocks `web_research` & billed usage (`USD 5/mo` free org credit allowance).
+6. Technical "has this been solved" queries: Firecrawl developer search + read source issue/PR before trusting.
+7. Cite every claim w/ source URL. Report paid usage seen (`"not reported"` != zero; API-key-only `parallel-cli` cannot run OAuth `balance get`/`usage get`).
+8. Capped search is NEITHER `"no"` NOR full list: count first -> page/narrow & try name variants.
+9. **Stops & separation:** keep Parallel connector sign-in & script app keys separate; NEVER reuse Account Key as app key. **Monitor API** (USD 3–25/1k checks, recurring spend -> Stop #1) & **Data Connectors BYOL** / private-data uploads (Stop #4) NEED owner's yes per task. **Index by Parallel** (`index.parallel.ai`) is a publisher portal, not an agent tool.
 
 More: [Firecrawl without surprises](firecrawl.md), [Research across many pages (web batch)](web-batch.md).
