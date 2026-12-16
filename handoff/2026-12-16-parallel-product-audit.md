@@ -6,6 +6,10 @@
 - **Owner's initial question:** Shared screenshot of Parallel's 10-product menu (Web Tools: Search, Extract, Decisions, Parallel MCP; Web Agents: Task, Responses, Monitor, FindAll; Content and Data: Index by Parallel, Data Connectors) and asked whether we use all features or had audited what Parallel offers now compared to Jev and Firecrawl.
 - **Question asked via `ask_question` (16 Dec 2026):** "Which Parallel follow-ups should we do next?" Options: (1) Recommended: Run small head-to-head eval + update Cookbook docs & Codex MCP URL; (2) Update Cookbook docs & Codex MCP URL only (no live eval); (3) Adopt Parallel Decisions & Responses fallback now; (4) Not now.
 - **Owner's exact answer (16 Dec 2026):** `"so option 1, and also look into if there are more things like this in our system that needs checking or updates, also a long term fix for this could this be kinda automated?"`
+- **Owner follow-up standing directives (16 Dec 2026, same thread):**
+  - `"and did we find a long term solution for this case? like checking vendors for updates and checking if things we use have had updated or added things we could use? and in general look at all the tools we use in combination and see if something could be improved and made it a long term fix so it gets done automaticly with out me reminding you? and also look at other tools not just those 3 ones?"`
+  - `"fx we now own our own system spine, so we can implement and improve and edited as we want when we want. get it?"`
+  - `"and allways ceheck and see if we can build the tools or skills we use our self while keeping an eye up for updates on what they do, and that way fitted better to our system/needs?"` -> Promoted into `recipes/connecting.md`, `recipes/update-check.md`, `capability-drift.mjs` (all 25 stack CLIs + 29 external vendors + 30d renewals), and the bi-weekly automated T3 scheduled task `"Bi-weekly whole-stack capability, build-vs-adopt & Spine audit"`.
 
 ## Audit findings (Parallel 10-product lineup vs Cookbook stack)
 
@@ -55,7 +59,8 @@ Spent ~USD 0.07 total (4 Decisions = USD 0.004, 3 Extract = USD 0.003, 2 Respons
 - `plugins/cookbook/catalog.json`, `plugins/cookbook/skills/cookbook/SKILL.md`, `recipes/research.md`, `recipes/judgement.md`, `recipes/update-check.md`, `options/reach-outside.md`, and refreshed only those 5 entries in `plugins/cookbook/compression-manifest.json` after independent Spec v2 semantic audit.
 - `plugins/cookbook/skills/cookbook/scripts/capability-drift.mjs` + `scripts/capability-drift.test.mjs`.
 - Local VPS edits: `~/.codex/config.toml` (Parallel MCP 2.0 URL; undo via `~/.local/share/claude-cookbook/agent-changes/2026-12-16/codex-parallel-mcp/config.toml.before`), `~/.claude/settings.json` (`aikido@claude-plugins-official` switched off per owner's 19 Nov 2026 `catalog.json` rule; undo via `~/.local/share/claude-cookbook/agent-changes/2026-12-16/aikido-plugin-disable/settings.json.before`), and `~/.local/share/stack-updates/capability-baseline.json`.
-- T3 scheduled task: `"Monthly stack capability & config drift audit"` (every 30 days, fresh-session thread, Gemini 4 Neon High).
+- T3 scheduled task: upgraded to `"Bi-weekly whole-stack capability, build-vs-adopt & Spine audit"` (`scheduled-task:497bce07-f59a-4226-b740-05ad732c133d`, every 14 days, next run `2026-12-30T09:17Z`, fresh-session thread, Gemini 4 Neon High) after the owner's follow-up asking for a full-stack automated solution across all tools in combination — including directly upgrading our own `TOKYO-BEANS/spine`, having Spine absorb paid/redundant vendors, and always weighing build-our-own vs adopt.
+- Expanded `capability-drift.mjs` to probe 25 allowlisted stack CLIs (when installed), watch all 29 active/trial external stack vendors (`findVendorWatchList`), and surface upcoming 30-day renewal/expiry/review dates (`findUpcomingDates`).
 
 ## Verification & evidence
 

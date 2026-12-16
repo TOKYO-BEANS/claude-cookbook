@@ -5,6 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 import {
   auditCapabilityDrift,
+  findUpcomingDates,
+  findVendorWatchList,
   formatReport,
   normalizeServiceKey,
   parseCodexMcpUrls,
@@ -58,7 +60,35 @@ Commands:
   list|list-tools [options]     Browse Alexandria
   help [command]                Display help
 `;
-  assert.deepEqual(parseHelpCommands(commanderHelp), ["interact", "list", "scrape"]);
+  const cobraHelp = `
+Work seamlessly with GitHub from the command line.
+
+CORE COMMANDS
+  pr:          Manage pull requests
+  issue:       Manage issues
+
+ADDITIONAL COMMANDS
+  api:         Make an authenticated GitHub API request
+`;
+  assert.deepEqual(parseHelpCommands(cobraHelp), ["api", "issue", "pr"]);
+});
+
+test("findVendorWatchList covers all active/trial external vendors and findUpcomingDates surfaces 30d renewals", () => {
+  const catalog = {
+    tools: [
+      { id: "jev", name: "TypeSafe / Jev", category: "Development", lifecycle: "active", website: "https://docs.typesafe.ai/", parts: [{ name: "models", installed: { kind: "hosted" }, feed: { kind: "jevModels" } }] },
+      { id: "spine", name: "Spine", category: "Infrastructure", lifecycle: "active", repository: "TOKYO-BEANS/spine", website: "https://spine.nofix.dev/", parts: [{ name: "service", installed: { kind: "hosted" }, feed: { kind: "none", reason: "own hosted" } }], dates: [{ label: "Stop #1 review", on: "2026-12-17" }] },
+      { id: "boat", name: "boat", category: "Infrastructure", lifecycle: "active", website: "https://boat.dev/", parts: [{ name: "cli", installed: { kind: "command" }, feed: { kind: "none" } }], dates: [{ label: "boat plan renews", on: "2026-12-16" }] },
+      { id: "create-t3-app", name: "create-t3-app", category: "Development", lifecycle: "watching", website: "https://create.t3.gg/", parts: [] },
+    ],
+  };
+  const vendors = findVendorWatchList(catalog);
+  assert.deepEqual(vendors.map((v) => v.id), ["jev", "boat"]);
+  assert.ok(vendors[0].docs.includes("https://docs.typesafe.ai/pricing"));
+
+  const now = Date.parse("2026-12-16T09:00:00Z");
+  const dates = findUpcomingDates(catalog, now, 30);
+  assert.deepEqual(dates.map((d) => d.id), ["boat", "spine"]);
 });
 
 test("auditCapabilityDrift flags legacy MCPs, diverged endpoints, unlisted plugins, and new CLI commands/skills", () => {

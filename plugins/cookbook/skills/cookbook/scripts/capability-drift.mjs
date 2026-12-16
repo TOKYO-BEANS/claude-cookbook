@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Local mechanical capability & config drift check ($0, no network, never reads secrets).
-// Catches:
+// Whole-stack mechanical capability, config & vendor-watch drift check ($0, no network, never reads secrets).
+// Catches across ALL active/trial Cookbook tools:
 // 1) Legacy or cross-provider diverged MCP URLs (Claude, Codex, Gemini, installed plugins).
-// 2) Retired or unlisted plugins left installed on disk.
-// 3) Newly added CLI subcommands or plugin skill folders since the saved local baseline.
-// 4) Hosted catalog tools with feed.kind === "none" (blind spots for monthly $0 doc sweeps).
+// 2) Unlisted or accidentally enabled ignored plugins left on disk.
+// 3) Newly added CLI subcommands (across all installed stack CLIs) or plugin skill folders since local baseline.
+// 4) Full external vendor watch list (pricing/changelog/docs URLs) + upcoming renewal/expiry dates for bi-weekly
+//    $0 firecrawl-local sweeps and cross-tool / Spine synergy reviews.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -21,8 +22,8 @@ export const LEGACY_MCP_URLS = Object.freeze({
   "https://app.openseo.so/mcp": "OpenSEO retired 15 Dec 2026 (replaced by Search Console + Firecrawl)",
 });
 
-// Public agent-friendly docs/pricing/changelog endpoints for hosted vendors whose catalog feed is "none".
-// Scraped at $0 via firecrawl-local (FIRECRAWL_CLOUD=off --public-only) during monthly capability audits.
+// Public docs/pricing/changelog URLs for active/trial external stack vendors.
+// Scraped at $0 via firecrawl-local (FIRECRAWL_CLOUD=off, --public-only) during bi-weekly whole-stack audits.
 export const HOSTED_VENDOR_DOCS = Object.freeze({
   parallel: ["https://docs.parallel.ai/getting-started/pricing", "https://docs.parallel.ai/resources/changelog"],
   firecrawl: ["https://www.firecrawl.dev/pricing.md", "https://www.firecrawl.dev/pricing"],
@@ -31,9 +32,26 @@ export const HOSTED_VENDOR_DOCS = Object.freeze({
   vercel: ["https://vercel.com/changelog"],
   posthog: ["https://posthog.com/changelog"],
   browserbase: ["https://www.browserbase.com/changelog"],
+  stagehand: ["https://www.browserbase.com/stagehand"],
+  "shopify-cli": ["https://shopify.dev/changelog"],
+  wix: ["https://dev.wix.com/docs/api-reference/articles/ai-tools/about-wix-skills"],
+  "1c9ccea9-8ebf-4d9c-9512-38e6890ea5b6": ["https://docs.anthropic.com/en/release-notes/claude-code"],
+  codex: ["https://developers.openai.com/codex/changelog"],
+  gemini: ["https://antigravity.google/"],
+  "t3-code": ["https://github.com/pingdotgg/t3code/releases"],
+  "a17f29d9-8404-40d0-97aa-060fc24ef249": ["https://github.com/obra/superpowers/releases"],
+  "context-mode": ["https://github.com/mksglu/context-mode/releases"],
   graphify: ["https://graphify.com/"],
+  graphifyy: ["https://github.com/Graphify-Labs/graphify/releases"],
   github: ["https://github.blog/changelog/"],
+  depot: ["https://depot.dev/changelog"],
+  aikido: ["https://aikido.dev/"],
+  boat: ["https://boat.dev/"],
   "claude-design": ["https://claude.ai"],
+  "google-workspace-cli": ["https://github.com/googleworkspace/cli/releases"],
+  "proton-pass-cli": ["https://github.com/protonpass/pass-cli/releases"],
+  rea: ["https://rea.tools/"],
+  jj: ["https://docs.jj-vcs.dev/latest/changelog/"],
 });
 
 // Built-in or non-catalog LSP/utility plugins that should not be flagged as retired tools.
@@ -42,12 +60,33 @@ const BUILTIN_PLUGINS = new Set([
   "pyright-lsp@claude-plugins-official",
 ]);
 
-const CLI_PROBES = Object.freeze([
+// All stack CLIs probed safely with read-only --help (skipped cleanly when not installed on this machine).
+export const CLI_PROBES = Object.freeze([
   { id: "parallel-cli", bin: "parallel-cli", args: ["--help"], env: {} },
   { id: "firecrawl", bin: "firecrawl", args: ["--help"], env: {} },
   { id: "firecrawl-local", bin: "firecrawl-local", args: ["--help"], env: { FIRECRAWL_CLOUD: "off" } },
   { id: "browse", bin: "browse", args: ["--help"], env: {} },
   { id: "graphify", bin: "graphify", args: ["--help"], env: { GRAPHIFY_NO_CTA: "1" } },
+  { id: "jj", bin: "jj", args: ["--help"], env: {} },
+  { id: "shopify", bin: "shopify", args: ["--help"], env: {} },
+  { id: "codex", bin: "codex", args: ["--help"], env: {} },
+  { id: "agy", bin: "agy", args: ["--help"], env: {} },
+  { id: "claude", bin: "claude", args: ["--help"], env: {}, allowPath: true },
+  { id: "gh", bin: "gh", args: ["--help"], env: {}, allowPath: true },
+  { id: "depot", bin: "depot", args: ["--help"], env: {} },
+  { id: "mise", bin: "mise", args: ["--help"], env: {} },
+  { id: "uv", bin: "uv", args: ["--help"], env: {} },
+  { id: "typst", bin: "typst", args: ["--help"], env: {} },
+  { id: "ast-grep", bin: "ast-grep", args: ["--help"], env: {} },
+  { id: "gitleaks", bin: "gitleaks", args: ["--help"], env: {} },
+  { id: "trivy", bin: "trivy", args: ["--help"], env: {} },
+  { id: "osv-scanner", bin: "osv-scanner", args: ["--help"], env: {} },
+  { id: "semgrep", bin: "semgrep", args: ["--help"], env: {} },
+  { id: "google", bin: "google", args: ["--help"], env: {} },
+  { id: "pass-cli", bin: "pass-cli", args: ["--help"], env: {} },
+  { id: "yt-dlp", bin: "yt-dlp", args: ["--help"], env: {} },
+  { id: "lightcraft", bin: "lightcraft-cli", args: ["--help"], env: {} },
+  { id: "rea", bin: "rea", args: ["--help"], env: {} },
 ]);
 
 function readJsonSafe(file, readFile = readFileSync) {
@@ -90,27 +129,27 @@ export function parseCodexMcpUrls(tomlText) {
   return out;
 }
 
-// Parse top-level subcommands from standard Click/Commander/Clap/oclif --help text.
+// Parse top-level subcommands from standard Click/Commander/Clap/Cobra/oclif --help text.
 export function parseHelpCommands(helpText) {
   if (!helpText) return [];
   const cmds = new Set();
   let inSection = false;
   for (const raw of helpText.replace(/\r/g, "").split("\n")) {
     const trimmed = raw.trim();
-    if (/^(Commands|COMMANDS|TOPICS):?$/i.test(trimmed)) {
+    if (/^(Commands|Available Commands|Core Commands|Additional Commands|Subcommands|COMMANDS|TOPICS):?$/i.test(trimmed)) {
       inSection = true;
       continue;
     }
-    if (inSection && /^[A-Z][A-Za-z0-9 _-]+:$/.test(trimmed) && !/^(Commands|COMMANDS|TOPICS):?$/i.test(trimmed)) {
+    if (inSection && /^[A-Z][A-Za-z0-9 _-]+:$/.test(trimmed) && !/^(Commands|Available Commands|Core Commands|Additional Commands|Subcommands|COMMANDS|TOPICS):?$/i.test(trimmed)) {
       inSection = false;
       continue;
     }
     if (!inSection) continue;
-    // Match indented command lines like "  decide   Answer questions..." or "  list|list-tools [options]  ..."
-    const m = /^\s{2,4}([a-z][a-z0-9_-]*(?:\|[a-z][a-z0-9_-]*)?)(?:\s|$)/i.exec(raw);
+    // Match indented lowercase command lines like "  decide   Answer questions..." or "  pr:          Manage pull requests"
+    const m = /^\s{1,4}([a-z][a-z0-9_-]*(?:\|[a-z][a-z0-9_-]*)?):?(?:\s|$)/.exec(raw);
     if (m) {
       const name = m[1].split("|")[0];
-      if (!name.startsWith("-") && name !== "help") cmds.add(name);
+      if (!name.startsWith("-") && name !== "help" && name !== "completion") cmds.add(name);
     }
   }
   return [...cmds].sort();
@@ -208,21 +247,28 @@ export function collectCliSurfaces(home, deps = {}) {
     return (r.stdout || "") + "\n" + (r.stderr || "");
   });
   const binDir = join(home, ".local", "bin");
+  const sysBins = ["/usr/bin", "/usr/local/bin"];
   const surfaces = {};
   for (const probe of CLI_PROBES) {
-    const full = join(binDir, probe.bin);
-    if (!exists(full)) continue;
-    const help = run(full, probe.args, probe.env);
+    let target = join(binDir, probe.bin);
+    if (!exists(target)) {
+      if (!probe.allowPath) continue;
+      const found = sysBins.map((d) => join(d, probe.bin)).find((p) => exists(p));
+      if (!found) continue;
+      target = found;
+    }
+    const help = run(target, probe.args, probe.env);
     const cmds = parseHelpCommands(help);
     if (cmds.length) surfaces[probe.id] = cmds;
   }
   return surfaces;
 }
 
+// Hosted tools whose catalog feed is "none" (no automated version-feed tracking).
 export function findCatalogBlindSpots(catalog) {
   const out = [];
   for (const tool of catalog?.tools || []) {
-    if (tool.lifecycle === "retired") continue;
+    if (tool.lifecycle === "retired" || tool.lifecycle === "watching") continue;
     const hostedNone = (tool.parts || []).filter(
       (p) =>
         p.feed?.kind === "none" &&
@@ -242,10 +288,54 @@ export function findCatalogBlindSpots(catalog) {
   return out;
 }
 
+// Whole-stack external vendor watch list (ALL active/trial external tools with vendor roadmaps,
+// including tools with version feeds like Jev, Browserbase, Shopify, Codex, Claude Code, etc.).
+export function findVendorWatchList(catalog) {
+  const out = [];
+  for (const tool of catalog?.tools || []) {
+    if (tool.lifecycle !== "active" && tool.lifecycle !== "trial") continue;
+    if (/TOKYO-BEANS\//i.test(tool.repository || "") || /TOKYO-BEANS\//i.test(tool.website || "")) continue;
+    const docs = HOSTED_VENDOR_DOCS[tool.id];
+    const hasHostedOrPlugin = (tool.parts || []).some(
+      (p) =>
+        (p.installed?.kind === "hosted" || p.installed?.kind === "plugin" || p.name === "service" || p.name === "mcp") &&
+        !/own hosted|own;|Ubuntu|apt|snap/i.test(p.feed?.reason || "")
+    );
+    if (!docs && !hasHostedOrPlugin) continue;
+    out.push({
+      id: tool.id,
+      name: tool.name,
+      category: tool.category || null,
+      lifecycle: tool.lifecycle,
+      docs: docs || (tool.website ? [tool.website] : []),
+    });
+  }
+  return out;
+}
+
+// Surface catalog renewal/expiry/review dates within windowDays (including overdue).
+export function findUpcomingDates(catalog, now = Date.now(), windowDays = 30) {
+  const cutoff = now + windowDays * 86400_000;
+  const out = [];
+  for (const tool of catalog?.tools || []) {
+    if (tool.lifecycle === "retired") continue;
+    for (const d of tool.dates || []) {
+      const ts = Date.parse(`${d.on}T00:00:00Z`);
+      if (!Number.isFinite(ts)) continue;
+      if (ts <= cutoff) {
+        const daysLeft = Math.ceil((ts - now) / 86400_000);
+        out.push({ id: tool.id, name: tool.name, label: d.label, on: d.on, daysLeft });
+      }
+    }
+  }
+  return out.sort((a, b) => a.on.localeCompare(b.on) || a.id.localeCompare(b.id));
+}
+
 export function auditCapabilityDrift(opts = {}, deps = {}) {
   const home = opts.home || homedir();
   const catalogPath = opts.catalogPath || DEFAULT_CATALOG;
   const baselinePath = opts.baselinePath || join(home, ".local", "share", "stack-updates", "capability-baseline.json");
+  const now = opts.now ?? Date.now();
   const readFile = deps.readFile || readFileSync;
   const exists = deps.exists || existsSync;
 
@@ -292,7 +382,7 @@ export function auditCapabilityDrift(opts = {}, deps = {}) {
     }
   }
 
-  // 2. Check installed plugins against catalog.json active/trial plugin IDs.
+  // 2. Check installed plugins against catalog.json active/trial plugin IDs and ignored list.
   const catalogPluginIds = new Set();
   for (const tool of catalog.tools || []) {
     for (const part of tool.parts || []) {
@@ -337,19 +427,24 @@ export function auditCapabilityDrift(opts = {}, deps = {}) {
     }
   }
 
-  // 4. Hosted vendor blind-spot watch list (catalog feed.kind === "none").
+  // 4. Whole-stack vendor watch list + hosted feed=none blind spots + upcoming renewal/review dates.
   const hostedBlindSpots = findCatalogBlindSpots(catalog);
+  const vendorWatchList = findVendorWatchList(catalog);
+  const upcomingDates = findUpcomingDates(catalog, now, 30);
 
   return {
-    checkedAt: new Date().toISOString(),
+    checkedAt: new Date(now).toISOString(),
     baselinePresent: Boolean(baseline),
     baselinePath,
+    probedClis: Object.keys(cliSurfaces).sort(),
     legacyMcps,
     divergedMcps,
     unlistedPlugins,
     newCliCommands,
     newPluginSkills,
     hostedBlindSpots,
+    vendorWatchList,
+    upcomingDates,
     snapshot: currentSnapshot,
   };
 }
@@ -363,7 +458,9 @@ export function formatReport(res) {
     res.newCliCommands.length +
     res.newPluginSkills.length;
 
-  lines.push(`Capability drift check: ${issues} finding(s)${res.baselinePresent ? "" : " (no local baseline yet — run init)"}`);
+  lines.push(
+    `Capability drift check: ${issues} finding(s) across ${res.probedClis.length} probed CLI(s) and ${res.vendorWatchList.length} watched vendor(s)${res.baselinePresent ? "" : " (no local baseline yet — run init)"}`
+  );
   for (const m of res.legacyMcps) {
     lines.push(`- [LEGACY MCP] ${m.source} (${m.name}): ${m.url} — ${m.reason}`);
   }
@@ -381,7 +478,11 @@ export function formatReport(res) {
   for (const s of res.newPluginSkills) {
     lines.push(`- [NEW PLUGIN SKILLS] ${s.plugin}: ${s.added.join(", ")}`);
   }
-  lines.push(`Hosted blind spots (feed=none, for monthly $0 doc sweep): ${res.hostedBlindSpots.map((h) => h.id).join(", ") || "none"}`);
+  for (const u of res.upcomingDates || []) {
+    lines.push(`- [UPCOMING DATE] ${u.name}: ${u.label} (${u.on}, ${u.daysLeft}d)`);
+  }
+  lines.push(`Whole-stack vendor sweep (${res.vendorWatchList.length}): ${res.vendorWatchList.map((v) => v.id).join(", ") || "none"}`);
+  lines.push(`Hosted feed=none blind spots (${res.hostedBlindSpots.length}): ${res.hostedBlindSpots.map((h) => h.id).join(", ") || "none"}`);
   return lines.join("\n");
 }
 
@@ -402,7 +503,7 @@ if (isMain(import.meta.url)) {
   if (cmd === "init") {
     mkdirSync(dirname(res.baselinePath), { recursive: true });
     writeFileSync(res.baselinePath, JSON.stringify({ updatedAt: res.checkedAt, ...res.snapshot }, null, 2) + "\n");
-    console.log(asJson ? JSON.stringify({ ok: true, baselinePath: res.baselinePath, ...res.snapshot }, null, 2) : `Saved capability baseline to ${res.baselinePath}`);
+    console.log(asJson ? JSON.stringify({ ok: true, baselinePath: res.baselinePath, probedClis: res.probedClis, ...res.snapshot }, null, 2) : `Saved capability baseline (${res.probedClis.length} CLIs) to ${res.baselinePath}`);
   } else {
     console.log(asJson ? JSON.stringify(res, null, 2) : formatReport(res));
   }

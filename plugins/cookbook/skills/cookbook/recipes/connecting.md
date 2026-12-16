@@ -1,6 +1,6 @@
 # Connecting a new app or service
 
-- **Check Cookbook first:** stack may already do the job.
+- **Check Cookbook & build-our-own first (owner, 16 Dec 2026):** stack may already do the job; also ALWAYS weigh building a lean, purpose-built version ourselves (in `TOKYO-BEANS/spine` or `TOKYO-BEANS/claude-cookbook`, fitted to our security boundaries & workflows) vs keeping/adopting an external tool or skill — while still watching upstream vendors for ideas & capability updates ([update-check.md](update-check.md)).
 - **Route order (lightest that works):** maker's official connector/CLI -> community CLI -> API (encrypted-store key via small script) -> community MCP server last (why: CLI = 1 short cmd & answer; API longer; MCP adds tool names to every session in scope). State which case applied.
 - **Find candidates:** Parallel Search + Firecrawl developer search; verify each exists today, is maintained & has fitting licence. NEVER guess one.
 - **Pre-install gate:** before ANY install: read code -> scan locally (OSV-Scanner, Gitleaks w/ `--config`, Trivy) -> run once in Spine vetting sandbox via `sandbox-run.mjs --vet` (Depot `--backend depot` warm backup only until Stop #1, [sandboxes.md](sandboxes.md), [vetting-sandbox.md](vetting-sandbox.md)) -> get owner's yes. Then add tool here in same PR.
