@@ -28,9 +28,10 @@
 ## Verification
 
 - Independent Spec v2 semantic audit (`research` subagent `21fb3361-1a3a-4661-9c4b-ac5a6b2f1691`) across all 3 modified recipes: caught 2 MEDIUM findings (top-level `startFromOrigin: true` + separate caller settle step in `work-queue.md`; `t3_thread_organize`, corrective step, and unclear product choice wording in `scheduled-runs.md`) and 3 LOW findings; all 5 fixed prior to manifest refresh (`0` HIGH/MEDIUM remaining; zero private client/product/repo names and zero `$`+digit patterns verified).
-- `node scripts/check.mjs --room` and `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict`: `hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`, all pages within 8,500-byte Read limit (`work-queue.md`: `8490/8500`, `owner-questions.md`: `8365/8500`, `scheduled-runs.md`: `<8350/8500`).
+- Spine Change `chg_b179b29fadf1` (`landedSeq: 130`, `66cb5027da231da6bd4d6f6a8d85d1ba6f713ac3`, `proofId: 164`: `cookbook-check`, `cookbook-unit-ro` `1006/1010` `0` fail `4` skipped, `atlas-guard` `0` errors/warnings, `change-review` all passed) surfaced 1 MEDIUM (`owner-questions.md` / `scheduled-runs.md`: keep `blocked-on-owner`/Stop-gated items as explicit `1 question/item` rather than bundled under low-risk bulk Option 1) and 2 LOW (`scheduled-runs.md`: add `💡 Proactive:` to Course-Check exclusions; explicitly settle ephemeral `💡 Proactive` wake threads when no dialog is opened) findings; all 3 fixed in this follow-up Spine Change and aligned in the live Chief of Staff task prompt.
+- `node scripts/check.mjs --room` and `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict`: `hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`, all pages within 8,500-byte Read limit.
 - Full test suite verified in Spine USD 0 local rootless sandbox (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`).
-- Planned post-land verification: run inline `release-maintenance` collector + hosted verifier (`dispatch.mjs`) immediately after Spine Change lands, writing its verification receipt under `~/.codex/release-maintenance/runtime/`.
+- Planned post-land verification: run inline `release-maintenance` collector + hosted verifier (`dispatch.mjs`) immediately after this follow-up Spine Change lands, writing its verification receipt under `~/.codex/release-maintenance/runtime/`.
 
 ## Dead ends
 
