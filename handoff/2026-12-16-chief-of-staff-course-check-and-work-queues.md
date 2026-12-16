@@ -17,7 +17,7 @@
   - Runs twice daily (`interval`, `everyMs: 43200000`, `freshSession: true`, auto-binding dedicated thread in `claude-cookbook` on run 1, Flagship High model).
   - Audits every active owned repository's canonical branch (`origin/spine-mirror/main` when present and not behind `origin/main`, else `origin/main`): latest handoff entries, `docs/work-queue.json`, open Spine Changes, shared chat board (`board.mjs look`), and unsettled top-level T3 threads.
   - Harvests concrete, non-declined, unqueued follow-ups into each owning repository's `docs/work-queue.json` (validating via `work-queue.mjs validate`, keeping public `claude-cookbook` strictly generic, skipping frozen Stack Atlas until the 17 December Stop #1 sign-off).
-  - Actively nudges or rolls over stalled non-queued mid-job chats (`>2h`, across Claude, Gemini/Antigravity, and Codex), dispatches unclaimed idle ready queue lanes, and surfaces Stop-gated owner choices via `ask_question` + `❓ ` pin.
+  - Actively nudges or rolls over stalled non-queued mid-job chats (`>2h`, across Claude, Gemini/Antigravity, and Codex), dispatches unclaimed idle ready queue lanes, asks Stop-gated owner choices via `ask_question` (never pinning `❓ ` on choices), and pins `❓ ` strictly for waiting owner actions per `recipes/owner-questions.md`.
   - Explicitly leaves actively running threads to Spine Mission Status's Active-Work Course-Check Supervisor so there is zero overlap or double-firing.
 - **Upgraded `Daily sidebar sweep`** (`scheduled-task:1b4b7051-80de-43a2-a8f2-cc5721ab6bbd`, bound `freshSession: true` thread on `antigravity` / `gemini-4-neon` `thought_level: "high"`):
   - Retains dropped fixed-time run recovery, sidebar marking/settling, and stale `chat-board` pruning (`board.mjs prune` + cross-machine `t3_thread_read`).
@@ -28,7 +28,7 @@
   - an active top-level thread runs `>= 35m`, reaches `>= 150` items/steps, or approaches `provider-guardrails.md` ceilings (`antigravity >= 250`, `codex >= 300`, `claudeAgent >= 400` items, or `>= 2` trailing failed runs); OR
   - `2+` active top-level threads run concurrently in the same repository/project.
 - **Guardrails:** `50m` cooldown per thread and per parallel-repo group (`courseCheckedTargets`), max 1 supervisor launch per tick, skipped if a `🧭 Course Check:` thread is running or all providers are drained, and self-loop exclusion for `🧭 Course Check:` and `🚨 Mission Status:` threads.
-- **Protocol:** stays silent and settles when work is on track; sends one crisp evidence-backed `t3_thread_send(mode: "steer")` only on real scope drift, wrong direction, retry loops, weakened checks, or cross-thread collisions; escalates Stop-gated or unclear product choices via `ask_question` + `❓ ` pin.
+- **Protocol:** stays silent and settles when work is on track; sends one crisp evidence-backed `t3_thread_send(mode: "steer")` only on real scope drift, wrong direction, retry loops, weakened checks, or cross-thread collisions; asks Stop-gated or unclear product choices via `ask_question` (never pinning `❓ ` on choices) and reserves `❓ ` pin + rename strictly for waiting owner actions.
 
 ### All-repo `docs/work-queue.json` rollout
 - Audited all 7 remaining active owned product and utility repositories (skipping frozen Stack Atlas until 17 December 2026 and already-seeded Cookbook and Spine).
@@ -46,7 +46,9 @@
 - `node scripts/check.mjs --room` and `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict`: `hard_errors=0`, `drift_or_new=0`, `needs_audit=0`, `bloat_warnings=0`, all pages within 8,500-byte Read limit.
 - Independent Spec v2 semantic audit (`research` subagent `42206b4e-81dc-4724-adfe-c47fc4e7364b`) across all 3 edited recipes: passed with 0 HIGH/MEDIUM findings.
 - Full test suite in Spine USD 0 rootless sandbox (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`).
-- Live verification of T3 scheduled tasks via `list_scheduled_tasks` and post-land `release-maintenance` run recorded in `TOKYO-BEANS/release-verifier`.
+- Live verification of T3 scheduled tasks via `list_scheduled_tasks`.
+- Spine Change `chg_f40e92b7ef10` (`landedSeq: 110`, `b8d5cb6e`, `proofId: 141`: `cookbook-check`, `cookbook-unit-ro`, `atlas-guard`, `change-review` all passed) surfaced 1 Medium (`scheduled-runs.md` `ask_question` vs `❓ ` pin contract) and 1 Low (pre-land release-maintenance wording) finding; both fixed in this follow-up Spine Change.
+- Planned post-land verification: run `release-maintenance` collector + hosted verifier (`dispatch.mjs`) immediately after this follow-up Spine Change lands.
 
 ## Dead ends
 
@@ -57,7 +59,7 @@
 
 - Compression manifest: `plugins/cookbook/compression-manifest.json`.
 - Mechanical checks: `node scripts/check.mjs --room`, `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict`, and Spine USD 0 sandbox (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`).
-- Spine Change + post-land `release-maintenance` record.
+- Spine Change `chg_f40e92b7ef10` (proof `141`) + this follow-up Spine Change; post-land `release-maintenance` receipt will be written under `~/.codex/release-maintenance/runtime/`.
 
 ## Outstanding
 
