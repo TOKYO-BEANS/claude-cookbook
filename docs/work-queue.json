@@ -220,6 +220,46 @@
       "brief": "Promote bit-exact PNG/pixel-diff optimizations and secret-redaction hardening into Cookbook without altering any visual-check gate semantics or evidence format: (1) in visual-judge.mjs, replace the hand-rolled JS crc32 loop with Node 24+ native zlib.crc32, hoist PNG scanline unfiltering, and add Uint32Array 32-bit identical-pixel fast-skip in diffRgbaTwoScale (keep all before and after tiles intact; prove bit-exact parity and local before/after benchmark); (2) close secret-redaction gaps by matching depot_(?:org|user|proj|project)_ and sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{24,} in visual-judge.mjs and adding depot_(?:org|user|proj|project)_ to agentshield/sanitize.mjs TOKEN_HINT and token patterns, with unit tests in scripts/visual-judge.test.mjs and scripts/agentshield.test.mjs.",
       "priority": 20,
       "note": "Queued by 15 Dec 2026 daily cross-repo harvest scan."
+    },
+    {
+      "id": "work-queue-canonical-baseref-and-landmode",
+      "title": "Add canonical spine-mirror baseRef resolution and landMode to universal work-queue.mjs",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/work-queue"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/work-queue.mjs",
+        "scripts/work-queue.test.mjs",
+        "plugins/cookbook/skills/cookbook/recipes/work-queue.md"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Promote canonical remote baseRef resolution and landMode into Cookbook's universal work-queue.mjs so it stays in sync with Spine-primary shipping: add resolveCanonicalBaseRef({ repoDir, spawnFn }) returning origin/spine-mirror/main when present and not behind origin/main (else origin/main), expose workspaceStrategy ({ type: 'worktree', baseRef, startFromOrigin: true }) alongside top-level startFromOrigin: true and landMode ('spine-change' for own-org repos vs 'github-pr' otherwise) on launchHint and formatNextText, accept optional --repo-dir / --work-root / --base-ref on next, update recipes/work-queue.md within its byte budget (verify node scripts/check.mjs --room), and add unit tests in scripts/work-queue.test.mjs.",
+      "priority": 10,
+      "note": "Queued by 16 Dec 2026 daily cross-repo harvest scan."
+    },
+    {
+      "id": "visual-judge-codex-astra-backend",
+      "title": "Add opt-in locked-down OpenAI Codex (gpt-*-astra) visual-judge backend",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/visual-judge"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+        "scripts/visual-judge.test.mjs",
+        "plugins/cookbook/skills/cookbook/recipes/visual-check.md"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Promote an opt-in locked-down OpenAI Codex CLI (gpt-*-astra at high+ effort, resolved via model-budget.mjs) visual-judge backend into plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs alongside Claude and Gemini, strictly preserving every site's recorded recordedJudgeProviders gate (never auto-enabling an unrecorded provider). Include unified openai cross-family separation, zero-tool lockdown (--ephemeral, -s read-only, empty temp cwd, disabled built-in tool features, no MCP/web-search/project config, separate system instructions file, -- terminator before stdin, strict verdict JSON schema), stream verification rejecting any tool/command/MCP/web-search item, transient error tolerance before turn.completed, list-rate maxBudgetUsd cap, unit tests in scripts/visual-judge.test.mjs, and a concise note in recipes/visual-check.md (verify node scripts/check.mjs --room).",
+      "priority": 20,
+      "note": "Queued by 16 Dec 2026 daily cross-repo harvest scan."
     }
   ]
 }
