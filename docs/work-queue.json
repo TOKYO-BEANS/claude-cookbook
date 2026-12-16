@@ -255,11 +255,11 @@
         "plugins/cookbook/skills/cookbook/recipes/visual-check.md"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Promote an opt-in locked-down OpenAI Codex CLI (gpt-*-astra at high+ effort, resolved via model-budget.mjs) visual-judge backend into plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs alongside Claude and Gemini, strictly preserving every site's recorded recordedJudgeProviders gate (never auto-enabling an unrecorded provider). Include unified openai cross-family separation, zero-tool lockdown (--ephemeral, -s read-only, empty temp cwd, disabled built-in tool features, no MCP/web-search/project config, separate system instructions file, -- terminator before stdin, strict verdict JSON schema), stream verification rejecting any tool/command/MCP/web-search item, transient error tolerance before turn.completed, list-rate maxBudgetUsd cap, unit tests in scripts/visual-judge.test.mjs, and a concise note in recipes/visual-check.md (verify node scripts/check.mjs --room).",
       "priority": 20,
-      "note": "Queued by 16 Dec 2026 daily cross-repo harvest scan."
+      "note": "Promoted opt-in locked-down OpenAI Codex gpt-*-astra visual-judge backend with openai family separation, stream guard, transient pre-completion error tolerance, and list-rate maxBudgetUsd cap."
     }
   ]
 }

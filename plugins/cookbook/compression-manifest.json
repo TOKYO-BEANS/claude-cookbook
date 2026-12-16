@@ -910,11 +910,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/visual-check.md": {
-      "compressed_sha": "bf289ba423f93639",
-      "bytes": 3538,
-      "est_tokens": 885,
+      "compressed_sha": "6a725f0ef9dbcd10",
+      "bytes": 3957,
+      "est_tokens": 990,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-16"
     },
     "skills/cookbook/recipes/visual-design.md": {
       "compressed_sha": "0440618c0766fc2c",

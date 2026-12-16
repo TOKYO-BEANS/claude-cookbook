@@ -1,15 +1,21 @@
 #!/usr/bin/env node
 // Reusable zero-dependency Node 24+ Visual & UI-Rules Judge runner with newest-flagship
-// Claude/Gemini failover backed by Cookbook's `model-budget.mjs` and hardened I/O (`lib/atomic-io.mjs`).
+// Claude/Gemini and opt-in OpenAI Codex failover backed by Cookbook's `model-budget.mjs`
+// and hardened I/O (`lib/atomic-io.mjs`).
 //
 // Guarantees:
-//   - Flagship models ONLY at `high` effort (`claude-opus-*`, `claude-fable-*`, `gemini-*-neon` /
-//     newest flagship resolved by `model-budget.mjs`; Sonnet, Haiku, Carbon, Hydrogen, Flash, Lite,
-//     Mini, Nano, Orchestrator, Pro, and `low`/`medium` effort are rejected fail-closed).
-//   - Non-author model-family independence on BOTH primary and failover attempts.
+//   - Flagship models ONLY at `high`+ effort (`claude-opus-*`, `claude-fable-*`, `gemini-*-neon`,
+//     and opt-in `gpt-*-astra` at `high`/`xhigh` resolved by `model-budget.mjs`; Sonnet, Haiku,
+//     Carbon, Hydrogen, Flash, Lite, Mini, Nano, Sol, Terra, Luna, Orchestrator, Pro, and
+//     `low`/`medium` effort are rejected fail-closed).
+//   - Non-author model-family independence on BOTH primary and failover attempts (`gpt`/`codex`/
+//     `astra` unified as the `"openai"` family).
 //   - Subscription-only execution: locked-down `claude -p` on plan token (`claude-plan-review` via
-//     `with-key.mjs`) and locked-down `agy` on Google AI personal OAuth (`useG1Credits: false`,
-//     isolated staged-tile workspace, live + final stream guard).
+//     `with-key.mjs`), locked-down `agy` on Google AI personal OAuth (`useG1Credits: false`,
+//     isolated staged-tile workspace, live + final stream guard), and opt-in locked-down
+//     `codex exec` on ChatGPT subscription (`--ephemeral`, `-s read-only`, empty temp cwd,
+//     disabled built-in tool features, no MCP/web-search/project config, strict schema, live +
+//     final stream guard, list-rate `maxBudgetUsd` cap).
 //   - Strict preservation of each repository's recorded live-site visual-check stop/approval gate:
 //     never weakens thresholds, skips UI rules, sends real people's data without recorded approval,
 //     or auto-lifts a site's stop with an unrecorded provider or partial/failed run.
@@ -24,7 +30,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { crc32 as zlibCrc32, deflateSync, inflateSync } from "node:zlib";
 import { safeReadRegularFileNoFollow, writeFileAtomic } from "./lib/atomic-io.mjs";
-import { DEFAULT_MODELS, decide, geminiStatus, readUsage, resolveModels } from "./model-budget.mjs";
+import { DEFAULT_MODELS, codexStatus, decide, geminiStatus, readUsage, resolveModels } from "./model-budget.mjs";
 
 // ---------------------------------------------------------------------------------------------
 // Error Type & Public Constants
@@ -40,6 +46,7 @@ export class VisualJudgeError extends Error {
 }
 
 export const DEFAULT_VISUAL_JUDGE_EFFORT = "high";
+export const ALLOWED_CODEX_VISUAL_JUDGE_EFFORTS = Object.freeze(["high", "xhigh"]);
 export const VISUAL_IMAGE_TOKENS_MAX = 4_800;
 export const VISUAL_MAX_OUTPUT_TOKENS = 16_000;
 export const VISUAL_MAX_IMAGES_PER_REQUEST = 90;
@@ -55,9 +62,11 @@ export const ALLOWED_CLAUDE_VISUAL_JUDGE_MODELS = Object.freeze([
   DEFAULT_MODELS.fable.model,
 ]);
 export const ALLOWED_GEMINI_VISUAL_JUDGE_MODELS = Object.freeze([DEFAULT_MODELS.gemini.model]);
+export const ALLOWED_CODEX_VISUAL_JUDGE_MODELS = Object.freeze([DEFAULT_MODELS.codex.model]);
 export const ALLOWED_VISUAL_JUDGE_MODELS = Object.freeze([
   ...ALLOWED_CLAUDE_VISUAL_JUDGE_MODELS,
   ...ALLOWED_GEMINI_VISUAL_JUDGE_MODELS,
+  ...ALLOWED_CODEX_VISUAL_JUDGE_MODELS,
 ]);
 export const DEFAULT_VISUAL_JUDGE_PREFERENCE = Object.freeze([
   DEFAULT_MODELS.opus.model,
@@ -65,21 +74,42 @@ export const DEFAULT_VISUAL_JUDGE_PREFERENCE = Object.freeze([
   DEFAULT_MODELS.gemini.model,
 ]);
 
-// First-party API list rates (USD per million tokens) used solely to keep `--max-budget-usd`
-// spend caps meaningful on Claude subscription runs. Gemini subscription failover has $0 list spend.
+// Built-in Codex CLI tool/execution features disabled for locked-down visual judging.
+export const CODEX_DISABLED_FEATURES = Object.freeze([
+  "shell_tool",
+  "unified_exec",
+  "code_mode",
+  "code_mode_host",
+  "apps",
+  "browser_use",
+  "computer_use",
+  "plugins",
+  "hooks",
+  "multi_agent",
+  "sleep_tool",
+  "image_generation",
+  "goals",
+  "view_image",
+]);
+
+// First-party API list rates (USD per million tokens) used solely to keep `maxBudgetUsd`
+// spend caps meaningful on Claude and Codex subscription runs. Gemini subscription failover has $0 list spend.
 export const VISUAL_JUDGE_PRICES = Object.freeze({
   [DEFAULT_MODELS.opus.model]: Object.freeze({ in: 4.0, out: 20.0 }),
   [DEFAULT_MODELS.fable.model]: Object.freeze({ in: 15.0, out: 75.0 }),
   [DEFAULT_MODELS.gemini.model]: Object.freeze({ in: 0, out: 0 }),
+  [DEFAULT_MODELS.codex.model]: Object.freeze({ in: 2.5, out: 10.0 }),
 });
 const FAMILY_PRICES = Object.freeze({
   opus: Object.freeze({ in: 4.0, out: 20.0 }),
   fable: Object.freeze({ in: 15.0, out: 75.0 }),
   gemini: Object.freeze({ in: 0, out: 0 }),
+  openai: Object.freeze({ in: 2.5, out: 10.0 }),
 });
 
 const CLAUDE_FLAGSHIP_RE = /^claude-(opus|fable)-(\d{1,3}(?:[.-]\d{1,3}){0,2})$/;
 const GEMINI_FLAGSHIP_RE = /^gemini-(\d{1,3}(?:[.-]\d{1,3}){0,2})-([a-z]{2,20})$/;
+const CODEX_FLAGSHIP_RE = /^gpt-(\d{1,3}(?:[.-]\d{1,3}){0,2})-astra$/;
 const BANNED_GEMINI_TIERS = new Set([
   "carbon",
   "hydrogen",
@@ -308,6 +338,7 @@ const CLAUDE_FLOORS = Object.freeze({
   fable: parseVer(CLAUDE_FLAGSHIP_RE.exec(DEFAULT_MODELS.fable.model)[2]),
 });
 const GEMINI_FLOOR = parseVer(GEMINI_FLAGSHIP_RE.exec(DEFAULT_MODELS.gemini.model)[1]);
+const CODEX_FLOOR = parseVer(CODEX_FLAGSHIP_RE.exec(DEFAULT_MODELS.codex.model)[1]);
 
 export function isTokyoBeansRepo(repo) {
   if (typeof repo !== "string" || !TOKYO_BEANS_REPO_RE.test(repo)) return false;
@@ -324,6 +355,7 @@ export function modelFamilyOf(modelId) {
   if (norm.includes("mythos")) return "mythos";
   if (norm.includes("sonnet")) return "sonnet";
   if (norm.includes("haiku")) return "haiku";
+  if (norm.includes("gpt") || norm.includes("codex") || norm.includes("astra") || norm.includes("openai")) return "openai";
   return null;
 }
 
@@ -346,15 +378,26 @@ export function isGeminiVisualJudgeModel(model, resolvedModels = DEFAULT_MODELS)
   return resolvedModels?.gemini?.model === model;
 }
 
+export function isCodexVisualJudgeModel(model) {
+  if (typeof model !== "string") return false;
+  const m = CODEX_FLAGSHIP_RE.exec(model);
+  if (!m) return false;
+  return cmpVer(parseVer(m[1]), CODEX_FLOOR) >= 0;
+}
+
 export function isAllowedVisualJudgeModel(model, resolvedModels = DEFAULT_MODELS) {
-  return isClaudeVisualJudgeModel(model) || isGeminiVisualJudgeModel(model, resolvedModels);
+  return (
+    isClaudeVisualJudgeModel(model) ||
+    isGeminiVisualJudgeModel(model, resolvedModels) ||
+    isCodexVisualJudgeModel(model)
+  );
 }
 
 export function assertAllowedVisualJudgeModel(model, resolvedModels = DEFAULT_MODELS) {
   if (isAllowedVisualJudgeModel(model, resolvedModels)) return model;
   throw new VisualJudgeError(
     "INVALID_INPUT",
-    `visual judge model '${String(model ?? "")}' is not allowed (newest flagship Opus, Fable, or Gemini Neon at high effort only)`,
+    `visual judge model '${String(model ?? "")}' is not allowed (newest flagship Opus, Fable, Gemini Neon, or Codex Astra gpt-*-astra at high+ effort only)`,
     { model },
   );
 }
@@ -368,9 +411,20 @@ export function assertAllowedGeminiVisualJudgeModel(model, resolvedModels = DEFA
   );
 }
 
+export function assertAllowedCodexVisualJudgeModel(model) {
+  if (isCodexVisualJudgeModel(model)) return model;
+  throw new VisualJudgeError(
+    "INVALID_INPUT",
+    `Codex visual judge model '${String(model ?? "")}' is not allowed (newest flagship gpt-*-astra at high+ effort only)`,
+    { model },
+  );
+}
+
 export function providerForVisualJudgeModel(model, resolvedModels = DEFAULT_MODELS) {
   assertAllowedVisualJudgeModel(model, resolvedModels);
-  return isGeminiVisualJudgeModel(model, resolvedModels) ? "gemini" : "claude";
+  if (isGeminiVisualJudgeModel(model, resolvedModels)) return "gemini";
+  if (isCodexVisualJudgeModel(model)) return "codex";
+  return "claude";
 }
 
 export function matchesExpectedGeminiModel(reportedModel, expectedModel) {
@@ -382,7 +436,11 @@ export function matchesExpectedGeminiModel(reportedModel, expectedModel) {
     .replace(/^models\//, "")
     .replace(/\s+/g, " ");
   if (!norm) return false;
-  if (/\b(low|medium|med|flash|hydrogen|carbon|argon|lite|mini|nano|orchestrator|pro|ultra|sonnet|haiku|opus|fable)\b/.test(norm)) {
+  if (
+    /\b(low|medium|med|flash|hydrogen|carbon|argon|lite|mini|nano|orchestrator|pro|ultra|sonnet|haiku|opus|fable|gpt|codex|astra|openai|sol|terra|luna)\b/.test(
+      norm,
+    )
+  ) {
     return false;
   }
   const slug = expectedModel.toLowerCase();
@@ -423,10 +481,22 @@ function sanitizeModelsMap(rawModels) {
       options: Object.freeze({ thought_level: "high" }),
     });
   };
+  const validCodex = (entry, fallback) => {
+    if (!entry || typeof entry.model !== "string") return fallback;
+    const match = CODEX_FLAGSHIP_RE.exec(entry.model);
+    if (!match || cmpVer(parseVer(match[1]), CODEX_FLOOR) < 0) return fallback;
+    return Object.freeze({
+      providerInstanceId: "codex",
+      model: entry.model,
+      label: typeof entry.label === "string" && entry.label.trim() ? entry.label.trim() : fallback.label,
+      options: Object.freeze({ reasoningEffort: "high" }),
+    });
+  };
   return Object.freeze({
     opus: validClaude(m.opus, "opus", DEFAULT_MODELS.opus),
     fable: validClaude(m.fable, "fable", DEFAULT_MODELS.fable),
     gemini: validGemini(m.gemini, DEFAULT_MODELS.gemini),
+    codex: validCodex(m.codex, DEFAULT_MODELS.codex),
   });
 }
 
@@ -438,9 +508,10 @@ export function chooseVisualJudgeModel(
 ) {
   const builderFamily = modelFamilyOf(builderModel);
   if (!builderFamily) {
+    const codexSlug = resolvedModels.codex?.model ?? DEFAULT_MODELS.codex.model;
     throw new VisualJudgeError(
       "INVALID_INPUT",
-      `builderModel must name a recognized model family (e.g. ${resolvedModels.opus.model}, ${resolvedModels.fable.model}, ${resolvedModels.gemini.model}); got '${String(builderModel ?? "")}'`,
+      `builderModel must name a recognized model family (e.g. ${resolvedModels.opus.model}, ${resolvedModels.fable.model}, ${resolvedModels.gemini.model}, ${codexSlug}); got '${String(builderModel ?? "")}'`,
       { builderModel },
     );
   }
@@ -476,7 +547,7 @@ export function chooseVisualJudgeFailoverModel(
   return candidate;
 }
 
-/** Interpret a `model-budget.mjs --json` reading into normalized Claude + Gemini availability & flagship slugs. */
+/** Interpret a `model-budget.mjs --json` reading into normalized Claude + Gemini + Codex availability & flagship slugs. */
 export function interpretModelBudget(rawBudget) {
   if (!rawBudget || typeof rawBudget !== "object" || Array.isArray(rawBudget)) {
     return {
@@ -489,6 +560,9 @@ export function interpretModelBudget(rawBudget) {
       geminiAvailable: null,
       geminiDrained: null,
       geminiWaitUntil: null,
+      codexAvailable: null,
+      codexDrained: null,
+      codexWaitUntil: null,
       why: "model budget not provided",
     };
   }
@@ -498,7 +572,9 @@ export function interpretModelBudget(rawBudget) {
     const claudeInfo = decision.claude && typeof decision.claude === "object" ? decision.claude : null;
     const fableInfo = decision.fable && typeof decision.fable === "object" ? decision.fable : null;
     const gemInfo = decision.gemini && typeof decision.gemini === "object" ? decision.gemini : null;
-    const claudeHeld = decision.held === true || decision.model === "wait" || decision.model === "gemini";
+    const cdxInfo = decision.codex && typeof decision.codex === "object" ? decision.codex : null;
+    const claudeHeld =
+      decision.held === true || decision.model === "wait" || decision.model === "gemini" || decision.model === "codex";
     const claudeAvailable =
       typeof claudeInfo?.available === "boolean" ? claudeInfo.available : !claudeHeld;
     const fableAvailable = typeof fableInfo?.available === "boolean" ? fableInfo.available : null;
@@ -528,6 +604,14 @@ export function interpretModelBudget(rawBudget) {
         : typeof decision.wait?.geminiUntil === "number"
           ? decision.wait.geminiUntil
           : null;
+    const codexAvailable = typeof cdxInfo?.available === "boolean" ? cdxInfo.available : null;
+    const codexDrained = typeof cdxInfo?.drained === "boolean" ? cdxInfo.drained : null;
+    const codexWaitUntil =
+      typeof cdxInfo?.wait?.until === "number"
+        ? cdxInfo.wait.until
+        : typeof decision.wait?.codexUntil === "number"
+          ? decision.wait.codexUntil
+          : null;
     return {
       models,
       claudeAvailable,
@@ -538,11 +622,15 @@ export function interpretModelBudget(rawBudget) {
       geminiAvailable,
       geminiDrained,
       geminiWaitUntil,
+      codexAvailable,
+      codexDrained,
+      codexWaitUntil,
       why: typeof decision.why === "string" ? decision.why : "budget reading loaded",
     };
   }
-  // Exit-1 shape from `model-budget.mjs --json`: `{ error, geminiStatus, models, failover }`.
+  // Exit-1 shape from `model-budget.mjs --json`: `{ error, geminiStatus, codexStatus, models, failover }`.
   const gs = rawBudget.geminiStatus && typeof rawBudget.geminiStatus === "object" ? rawBudget.geminiStatus : null;
+  const cs = rawBudget.codexStatus && typeof rawBudget.codexStatus === "object" ? rawBudget.codexStatus : null;
   return {
     models,
     claudeAvailable: false,
@@ -553,32 +641,61 @@ export function interpretModelBudget(rawBudget) {
     geminiAvailable: typeof gs?.available === "boolean" ? gs.available : null,
     geminiDrained: typeof gs?.drained === "boolean" ? gs.drained : null,
     geminiWaitUntil: typeof gs?.wait?.until === "number" ? gs.wait.until : null,
+    codexAvailable: typeof cs?.available === "boolean" ? cs.available : null,
+    codexDrained: typeof cs?.drained === "boolean" ? cs.drained : null,
+    codexWaitUntil: typeof cs?.wait?.until === "number" ? cs.wait.until : null,
     why: typeof rawBudget.error === "string" ? rawBudget.error : "Claude budget unknown",
   };
 }
 
-/** Read current Claude/Gemini budget directly via Cookbook's `model-budget.mjs`. */
+/** Read current Claude/Gemini/Codex budget directly via Cookbook's `model-budget.mjs`. */
 export async function loadModelBudgetSnapshot(readUsageOptions = {}) {
   const now = readUsageOptions.now ?? Date.now();
   const reading = await readUsage({ ...readUsageOptions, now });
   const models = reading.models ?? DEFAULT_MODELS;
   const gemStatus = geminiStatus(reading.gemini?.usage ?? null, now, models);
+  const cdxStatus = codexStatus(reading.codex?.usage ?? null, now, models);
   if (!reading.usage) {
-    return { error: reading.error, gemini: reading.gemini ?? null, geminiStatus: gemStatus, models };
+    return {
+      error: reading.error,
+      gemini: reading.gemini ?? null,
+      geminiStatus: gemStatus,
+      codex: reading.codex ?? null,
+      codexStatus: cdxStatus,
+      models,
+    };
   }
-  const decision = decide(reading.usage, now, { gemini: reading.gemini?.usage ?? null, models });
-  return { source: reading.source, at: reading.at, usage: reading.usage, gemini: reading.gemini ?? null, models, decision };
+  const decision = decide(reading.usage, now, {
+    gemini: reading.gemini?.usage ?? null,
+    codex: reading.codex?.usage ?? null,
+    models,
+  });
+  return {
+    source: reading.source,
+    at: reading.at,
+    usage: reading.usage,
+    gemini: reading.gemini ?? null,
+    codex: reading.codex ?? null,
+    models,
+    decision,
+  };
 }
 
 function normalizeRecordedProviders(recordedJudgeProviders) {
   if (recordedJudgeProviders === undefined || recordedJudgeProviders === null) return null;
   if (!Array.isArray(recordedJudgeProviders) || recordedJudgeProviders.length === 0) {
-    throw new VisualJudgeError("INVALID_INPUT", "recordedJudgeProviders must be a non-empty list of 'claude' and/or 'gemini'");
+    throw new VisualJudgeError(
+      "INVALID_INPUT",
+      "recordedJudgeProviders must be a non-empty list of 'claude', 'gemini', and/or 'codex'",
+    );
   }
   const out = new Set();
   for (const p of recordedJudgeProviders) {
-    if (p !== "claude" && p !== "gemini") {
-      throw new VisualJudgeError("INVALID_INPUT", `invalid judge provider '${String(p)}' (expected 'claude' or 'gemini')`);
+    if (p !== "claude" && p !== "gemini" && p !== "codex") {
+      throw new VisualJudgeError(
+        "INVALID_INPUT",
+        `invalid judge provider '${String(p)}' (expected 'claude', 'gemini', or 'codex')`,
+      );
     }
     out.add(p);
   }
@@ -587,10 +704,10 @@ function normalizeRecordedProviders(recordedJudgeProviders) {
 
 /**
  * Plan newest-flagship primary + failover judge models using `model-budget.mjs`, enforcing:
- *   1. Flagship Opus / Fable / Gemini Neon at `high` effort only.
+ *   1. Flagship Opus / Fable / Gemini Neon / opt-in Codex Astra at `high`+ effort only.
  *   2. Non-author model-family independence on primary and failover.
- *   3. `TOKYO-BEANS/*` repository boundary for Gemini.
- *   4. Optional strict enforcement of a site's recorded `CLAUDE.md` judge providers.
+ *   3. `TOKYO-BEANS/*` repository boundary for Gemini and Codex.
+ *   4. Strict enforcement of a site's recorded `CLAUDE.md` judge providers and explicit opt-in for Codex.
  */
 export function planVisualJudgeModels({
   builderModel,
@@ -604,6 +721,7 @@ export function planVisualJudgeModels({
   enforceRecordedProviders = true,
   repo = undefined,
   tokyoBeansRepo = undefined,
+  allowCodex = false,
 } = {}) {
   const builderFamily = modelFamilyOf(builderModel);
   if (!builderFamily) {
@@ -617,10 +735,14 @@ export function planVisualJudgeModels({
   const parsedBudget = interpretModelBudget(budget);
   const models = explicitModels ? sanitizeModelsMap(explicitModels) : parsedBudget.models;
   const allowedProviders = normalizeRecordedProviders(recordedJudgeProviders);
-  const geminiRepoAllowed =
+  const ownOrgRepoAllowed =
     tokyoBeansRepo === false ? false : repo !== undefined ? isTokyoBeansRepo(repo) : tokyoBeansRepo === true;
+  const geminiRepoAllowed = ownOrgRepoAllowed;
+  const codexRepoAllowed = ownOrgRepoAllowed;
   const geminiGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("gemini");
   const explicitGeminiRecorded = Boolean(allowedProviders && allowedProviders.has("gemini"));
+  const codexGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("codex");
+  const explicitCodexRecorded = Boolean(allowedProviders && allowedProviders.has("codex"));
   const claudeGateAllowed = !enforceRecordedProviders || !allowedProviders || allowedProviders.has("claude");
 
   if (preferredModel !== undefined) {
@@ -636,11 +758,19 @@ export function planVisualJudgeModels({
     assertAllowedVisualJudgeModel(failoverModel, models);
   }
 
+  const explicitCodexOptIn =
+    explicitCodexRecorded ||
+    allowCodex === true ||
+    (preferredModel !== undefined && isCodexVisualJudgeModel(preferredModel)) ||
+    (Array.isArray(modelPreference) && modelPreference.some((m) => isCodexVisualJudgeModel(m))) ||
+    (failoverModel !== undefined && isCodexVisualJudgeModel(failoverModel));
+
   const defaultOrder = [];
   const claudeOrder =
     parsedBudget.claudePreferredKey === "fable"
       ? [models.fable.model, models.opus.model]
       : [models.opus.model, models.fable.model];
+  const codexModelSlug = models.codex.model;
 
   if (preferredModel !== undefined) {
     defaultOrder.push(preferredModel);
@@ -652,15 +782,29 @@ export function planVisualJudgeModels({
     }
   } else if (
     (parsedBudget.claudeAvailable === false && parsedBudget.geminiAvailable === true) ||
-    (preferredModel === undefined && geminiRepoAllowed && explicitGeminiRecorded && parsedBudget.geminiAvailable === true && builderFamily !== "gemini")
+    (preferredModel === undefined &&
+      geminiRepoAllowed &&
+      explicitGeminiRecorded &&
+      parsedBudget.geminiAvailable === true &&
+      builderFamily !== "gemini")
   ) {
     // Neon-first policy on authorized TOKYO-BEANS/* repos (and failover when Claude is spent):
     // lead with Gemini Neon ($0 Claude quota) when policy & non-author independence allow.
-    for (const m of [models.gemini.model, ...claudeOrder]) {
+    const seq = explicitCodexOptIn
+      ? [models.gemini.model, ...claudeOrder, codexModelSlug]
+      : [models.gemini.model, ...claudeOrder];
+    for (const m of seq) {
+      if (!defaultOrder.includes(m)) defaultOrder.push(m);
+    }
+  } else if (parsedBudget.claudeAvailable === false && explicitCodexOptIn && parsedBudget.codexAvailable === true) {
+    for (const m of [codexModelSlug, models.gemini.model, ...claudeOrder]) {
       if (!defaultOrder.includes(m)) defaultOrder.push(m);
     }
   } else {
-    for (const m of [...claudeOrder, models.gemini.model]) {
+    const seq = explicitCodexOptIn
+      ? [...claudeOrder, models.gemini.model, codexModelSlug]
+      : [...claudeOrder, models.gemini.model];
+    for (const m of seq) {
       if (!defaultOrder.includes(m)) defaultOrder.push(m);
     }
   }
@@ -686,7 +830,7 @@ export function planVisualJudgeModels({
         skippedReasons.push(`${candidate}: Fable guardrail active (${parsedBudget.fableWhy ?? "unavailable"})`);
         continue;
       }
-    } else {
+    } else if (prov === "gemini") {
       if (!geminiRepoAllowed) {
         skippedReasons.push(`${candidate}: Gemini is restricted to TOKYO-BEANS/* repositories`);
         continue;
@@ -704,6 +848,28 @@ export function planVisualJudgeModels({
         skippedReasons.push(`${candidate}: Gemini capacity unknown while Claude is spent`);
         continue;
       }
+    } else {
+      if (!codexRepoAllowed) {
+        skippedReasons.push(`${candidate}: Codex is restricted to TOKYO-BEANS/* repositories`);
+        continue;
+      }
+      if (!codexGateAllowed) {
+        skippedReasons.push(`${candidate}: site's recorded live-site gate does not authorize cross-model Codex judging`);
+        continue;
+      }
+      if (!explicitCodexOptIn) {
+        skippedReasons.push(`${candidate}: Codex visual judge is opt-in and was not enabled`);
+        continue;
+      }
+      if (parsedBudget.codexDrained === true || (budget !== null && parsedBudget.codexAvailable === false)) {
+        skippedReasons.push(`${candidate}: Codex budget unavailable`);
+        continue;
+      }
+      // Fail closed when Claude is drained and Codex budget is explicitly unknown/stale.
+      if (budget !== null && parsedBudget.claudeAvailable === false && parsedBudget.codexAvailable !== true) {
+        skippedReasons.push(`${candidate}: Codex capacity unknown while Claude is spent`);
+        continue;
+      }
     }
     eligible.push(candidate);
   }
@@ -712,9 +878,12 @@ export function planVisualJudgeModels({
     const claudeEligibleProvider =
       claudeGateAllowed && [models.opus.model, models.fable.model].some((m) => modelFamilyOf(m) !== builderFamily);
     const geminiEligibleProvider = geminiRepoAllowed && geminiGateAllowed && builderFamily !== "gemini";
+    const codexEligibleProvider =
+      codexRepoAllowed && codexGateAllowed && explicitCodexOptIn && builderFamily !== "openai";
     const waits = [
       claudeEligibleProvider ? parsedBudget.claudeWaitUntil : null,
       geminiEligibleProvider ? parsedBudget.geminiWaitUntil : null,
+      codexEligibleProvider ? parsedBudget.codexWaitUntil : null,
     ].filter((n) => typeof n === "number");
     return {
       ok: false,
@@ -724,6 +893,7 @@ export function planVisualJudgeModels({
       models,
       claudeAvailable: parsedBudget.claudeAvailable,
       geminiAvailable: parsedBudget.geminiAvailable,
+      codexAvailable: parsedBudget.codexAvailable,
       waitUntil: waits.length ? Math.min(...waits) : null,
       reason: skippedReasons.join("; ") || "no eligible flagship judge model available",
     };
@@ -741,7 +911,18 @@ export function planVisualJudgeModels({
             ? claudeGateAllowed &&
               parsedBudget.claudeAvailable !== false &&
               !(modelFamilyOf(cand) === "fable" && parsedBudget.fableAvailable === false)
-            : geminiRepoAllowed && geminiGateAllowed && parsedBudget.geminiDrained !== true && parsedBudget.geminiAvailable !== false;
+            : prov === "gemini"
+              ? geminiRepoAllowed &&
+                geminiGateAllowed &&
+                parsedBudget.geminiDrained !== true &&
+                !(budget !== null && parsedBudget.geminiAvailable === false) &&
+                !(budget !== null && parsedBudget.claudeAvailable === false && parsedBudget.geminiAvailable !== true)
+              : codexRepoAllowed &&
+                codexGateAllowed &&
+                explicitCodexOptIn &&
+                parsedBudget.codexDrained !== true &&
+                !(budget !== null && parsedBudget.codexAvailable === false) &&
+                !(budget !== null && parsedBudget.claudeAvailable === false && parsedBudget.codexAvailable !== true);
         if (okProv) chosenFailover = cand;
       }
     } else {
@@ -765,6 +946,7 @@ export function planVisualJudgeModels({
     models,
     claudeAvailable: parsedBudget.claudeAvailable,
     geminiAvailable: parsedBudget.geminiAvailable,
+    codexAvailable: parsedBudget.codexAvailable,
     waitUntil: null,
     reason: parsedBudget.why,
   };
@@ -2267,8 +2449,8 @@ export function decideVisualCheck(input) {
  *      with a valid date and owner words.
  *   2. The multi-layer visual check passed (`verdict === 'pass' && exitCode === 0`).
  *   3. When the judge layer ran, the provider actually used is explicitly listed in the site's
- *      recorded `recordedJudgeProviders` (default `['claude']`; cross-model Gemini judging never
- *      silently lifts a stop until recorded in project `CLAUDE.md` with owner's yes).
+ *      recorded `recordedJudgeProviders` (default `['claude']`; cross-model Gemini or Codex judging
+ *      never silently lifts a stop until recorded in project `CLAUDE.md` with owner's yes).
  *   4. When the site's check requires UI checklist v2, `layers.uiRules === 'pass'`.
  *   5. If screenshots contain real people's/customers' details, `ownerApprovedRealPeopleData === true`.
  *   6. No out-of-coverage changes are present and the build was not modified after the check.
@@ -2319,7 +2501,7 @@ export function evaluateLiveSiteGate(siteGate, checkResult, runtime = {}) {
     }
     if (recordedProviders) {
       const usedProvider = runtime.judgeProvider ?? checkResult?.judgeProvider ?? null;
-      if (usedProvider !== "claude" && usedProvider !== "gemini") {
+      if (usedProvider !== "claude" && usedProvider !== "gemini" && usedProvider !== "codex") {
         reasons.push("judge provider is unknown for this run");
       } else if (!recordedProviders.has(usedProvider)) {
         reasons.push(
@@ -2703,10 +2885,23 @@ export function buildVisualJudgeUserContent(input) {
     ].join("\n\n");
   };
 
+  const buildCodexTextPrompt = (imageFilesByFileName) => {
+    let attachedIndex = 0;
+    const body = geminiLines.map((entry) => {
+      if (entry.kind === "text") return entry.text;
+      const absPath = imageFilesByFileName.get(entry.fileName);
+      if (!absPath) throw new VisualJudgeError("RUNNER_ERROR", `missing staged tile path for '${entry.fileName}'`);
+      attachedIndex++;
+      return `[Attached image ${attachedIndex}: ${entry.fileName}]`;
+    });
+    return body.join("\n\n");
+  };
+
   return {
     claudeContent,
     stagedTiles,
     buildGeminiTextPrompt,
+    buildCodexTextPrompt,
     imageCount,
     imageTokens,
     estimatedPromptTokens: imageTokens + Math.ceil(textChars / 3),
@@ -3805,14 +4000,575 @@ export function defaultGeminiVisualJudgeRunner(opts = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Unified Visual Judge Runner with Model-Budget + Claude/Gemini Failover
+// Subscription-Only Opt-In OpenAI Codex Runner (`codex exec` Zero-Tool Lockdown)
+// ---------------------------------------------------------------------------------------------
+
+const ALLOWED_CODEX_ITEM_TYPES = new Set(["agent_message", "reasoning"]);
+
+function assertSafeCliPathArg(value, label) {
+  if (typeof value !== "string" || value.trim().length === 0 || value.includes("\0")) {
+    throw new VisualJudgeError("INVALID_INPUT", `Codex visual judge ${label} must be a non-empty path without NUL bytes`);
+  }
+  return value;
+}
+
+export function buildVisualJudgeCodexArgs({
+  model,
+  effort = DEFAULT_VISUAL_JUDGE_EFFORT,
+  systemFile,
+  cwd,
+  schemaFile,
+  outputFile,
+  imageFiles = [],
+  maxBudgetUsd = undefined,
+}) {
+  assertAllowedCodexVisualJudgeModel(model);
+  if (!ALLOWED_CODEX_VISUAL_JUDGE_EFFORTS.includes(effort)) {
+    throw new VisualJudgeError(
+      "INVALID_INPUT",
+      `Codex visual judge effort must be 'high' or 'xhigh'; got '${String(effort)}'`,
+    );
+  }
+  if (maxBudgetUsd !== undefined && (!(maxBudgetUsd > 0) || !Number.isFinite(maxBudgetUsd))) {
+    throw new VisualJudgeError("INVALID_INPUT", "visual judge requires a positive finite maxBudgetUsd");
+  }
+  assertSafeCliPathArg(systemFile, "systemFile");
+  assertSafeCliPathArg(cwd, "cwd");
+  assertSafeCliPathArg(schemaFile, "schemaFile");
+  assertSafeCliPathArg(outputFile, "outputFile");
+  if (!Array.isArray(imageFiles) || imageFiles.length > VISUAL_MAX_IMAGES_PER_REQUEST) {
+    throw new VisualJudgeError(
+      "INVALID_INPUT",
+      `Codex visual judge imageFiles must be an array of at most ${VISUAL_MAX_IMAGES_PER_REQUEST} paths`,
+    );
+  }
+  for (const file of imageFiles) assertSafeCliPathArg(file, "imageFile");
+
+  const args = [
+    "exec",
+    "--model",
+    model,
+    "-c",
+    `model_reasoning_effort=${JSON.stringify(effort)}`,
+    "-c",
+    `model_instructions_file=${JSON.stringify(systemFile)}`,
+    "-c",
+    "project_doc_max_bytes=0",
+    "-c",
+    "mcp_servers={}",
+    "-c",
+    'web_search="disabled"',
+  ];
+  for (const feature of CODEX_DISABLED_FEATURES) {
+    args.push("--disable", feature);
+  }
+  args.push(
+    "--ephemeral",
+    "--ignore-user-config",
+    "--ignore-rules",
+    "-s",
+    "read-only",
+    "--skip-git-repo-check",
+    "-C",
+    cwd,
+    "--output-schema",
+    schemaFile,
+    "--json",
+    "-o",
+    outputFile,
+  );
+  for (const file of imageFiles) {
+    args.push("-i", file);
+  }
+  args.push("--", "-");
+  return args;
+}
+
+export function buildVisualJudgeCodexEnv(baseEnv = process.env, homeOverride = undefined, codexBin = undefined) {
+  const pathVal = codexBin
+    ? [dirname(codexBin), "/usr/local/bin", "/usr/bin", "/bin"].join(delimiter)
+    : baseEnv.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+  const env = {
+    PATH: pathVal,
+    HOME: homeOverride || baseEnv.HOME || homedir(),
+    LANG: baseEnv.LANG || "C.UTF-8",
+  };
+  if (typeof baseEnv.CODEX_HOME === "string" && baseEnv.CODEX_HOME.trim().length > 0) {
+    env.CODEX_HOME = baseEnv.CODEX_HOME;
+  }
+  if (typeof baseEnv.TMPDIR === "string" && baseEnv.TMPDIR.trim().length > 0) {
+    env.TMPDIR = baseEnv.TMPDIR;
+  }
+  return env;
+}
+
+function validateCodexVisualItemEvent(ev, { beforeTurnStart = false } = {}) {
+  const item = ev?.item;
+  if (typeof item !== "object" || item === null || Array.isArray(item)) {
+    return { violation: "refused: codex visual judge emitted malformed item payload" };
+  }
+  const itemType = typeof item.type === "string" ? item.type.trim() : "";
+  if (ALLOWED_CODEX_ITEM_TYPES.has(itemType)) {
+    return { violation: null };
+  }
+  const isStartupFailClosedNotice =
+    beforeTurnStart &&
+    itemType === "error" &&
+    /code-mode host is disabled/i.test(String(item.message ?? ""));
+  if (isStartupFailClosedNotice) {
+    return { violation: null };
+  }
+  return {
+    violation: `refused: codex visual judge invoked disallowed item "${redactThenCap(itemType || "unknown", 60)}"`,
+  };
+}
+
+function extractCodexErrorMessage(ev) {
+  if (!ev || typeof ev !== "object") return "";
+  if (typeof ev.error?.message === "string" && ev.error.message.trim()) return ev.error.message.trim();
+  if (typeof ev.message === "string" && ev.message.trim()) return ev.message.trim();
+  if (typeof ev.error === "string" && ev.error.trim()) return ev.error.trim();
+  return "";
+}
+
+function classifyCodexTransportError(errorText, stderr) {
+  if (detectQuotaOrRateLimitSignal(errorText) || detectQuotaOrRateLimitSignal(stderr)) {
+    return { reason: "codex rate limited or quota exhausted (429)", apiError: "rate_limit_error" };
+  }
+  if (AUTH_UNAVAILABLE_RE.test(errorText) || AUTH_UNAVAILABLE_RE.test(stderr)) {
+    return { reason: "authentication failed (401)", apiError: "authentication_error" };
+  }
+  if (SERVER_OUTAGE_RE.test(errorText) || SERVER_OUTAGE_RE.test(stderr)) {
+    const code = extract5xxCode(errorText) ?? extract5xxCode(stderr);
+    return { reason: `codex service unavailable (${code ?? 503})`, apiError: "service_unavailable" };
+  }
+  return null;
+}
+
+function isCodexForbiddenError(errorText, stderr) {
+  return /\b403\b|\bforbidden\b|\bpermission denied\b/i.test(`${String(errorText ?? "")}\n${String(stderr ?? "")}`);
+}
+
+export function parseCodexVisualJudgeStream(stdout, stderr, expectedModel, options = {}) {
+  assertAllowedCodexVisualJudgeModel(expectedModel);
+  const { outputText = null, maxBudgetUsd = null, resolvedModels = DEFAULT_MODELS } =
+    options && typeof options === "object" ? options : {};
+  if (maxBudgetUsd !== null && maxBudgetUsd !== undefined && (!(maxBudgetUsd > 0) || !Number.isFinite(maxBudgetUsd))) {
+    throw new VisualJudgeError("INVALID_INPUT", "visual judge requires a positive finite maxBudgetUsd");
+  }
+
+  const events = [];
+  const invalidJsonLines = [];
+  let hasNonObjectLine = false;
+  for (const line of String(stdout ?? "").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) events.push(parsed);
+      else hasNonObjectLine = true;
+    } catch {
+      invalidJsonLines.push(line);
+    }
+  }
+
+  // Inspect all item and lifecycle cardinality violations BEFORE invalid-JSONL, missing-thread,
+  // or transport fallbacks so security refusals always fail closed and never trigger failover.
+  const turnStartIdx = events.findIndex((e) => e.type === "turn.started");
+  let threadStartedCount = 0;
+  let turnCompletedCount = 0;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev.type === "thread.started") {
+      threadStartedCount++;
+      if (threadStartedCount > 1) {
+        return { ok: false, unavailableReason: "refused: codex visual judge emitted more than one thread.started event" };
+      }
+      continue;
+    }
+    if (
+      ev.type === "item.started" ||
+      ev.type === "item.updated" ||
+      ev.type === "item.completed" ||
+      ev.item !== undefined
+    ) {
+      const beforeTurnStart = turnStartIdx >= 0 && i < turnStartIdx;
+      const check = validateCodexVisualItemEvent(ev, { beforeTurnStart });
+      if (check.violation) return { ok: false, unavailableReason: check.violation };
+      continue;
+    }
+    if (ev.type === "turn.completed") {
+      turnCompletedCount++;
+      if (turnCompletedCount > 1) {
+        return { ok: false, unavailableReason: "refused: codex visual judge completed more than one turn" };
+      }
+    }
+  }
+
+  if (hasNonObjectLine) {
+    return { ok: false, unavailableReason: "codex visual judge output stream contained a non-object event" };
+  }
+  if (invalidJsonLines.length > 0) {
+    const rawInvalid = invalidJsonLines.join("\n");
+    const transportErr = classifyCodexTransportError(rawInvalid, stderr);
+    if (transportErr) {
+      return {
+        ok: false,
+        ...(transportErr.apiError ? { apiError: transportErr.apiError } : {}),
+        unavailableReason: transportErr.reason,
+      };
+    }
+    if (isCodexForbiddenError(rawInvalid, stderr)) {
+      return { ok: false, unavailableReason: "permission denied (403)" };
+    }
+    return { ok: false, unavailableReason: "codex visual judge output stream was not valid JSONL" };
+  }
+
+  const thread = events.find((e) => e.type === "thread.started");
+  const turnFailed = [...events].reverse().find((e) => e.type === "turn.failed");
+  let lastErrorIndex = -1;
+  let lastErrorEvent = null;
+  for (let i = 0; i < events.length; i++) {
+    if (events[i].type === "error") {
+      lastErrorIndex = i;
+      lastErrorEvent = events[i];
+    }
+  }
+  const turnCompletedIndex = events.findIndex((e) => e.type === "turn.completed");
+
+  const classifyFatal = (ev, fallbackReason) => {
+    const errText = extractCodexErrorMessage(ev);
+    const transportErr = classifyCodexTransportError(errText, stderr);
+    if (transportErr) {
+      return {
+        ...(transportErr.apiError ? { apiError: transportErr.apiError } : {}),
+        unavailableReason: transportErr.reason,
+      };
+    }
+    if (isCodexForbiddenError(errText, stderr)) {
+      return { unavailableReason: "permission denied (403)" };
+    }
+    return { unavailableReason: ev ? "the judge ended with an error" : fallbackReason };
+  };
+
+  if (!thread) {
+    return { ok: false, ...classifyFatal(turnFailed ?? lastErrorEvent, "the judge did not start") };
+  }
+  if (turnCompletedIndex < 0) {
+    return { ok: false, ...classifyFatal(turnFailed ?? lastErrorEvent, "the judge gave no result") };
+  }
+
+  const completedTurn = events[turnCompletedIndex];
+  const rawU =
+    completedTurn.usage && typeof completedTurn.usage === "object" && !Array.isArray(completedTurn.usage)
+      ? completedTurn.usage
+      : {};
+  const hasCounts =
+    typeof rawU.input_tokens === "number" &&
+    Number.isFinite(rawU.input_tokens) &&
+    typeof rawU.output_tokens === "number" &&
+    Number.isFinite(rawU.output_tokens);
+  const cached =
+    typeof rawU.cached_input_tokens === "number" && Number.isFinite(rawU.cached_input_tokens)
+      ? rawU.cached_input_tokens
+      : 0;
+  const usage = {
+    inputTokens:
+      typeof rawU.input_tokens === "number" && Number.isFinite(rawU.input_tokens)
+        ? Math.max(0, rawU.input_tokens - cached)
+        : 0,
+    outputTokens:
+      typeof rawU.output_tokens === "number" && Number.isFinite(rawU.output_tokens) ? rawU.output_tokens : 0,
+    cacheReadTokens: cached,
+    cacheCreationTokens:
+      typeof rawU.cache_write_input_tokens === "number" && Number.isFinite(rawU.cache_write_input_tokens)
+        ? rawU.cache_write_input_tokens
+        : 0,
+    ...(typeof rawU.reasoning_output_tokens === "number" && Number.isFinite(rawU.reasoning_output_tokens)
+      ? { reasoningOutputTokens: rawU.reasoning_output_tokens }
+      : {}),
+  };
+  const costUsd = hasCounts ? estimateVisualCostUsd(expectedModel, usage, resolvedModels) : null;
+  const threadId = typeof thread.thread_id === "string" && thread.thread_id.trim() ? thread.thread_id.trim() : null;
+  const base = {
+    usage,
+    costUsd,
+    stopReason: turnFailed ? "error" : "end_turn",
+    numTurns: 1,
+    ...(threadId !== null ? { threadId } : {}),
+  };
+
+  if (turnFailed) {
+    return { ok: false, ...base, ...classifyFatal(turnFailed, "the judge ended with an error") };
+  }
+  // Transient top-level `error` events strictly before `turn.completed` (e.g. reconnect retries)
+  // are tolerated once `turn.completed` succeeds; any error emitted after `turn.completed` fails closed.
+  if (lastErrorIndex > turnCompletedIndex) {
+    return { ok: false, ...base, ...classifyFatal(lastErrorEvent, "the judge ended with an error") };
+  }
+
+  if (maxBudgetUsd !== null && maxBudgetUsd !== undefined && costUsd !== null && Number.isFinite(costUsd) && costUsd > maxBudgetUsd) {
+    return {
+      ok: false,
+      ...base,
+      resultSubtype: "error_max_budget_usd",
+      unavailableReason: "the run reached the spend cap",
+    };
+  }
+
+  const messages = events
+    .filter((e) => e.type === "item.completed" && e.item?.type === "agent_message" && typeof e.item.text === "string")
+    .map((e) => e.item.text);
+  if (messages.length === 0) {
+    return { ok: false, ...base, unavailableReason: "the judge's reply has no verdict object" };
+  }
+
+  const lastMessage = messages[messages.length - 1];
+  let rawMessageObj;
+  try {
+    rawMessageObj = JSON.parse(lastMessage);
+  } catch {
+    return { ok: false, ...base, unavailableReason: "the judge's reply is not JSON" };
+  }
+  let verdict;
+  try {
+    verdict = parseVisualVerdict(rawMessageObj);
+  } catch (err) {
+    return { ok: false, ...base, unavailableReason: err instanceof Error ? err.message : String(err) };
+  }
+
+  if (outputText !== null && outputText !== undefined) {
+    let rawFileObj;
+    try {
+      rawFileObj = JSON.parse(String(outputText));
+      parseVisualVerdict(rawFileObj);
+    } catch {
+      return { ok: false, ...base, unavailableReason: "refused: codex verdict does not match the -o output file" };
+    }
+    if (!isDeepStrictEqual(rawFileObj, rawMessageObj)) {
+      return { ok: false, ...base, unavailableReason: "refused: codex verdict does not match the -o output file" };
+    }
+  }
+
+  return {
+    ok: true,
+    ...base,
+    verdict,
+    resultSubtype: "success",
+    outputTruncated: false,
+  };
+}
+
+export function defaultCodexVisualJudgeRunner(opts = {}) {
+  return async (req) => {
+    assertAllowedCodexVisualJudgeModel(req.model);
+    const effort = req.effort ?? DEFAULT_VISUAL_JUDGE_EFFORT;
+    if (!ALLOWED_CODEX_VISUAL_JUDGE_EFFORTS.includes(effort)) {
+      throw new VisualJudgeError(
+        "INVALID_INPUT",
+        `Codex visual judge effort must be 'high' or 'xhigh'; got '${String(effort)}'`,
+      );
+    }
+    if (req.maxBudgetUsd !== undefined && (!(req.maxBudgetUsd > 0) || !Number.isFinite(req.maxBudgetUsd))) {
+      throw new VisualJudgeError("INVALID_INPUT", "visual judge requires a positive finite maxBudgetUsd");
+    }
+    const baseEnv = opts.env ?? process.env;
+    const homeDir = opts.homeDir ?? baseEnv.HOME ?? homedir();
+    const codexBin = opts.codexBin ?? findBinaryOnPath("codex", baseEnv) ?? join(homeDir, ".local", "bin", "codex");
+    if (!opts.spawn && !existsSync(codexBin)) {
+      throw new VisualJudgeError("TOOL_UNAVAILABLE", `Codex CLI (codex) not found: ${codexBin}`, { codexBin });
+    }
+    if (req.signal?.aborted) throw new VisualJudgeError("RUNNER_ERROR", "visual judge aborted");
+
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "cookbook-visual-judge-codex-")));
+    try {
+      const workDir = join(root, "work");
+      const imagesDir = join(root, "images");
+      mkdirSync(workDir, { recursive: true, mode: 0o700 });
+      mkdirSync(imagesDir, { recursive: true, mode: 0o700 });
+
+      const imageFilesByFileName = new Map();
+      const imageFiles = [];
+      for (const tile of req.stagedTiles ?? []) {
+        if (!/^tile-\d{3}\.(?:png|jpg)$/.test(tile.fileName)) {
+          throw new VisualJudgeError("INVALID_INPUT", `invalid staged tile filename '${tile.fileName}'`);
+        }
+        const tilePath = join(imagesDir, tile.fileName);
+        writeFileSync(tilePath, tile.data, { flag: "wx", mode: 0o600 });
+        imageFilesByFileName.set(tile.fileName, tilePath);
+        imageFiles.push(tilePath);
+      }
+
+      const systemFile = join(root, "system.txt");
+      const schemaFile = join(root, "schema.json");
+      const outputFile = join(root, "out.json");
+      writeFileSync(systemFile, req.system, { encoding: "utf8", mode: 0o600, flag: "wx" });
+      writeFileSync(schemaFile, req.schemaJson, { encoding: "utf8", mode: 0o600, flag: "wx" });
+
+      const args = buildVisualJudgeCodexArgs({
+        model: req.model,
+        effort,
+        systemFile,
+        cwd: workDir,
+        schemaFile,
+        outputFile,
+        imageFiles,
+        maxBudgetUsd: req.maxBudgetUsd,
+      });
+      const env = buildVisualJudgeCodexEnv(baseEnv, homeDir, codexBin);
+      const promptText = req.buildPrompt(imageFilesByFileName);
+
+      return await new Promise((resolvePromise, rejectPromise) => {
+        let settled = false;
+        let timer;
+        const child = (opts.spawn ?? spawn)(codexBin, args, {
+          cwd: workDir,
+          env,
+          detached: true,
+          stdio: ["pipe", "pipe", "pipe"],
+          windowsHide: true,
+        });
+        const unregister = registerDetachedChild(child, () => rmSync(root, { recursive: true, force: true }));
+        const stdoutChunks = [];
+        const stderrChunks = [];
+        const completedLines = [];
+        const liveDecoder = new StringDecoder("utf8");
+        let liveLineBuf = "";
+
+        const finish = (res) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          req.signal?.removeEventListener("abort", onAbort);
+          unregister();
+          resolvePromise(res);
+        };
+        const fail = (err) => {
+          if (settled) return;
+          settled = true;
+          if (timer !== undefined) clearTimeout(timer);
+          req.signal?.removeEventListener("abort", onAbort);
+          unregister();
+          rejectPromise(err);
+        };
+        const onAbort = () => {
+          killProcessGroup(child, "SIGKILL");
+          fail(new VisualJudgeError("RUNNER_ERROR", "visual judge aborted"));
+        };
+
+        let seenThreadStarted = false;
+        let seenTurnStarted = false;
+        let seenTurnCompleted = false;
+        const refuseLive = (reason) => {
+          killProcessGroup(child, "SIGKILL");
+          finish({
+            stdout: `${completedLines.join("\n")}\n`,
+            stderr: Buffer.concat(stderrChunks).toString("utf8"),
+            exitCode: null,
+            timedOut: false,
+            outputText: null,
+            liveRefusalReason: reason,
+          });
+        };
+        const inspectLiveLine = (line) => {
+          if (settled || !line.trim()) return;
+          completedLines.push(line);
+          let ev;
+          try {
+            ev = JSON.parse(line);
+          } catch {
+            return;
+          }
+          if (typeof ev !== "object" || ev === null || Array.isArray(ev)) return;
+          if (ev.type === "thread.started") {
+            if (seenThreadStarted) {
+              refuseLive("refused: codex visual judge emitted more than one thread.started event");
+              return;
+            }
+            seenThreadStarted = true;
+          } else if (ev.type === "turn.started") {
+            seenTurnStarted = true;
+          } else if (
+            ev.type === "item.started" ||
+            ev.type === "item.updated" ||
+            ev.type === "item.completed" ||
+            ev.item !== undefined
+          ) {
+            const check = validateCodexVisualItemEvent(ev, { beforeTurnStart: !seenTurnStarted });
+            if (check.violation) refuseLive(check.violation);
+          } else if (ev.type === "turn.completed") {
+            if (seenTurnCompleted) {
+              refuseLive("refused: codex visual judge completed more than one turn");
+              return;
+            }
+            seenTurnCompleted = true;
+          }
+        };
+
+        child.stdout.on("data", (chunk) => {
+          stdoutChunks.push(chunk);
+          liveLineBuf += liveDecoder.write(chunk);
+          let nl;
+          while ((nl = liveLineBuf.indexOf("\n")) !== -1) {
+            const line = liveLineBuf.slice(0, nl);
+            liveLineBuf = liveLineBuf.slice(nl + 1);
+            inspectLiveLine(line);
+          }
+        });
+        child.stderr.on("data", (chunk) => stderrChunks.push(chunk));
+        child.on("error", fail);
+        child.on("close", (exitCode) => {
+          liveLineBuf += liveDecoder.end();
+          if (liveLineBuf) inspectLiveLine(liveLineBuf);
+          if (settled) return;
+          let outputText = null;
+          let outputRefusal = undefined;
+          const outRes = safeReadRegularFileNoFollow(outputFile, MAX_JSON_INPUT_BYTES);
+          if (outRes.exists) {
+            if (outRes.ok) outputText = outRes.buffer.toString("utf8");
+            else outputRefusal = `refused: codex output file could not be read safely (${outRes.error})`;
+          }
+          finish({
+            stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+            stderr: Buffer.concat(stderrChunks).toString("utf8"),
+            exitCode,
+            timedOut: false,
+            outputText,
+            ...(outputRefusal !== undefined ? { liveRefusalReason: outputRefusal } : {}),
+          });
+        });
+        timer = setTimeout(() => {
+          killProcessGroup(child, "SIGKILL");
+          finish({
+            stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+            stderr: Buffer.concat(stderrChunks).toString("utf8"),
+            exitCode: null,
+            timedOut: true,
+            outputText: null,
+          });
+        }, req.timeoutMs);
+        req.signal?.addEventListener("abort", onAbort, { once: true });
+        if (req.signal?.aborted) return onAbort();
+        child.stdin.on("error", () => {});
+        child.stdin.end(promptText);
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Unified Visual Judge Runner with Model-Budget + Claude/Gemini/Codex Failover
 // ---------------------------------------------------------------------------------------------
 
 export async function runVisualJudge(input, options = {}) {
   const started = Date.now();
   const effort = options.effort ?? DEFAULT_VISUAL_JUDGE_EFFORT;
-  if (effort !== "high") {
-    throw new VisualJudgeError("INVALID_INPUT", `visual judge effort must be 'high'; got '${String(effort)}'`);
+  if (!ALLOWED_CODEX_VISUAL_JUDGE_EFFORTS.includes(effort)) {
+    throw new VisualJudgeError(
+      "INVALID_INPUT",
+      `visual judge effort must be 'high' (or 'xhigh' for Codex Astra); got '${String(effort)}'`,
+    );
   }
   const maxBudgetUsd = options.maxBudgetUsd ?? 3.0;
   if (typeof maxBudgetUsd !== "number" || !Number.isFinite(maxBudgetUsd) || maxBudgetUsd <= 0) {
@@ -3854,7 +4610,15 @@ export async function runVisualJudge(input, options = {}) {
     enforceRecordedProviders,
     repo: options.repo ?? input.repo,
     tokyoBeansRepo: options.tokyoBeansRepo,
+    allowCodex: options.allowCodex === true,
   });
+
+  if (effort === "xhigh" && plan.ok && plan.primaryModel && !isCodexVisualJudgeModel(plan.primaryModel)) {
+    throw new VisualJudgeError(
+      "INVALID_INPUT",
+      `visual judge effort 'xhigh' is only supported for Codex Astra models; got '${plan.primaryModel}'`,
+    );
+  }
 
   const systemPrompt = buildVisualJudgeSystemPrompt(input.profile);
   const built = buildVisualJudgeUserContent(input);
@@ -3865,7 +4629,7 @@ export async function runVisualJudge(input, options = {}) {
       status: "unavailable",
       provider: null,
       model: null,
-      effort: "high",
+      effort,
       fallbackUsed: false,
       attemptedProviders: [],
       verdict: null,
@@ -3886,6 +4650,13 @@ export async function runVisualJudge(input, options = {}) {
     options.failover?.geminiRunner ??
     defaultGeminiVisualJudgeRunner({
       ...(options.failover?.agyBin !== undefined ? { agyBin: options.failover.agyBin } : {}),
+      ...(options.failover?.homeDir !== undefined ? { homeDir: options.failover.homeDir } : {}),
+    });
+  const codexRunner =
+    options.codexRunner ??
+    options.failover?.codexRunner ??
+    defaultCodexVisualJudgeRunner({
+      ...(options.failover?.codexBin !== undefined ? { codexBin: options.failover.codexBin } : {}),
       ...(options.failover?.homeDir !== undefined ? { homeDir: options.failover.homeDir } : {}),
     });
 
@@ -3957,6 +4728,41 @@ export async function runVisualJudge(input, options = {}) {
           durationMs: Date.now() - attemptStart,
         };
       }
+      if (isCodexVisualJudgeModel(model)) {
+        const res = await codexRunner({
+          model,
+          effort,
+          system: systemPrompt,
+          schemaJson,
+          stagedTiles: built.stagedTiles,
+          buildPrompt: built.buildCodexTextPrompt,
+          maxBudgetUsd,
+          timeoutMs,
+          resolvedModels: plan.models,
+          ...(options.signal !== undefined ? { signal: options.signal } : {}),
+        });
+        if (res.timedOut) {
+          return { parsed: { ok: false, unavailableReason: "the codex visual judge timed out" }, timedOut: true, stderr: res.stderr, durationMs: Date.now() - attemptStart };
+        }
+        if (typeof res.liveRefusalReason === "string" && res.liveRefusalReason.trim().length > 0) {
+          return {
+            parsed: { ok: false, unavailableReason: res.liveRefusalReason.trim() },
+            timedOut: false,
+            stderr: res.stderr,
+            durationMs: Date.now() - attemptStart,
+          };
+        }
+        return {
+          parsed: parseCodexVisualJudgeStream(res.stdout, res.stderr, model, {
+            outputText: res.outputText ?? null,
+            maxBudgetUsd,
+            resolvedModels: plan.models,
+          }),
+          timedOut: false,
+          stderr: res.stderr,
+          durationMs: Date.now() - attemptStart,
+        };
+      }
       throw new VisualJudgeError("INVALID_INPUT", `unsupported visual judge model '${model}'`);
     } catch (err) {
       if (options.signal?.aborted) throw err;
@@ -3973,10 +4779,11 @@ export async function runVisualJudge(input, options = {}) {
 
   const finalize = (model, parsed, meta) => {
     const provider = providerForVisualJudgeModel(model, plan.models);
+    const effectiveEffort = isCodexVisualJudgeModel(model) ? effort : "high";
     const base = {
       provider,
       model,
-      effort: "high",
+      effort: effectiveEffort,
       fallbackUsed: meta.fallbackUsed,
       ...(meta.fallbackFrom !== undefined ? { fallbackFrom: meta.fallbackFrom } : {}),
       ...(meta.fallbackReason !== undefined ? { fallbackReason: meta.fallbackReason } : {}),
@@ -4066,7 +4873,7 @@ const CLI_USAGE = [
   "Usage: node visual-judge.mjs <command> [options]",
   "",
   "Commands:",
-  "  plan   --builder <model> [--budget-json <file>] [--repo <owner/name>] [--recorded-providers claude,gemini] [--no-budget] [--json]",
+  "  plan   --builder <model> [--budget-json <file>] [--repo <owner/name>] [--recorded-providers claude,gemini,codex] [--allow-codex] [--no-budget] [--json]",
   "  gate   --input <json-file> [--json]",
   "  diff   --before <png> --after <png> [--out-diff <png>] [--json]",
   "  run    --input <json-file> [--budget-json <file>] [--json]",
@@ -4127,7 +4934,7 @@ export async function runCli(argv, deps = {}) {
       const flags = parseCliFlags(
         argv.slice(1),
         new Set(["builder", "budget-json", "repo", "recorded-providers", "model"]),
-        new Set(["json", "no-budget"]),
+        new Set(["json", "no-budget", "allow-codex"]),
       );
       if (!flags.builder) throw new VisualJudgeError("INVALID_INPUT", "plan requires --builder <model>");
       let budget = null;
@@ -4146,6 +4953,7 @@ export async function runCli(argv, deps = {}) {
         repo: flags.repo,
         recordedJudgeProviders: recordedProviders,
         enforceRecordedProviders: recordedProviders !== undefined,
+        allowCodex: Boolean(flags["allow-codex"]),
       });
       const out = flags.json
         ? `${JSON.stringify(plan, null, 2)}\n`
@@ -4237,8 +5045,14 @@ export async function runCli(argv, deps = {}) {
         {
           budget,
           useModelBudget: false,
+          ...(job.model !== undefined ? { model: job.model } : {}),
+          ...(job.modelPreference !== undefined ? { modelPreference: job.modelPreference } : {}),
+          ...(job.effort !== undefined ? { effort: job.effort } : {}),
+          ...(job.maxBudgetUsd !== undefined ? { maxBudgetUsd: job.maxBudgetUsd } : {}),
+          ...(job.allowCodex === true ? { allowCodex: true } : {}),
           claudeRunner: deps.claudeRunner,
           geminiRunner: deps.geminiRunner,
+          codexRunner: deps.codexRunner,
         },
       );
       const out = flags.json

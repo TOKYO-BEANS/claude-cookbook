@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -9,7 +9,10 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import {
+  ALLOWED_CODEX_VISUAL_JUDGE_EFFORTS,
+  ALLOWED_CODEX_VISUAL_JUDGE_MODELS,
   ALLOWED_VISUAL_JUDGE_MODELS,
+  CODEX_DISABLED_FEATURES,
   DEFAULT_MODELS,
   DEFAULT_UI_TIMING,
   GEMINI_VISUAL_JUDGE_AGENT,
@@ -19,6 +22,7 @@ import {
   VISUAL_JUDGE_TRUST_RULE,
   VISUAL_MAX_IMAGES_PER_REQUEST,
   VisualJudgeError,
+  assertAllowedCodexVisualJudgeModel,
   assertAllowedVisualJudgeModel,
   assertGeminiSubscriptionSettings,
   bandsFromDiffRows,
@@ -28,6 +32,8 @@ import {
   buildVisualDiffNotes,
   buildVisualJudgeClaudeArgs,
   buildVisualJudgeClaudeEnv,
+  buildVisualJudgeCodexArgs,
+  buildVisualJudgeCodexEnv,
   buildVisualJudgeGeminiArgs,
   buildVisualJudgeSystemPrompt,
   buildVisualJudgeUserContent,
@@ -44,6 +50,7 @@ import {
   decideVisualCheck,
   decodePng,
   defaultClaudeVisualJudgeRunner,
+  defaultCodexVisualJudgeRunner,
   defaultGeminiVisualJudgeRunner,
   diffRgbaTwoScale,
   disagreementWithMeasurement,
@@ -59,6 +66,7 @@ import {
   formatColorHex,
   inertVisualText,
   interpretModelBudget,
+  isCodexVisualJudgeModel,
   isColorMixOf,
   isMotionProperty,
   isTokyoBeansRepo,
@@ -67,11 +75,13 @@ import {
   modelFamilyOf,
   normalizeControlKey,
   parseClaudeVisualJudgeStream,
+  parseCodexVisualJudgeStream,
   parseCssColor,
   parseGeminiVisualJudgeStream,
   parseVisualVerdict,
   planVisualJudgeModels,
   planVisualTiles,
+  providerForVisualJudgeModel,
   redactSecrets,
   resolveModels,
   runCli,
@@ -219,8 +229,11 @@ function makeGeminiSuccessStream(tilePaths, verdict, overrides = {}) {
 
 describe("visual-judge.mjs flagship model policy and model-budget routing", () => {
   it("rejects Sonnet/Haiku/Flash/Lite/Mini/low/medium and accepts newest flagship siblings", () => {
-    assert.deepEqual(ALLOWED_VISUAL_JUDGE_MODELS, ["claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon"]);
+    assert.deepEqual(ALLOWED_VISUAL_JUDGE_MODELS, ["claude-opus-5-5", "claude-fable-5-2", "gemini-4-neon", "gpt-6.3-astra"]);
+    assert.deepEqual(ALLOWED_CODEX_VISUAL_JUDGE_MODELS, ["gpt-6.3-astra"]);
+    assert.deepEqual(ALLOWED_CODEX_VISUAL_JUDGE_EFFORTS, ["high", "xhigh"]);
     assert.equal("claude-sonnet-5-5" in VISUAL_JUDGE_PRICES, false);
+    assert.deepEqual(VISUAL_JUDGE_PRICES["gpt-6.3-astra"], { in: 2.5, out: 10.0 });
 
     for (const disallowed of [
       "claude-sonnet-5-5",
@@ -2283,5 +2296,703 @@ describe("visual-judge.mjs runVisualJudge orchestration and CLI", () => {
     });
     const tilePaths = new Map(userContent.stagedTiles.map((t) => [t.fileName, `/tmp/staged/${t.fileName}`]));
     assert.match(userContent.buildGeminiTextPrompt(tilePaths), /ONE single parallel tool-call batch/i);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 6. Opt-in locked-down OpenAI Codex (`gpt-*-astra`) backend, cross-family & gate preservation
+// ---------------------------------------------------------------------------------------------
+
+function makeCodexSuccessStream(verdict, opts = {}) {
+  const events = [
+    { type: "thread.started", thread_id: opts.threadId ?? "thr_test_codex_1" },
+  ];
+  if (opts.includeStartupNotice) {
+    events.push({
+      type: "item.completed",
+      item: { id: "item_0", type: "error", message: "code-mode host is disabled" },
+    });
+  }
+  events.push({ type: "turn.started" });
+  if (opts.transientError) {
+    events.push({ type: "error", message: opts.transientError });
+  }
+  if (opts.includeReasoning) {
+    events.push({ type: "item.completed", item: { id: "item_r", type: "reasoning", text: "Comparing header alignment." } });
+  }
+  events.push({
+    type: "item.completed",
+    item: { id: "item_1", type: "agent_message", text: JSON.stringify(verdict) },
+  });
+  events.push({
+    type: "turn.completed",
+    usage:
+      opts.usage === null
+        ? undefined
+        : opts.usage ?? {
+            input_tokens: 10_000,
+            cached_input_tokens: 2_000,
+            output_tokens: 500,
+            reasoning_output_tokens: 200,
+          },
+  });
+  return events.map((e) => JSON.stringify(e)).join("\n");
+}
+
+describe("visual-judge.mjs opt-in locked-down OpenAI Codex (gpt-*-astra) backend", () => {
+  const redPng = solidPng(16, 16, 200, 20, 20);
+  const bluePng = solidPng(16, 16, 20, 20, 200);
+  const passVerdict = {
+    verdict: "pass",
+    intent_met: true,
+    difference_seen: true,
+    summary: "Header color updated per intent.",
+    findings: [],
+    existing_findings: [],
+  };
+
+  it("unifies gpt/codex/astra as openai family, validates gpt-*-astra floor & newer siblings, and prices list rates", () => {
+    for (const id of ["gpt-6.3-astra", "gpt-6.4-astra", "GPT-6.3 Astra high", "codex", "astra", "gpt-5", "openai/gpt-6.3-astra"]) {
+      assert.equal(modelFamilyOf(id), "openai", `${id} must normalize to openai`);
+    }
+
+    assert.equal(isCodexVisualJudgeModel("gpt-6.3-astra"), true);
+    assert.equal(isCodexVisualJudgeModel("gpt-6.4-astra"), true);
+    assert.equal(isCodexVisualJudgeModel("gpt-7-astra"), true);
+    assert.equal(providerForVisualJudgeModel("gpt-6.3-astra"), "codex");
+
+    for (const bad of [
+      "gpt-6.2-astra",
+      "gpt-6.3-sol",
+      "gpt-6.3-terra",
+      "gpt-6.3-luna",
+      "gpt-6.3-mini",
+      "gpt-6.3-nano",
+      "gpt-5",
+      "codex",
+      "claude-opus-5-5",
+      "gemini-4-neon",
+    ]) {
+      assert.equal(isCodexVisualJudgeModel(bad), false, `${bad} must not pass Codex model check`);
+      assert.throws(
+        () => assertAllowedCodexVisualJudgeModel(bad),
+        (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+      );
+    }
+
+    // Dynamic newest flagship sibling resolved via model-budget.mjs.
+    const newerModels = resolveModels({
+      codexJson: {
+        models: [
+          { slug: "gpt-6.3-astra", isDefault: true },
+          { slug: "gpt-6.4-astra", isDefault: false },
+          { slug: "gpt-6.5-sol", isDefault: false },
+        ],
+      },
+    });
+    assert.equal(newerModels.codex.model, "gpt-6.4-astra");
+    assert.equal(assertAllowedVisualJudgeModel("gpt-6.4-astra", newerModels), "gpt-6.4-astra");
+
+    // Unified openai non-author cross-family separation.
+    assert.equal(chooseVisualJudgeModel("gpt-6.3-astra"), "claude-opus-5-5");
+    assert.equal(chooseVisualJudgeModel("codex"), "claude-opus-5-5");
+    assert.equal(chooseVisualJudgeModel("claude-opus-5-5", ["gpt-6.3-astra"]), "gpt-6.3-astra");
+    assert.throws(
+      () => chooseVisualJudgeModel("codex", ["gpt-6.3-astra"]),
+      (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+    );
+    assert.equal(chooseVisualJudgeFailoverModel("gpt-6.3-astra", "claude-opus-5-5", "gpt-6.4-astra"), null);
+    assert.equal(chooseVisualJudgeFailoverModel("codex", "claude-opus-5-5", "gpt-6.3-astra"), null);
+    assert.equal(chooseVisualJudgeFailoverModel("claude-opus-5-5", "claude-fable-5-2", "gpt-6.3-astra"), "gpt-6.3-astra");
+
+    // List-rate pricing (in: 2.5, out: 10.0, cache read 0.1x) works for default & newer siblings.
+    assert.equal(
+      estimateVisualCostUsd("gpt-6.3-astra", { inputTokens: 800_000, cacheReadTokens: 2_000_000, outputTokens: 100_000 }),
+      3.5,
+    );
+    assert.equal(estimateVisualCostUsd("gpt-6.4-astra", { inputTokens: 1_000_000, outputTokens: 0 }, newerModels), 2.5);
+    assert.ok(worstCaseVisualRunUsd("gpt-6.3-astra", { promptTokens: 20_000 }) > 0);
+  });
+
+  it("keeps Codex strictly opt-in, enforces recordedJudgeProviders & TOKYO-BEANS/* scope, and preserves live-site stop gates", () => {
+    const claudeAndGeminiSpentCodexOk = {
+      source: "t3",
+      models: {
+        opus: DEFAULT_MODELS.opus,
+        fable: DEFAULT_MODELS.fable,
+        gemini: DEFAULT_MODELS.gemini,
+        codex: { providerInstanceId: "codex", model: "gpt-6.4-astra", label: "GPT-6.4 Astra high", options: { reasoningEffort: "high" } },
+      },
+      decision: {
+        model: "codex",
+        held: true,
+        why: "Claude and Gemini spent; Codex has capacity",
+        claude: { model: "wait", available: false, wait: { until: 9_000 }, target: null },
+        gemini: { available: false, drained: true, wait: { until: 7_000 }, target: null },
+        codex: {
+          available: true,
+          drained: false,
+          why: "Codex has capacity",
+          wait: null,
+          target: { providerInstanceId: "codex", model: "gpt-6.4-astra", label: "GPT-6.4 Astra high", options: { reasoningEffort: "high" } },
+        },
+      },
+    };
+
+    // 1. Omitting recordedJudgeProviders NEVER auto-enables Codex!
+    const notOptedIn = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: claudeAndGeminiSpentCodexOk,
+      repo: "TOKYO-BEANS/example-site",
+    });
+    assert.equal(notOptedIn.ok, false);
+    assert.equal(notOptedIn.primaryModel, null);
+    assert.equal(notOptedIn.codexAvailable, true);
+    assert.equal(notOptedIn.waitUntil, 7_000);
+
+    // 2. Site's recorded CLAUDE.md gate authorizing only Claude+Gemini blocks Codex even if caller sets allowCodex/preferredModel.
+    const blockedByGate = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: claudeAndGeminiSpentCodexOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude", "gemini"],
+      allowCodex: true,
+      preferredModel: "gpt-6.4-astra",
+    });
+    assert.equal(blockedByGate.ok, false);
+    assert.match(blockedByGate.reason, /does not authorize cross-model Codex/i);
+
+    // 3. Opted-in via recordedJudgeProviders: ['claude', 'codex'] -> picks dynamically resolved gpt-6.4-astra!
+    const optedIn = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: claudeAndGeminiSpentCodexOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude", "codex"],
+    });
+    assert.equal(optedIn.ok, true);
+    assert.equal(optedIn.primaryModel, "gpt-6.4-astra");
+    assert.equal(optedIn.failoverModel, null);
+
+    // 4. Non-TOKYO-BEANS repo or omitted repo blocks Codex even when opted in.
+    const externalRepo = planVisualJudgeModels({
+      builderModel: "claude-opus-5-5",
+      budget: claudeAndGeminiSpentCodexOk,
+      repo: "other-org/site",
+      recordedJudgeProviders: ["codex"],
+    });
+    assert.equal(externalRepo.ok, false);
+    assert.match(externalRepo.reason, /Codex is restricted to TOKYO-BEANS\/\*/);
+
+    // 5. Same openai builder family blocks Codex even when recordedJudgeProviders includes codex.
+    const sameFamily = planVisualJudgeModels({
+      builderModel: "codex",
+      budget: claudeAndGeminiSpentCodexOk,
+      repo: "TOKYO-BEANS/example-site",
+      recordedJudgeProviders: ["claude", "codex"],
+    });
+    assert.equal(sameFamily.ok, false);
+    assert.match(sameFamily.reason, /same model family as builder \(openai\)/);
+
+    // 6. All three drained: earliest waitUntil includes codexWaitUntil ONLY when Codex is opted-in & eligible.
+    const allThreeDrained = {
+      source: "t3",
+      decision: {
+        model: "wait",
+        held: true,
+        why: "all drained",
+        claude: { model: "wait", available: false, wait: { until: 9_000 }, target: null },
+        gemini: { available: false, drained: true, wait: { until: 7_000 }, target: null },
+        codex: { available: false, drained: true, wait: { until: 3_000 }, target: null },
+      },
+    };
+    assert.equal(
+      planVisualJudgeModels({
+        builderModel: "claude-opus-5-5",
+        budget: allThreeDrained,
+        repo: "TOKYO-BEANS/example-site",
+        recordedJudgeProviders: ["claude", "gemini", "codex"],
+      }).waitUntil,
+      3_000,
+    );
+    assert.equal(
+      planVisualJudgeModels({
+        builderModel: "claude-opus-5-5",
+        budget: allThreeDrained,
+        repo: "TOKYO-BEANS/example-site",
+        recordedJudgeProviders: ["claude", "gemini"],
+      }).waitUntil,
+      7_000,
+    );
+
+    // 7. Exit-1 budget shape parses codexStatus & sanitizes downgraded/banned codex model.
+    const exit1 = interpretModelBudget({
+      error: "no Claude sign-in found",
+      models: { codex: { model: "gpt-6.2-sol" } },
+      codexStatus: { available: true, drained: false, wait: null },
+    });
+    assert.equal(exit1.codexAvailable, true);
+    assert.equal(exit1.models.codex.model, DEFAULT_MODELS.codex.model);
+
+    // 8. Live-site stop gate: unrecorded codex NEVER lifts a Claude-only or Claude+Gemini stop; recorded codex DOES.
+    const passingCheck = decideVisualCheck({
+      routes: [{ route: "/", status: "changed-as-declared" }],
+      layoutRules: { status: "pass" },
+      judge: { status: "pass" },
+      judgedRoutes: ["/"],
+      uiRules: { status: "pass" },
+    });
+    const baseGate = {
+      recordedInClaudeMd: true,
+      ownerApprovedOnce: true,
+      ownerApprovalDate: "2026-12-16",
+      ownerApprovalWords: "Yes, approved once.",
+      recordedJudgeProviders: ["claude", "gemini"],
+      uiChecklistVersion: 2,
+    };
+    const unrecordedCodex = evaluateLiveSiteGate(baseGate, passingCheck, { judgeProvider: "codex" });
+    assert.equal(unrecordedCodex.stopLifted, false);
+    assert.equal(unrecordedCodex.askOwner, true);
+    assert.match(unrecordedCodex.reasons.join(" "), /not authorized in this site's recorded CLAUDE\.md gate/i);
+
+    const recordedCodexGate = { ...baseGate, recordedJudgeProviders: ["claude", "codex"] };
+    assert.equal(evaluateLiveSiteGate(recordedCodexGate, passingCheck, { judgeProvider: "codex" }).stopLifted, true);
+  });
+
+  it("builds locked-down codex exec args and minimal secret-free environment", () => {
+    const args = buildVisualJudgeCodexArgs({
+      model: "gpt-6.3-astra",
+      effort: "xhigh",
+      systemFile: "/tmp/r/system.txt",
+      cwd: "/tmp/r/work",
+      schemaFile: "/tmp/r/schema.json",
+      outputFile: "/tmp/r/out.json",
+      imageFiles: ["/tmp/r/images/tile-001.png", "/tmp/r/images/tile-002.png"],
+      maxBudgetUsd: 3.0,
+    });
+    assert.equal(args[0], "exec");
+    assert.ok(args.includes("--model") && args.includes("gpt-6.3-astra"));
+    assert.ok(args.includes('model_reasoning_effort="xhigh"'));
+    assert.ok(args.includes('model_instructions_file="/tmp/r/system.txt"'));
+    assert.ok(args.includes("project_doc_max_bytes=0"));
+    assert.ok(args.includes("mcp_servers={}"));
+    assert.ok(args.includes('web_search="disabled"'));
+    for (const feature of CODEX_DISABLED_FEATURES) {
+      const idx = args.indexOf(feature);
+      assert.ok(idx > 0 && args[idx - 1] === "--disable", `feature ${feature} must be disabled`);
+    }
+    assert.ok(args.includes("--ephemeral"));
+    assert.ok(args.includes("--ignore-user-config"));
+    assert.ok(args.includes("--ignore-rules"));
+    const sandboxIdx = args.indexOf("-s");
+    assert.ok(sandboxIdx > 0 && args[sandboxIdx + 1] === "read-only");
+    assert.ok(args.includes("--skip-git-repo-check"));
+    const cwdIdx = args.indexOf("-C");
+    assert.ok(cwdIdx > 0 && args[cwdIdx + 1] === "/tmp/r/work");
+    assert.ok(args.includes("--output-schema") && args.includes("/tmp/r/schema.json"));
+    assert.ok(args.includes("--json"));
+    assert.ok(args.includes("-o") && args.includes("/tmp/r/out.json"));
+    assert.ok(args.includes("-i") && args.includes("/tmp/r/images/tile-001.png") && args.includes("/tmp/r/images/tile-002.png"));
+    assert.deepEqual(args.slice(-2), ["--", "-"]);
+
+    // Rejects below-high effort, banned models, non-positive budget, NUL bytes.
+    for (const badEffort of ["low", "medium", "minimal", "persistent", ""]) {
+      assert.throws(
+        () =>
+          buildVisualJudgeCodexArgs({
+            model: "gpt-6.3-astra",
+            effort: badEffort,
+            systemFile: "/tmp/s",
+            cwd: "/tmp/w",
+            schemaFile: "/tmp/sc",
+            outputFile: "/tmp/o",
+          }),
+        (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+      );
+    }
+    assert.throws(
+      () =>
+        buildVisualJudgeCodexArgs({
+          model: "gpt-6.3-astra",
+          effort: "high",
+          systemFile: "/tmp/s",
+          cwd: "/tmp/w",
+          schemaFile: "/tmp/sc",
+          outputFile: "/tmp/o",
+          maxBudgetUsd: 0,
+        }),
+      (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+    );
+
+    const env = buildVisualJudgeCodexEnv(
+      {
+        PATH: "/usr/bin",
+        HOME: "/home/test",
+        CODEX_HOME: "/home/test/.codex",
+        OPENAI_API_KEY: "dummy-openai-key",
+        ANTHROPIC_API_KEY: "dummy-anthropic-key",
+        CLAUDE_CODE_OAUTH_TOKEN: "dummy-oauth-token",
+        GH_TOKEN: "dummy-gh-token",
+      },
+      undefined,
+      "/home/test/.local/bin/codex",
+    );
+    assert.equal("OPENAI_API_KEY" in env, false);
+    assert.equal("ANTHROPIC_API_KEY" in env, false);
+    assert.equal("CLAUDE_CODE_OAUTH_TOKEN" in env, false);
+    assert.equal("GH_TOKEN" in env, false);
+    assert.equal(env.HOME, "/home/test");
+    assert.equal(env.CODEX_HOME, "/home/test/.codex");
+    assert.ok(env.PATH.startsWith("/home/test/.local/bin"));
+  });
+
+  it("enforces Codex stream guard, transient pre-completion error tolerance, -o verification, transport failover, and spend cap", () => {
+    // 1. Valid stream with pre-turn code-mode fail-closed notice, transient reconnect error before turn.completed,
+    // reasoning item, matching -o outputText, and cached_input_tokens usage accounting.
+    const validStream = makeCodexSuccessStream(passVerdict, {
+      includeStartupNotice: true,
+      includeReasoning: true,
+      transientError: "Reconnecting... 1/5 (stream disconnected before completion)",
+    });
+    const okRes = parseCodexVisualJudgeStream(validStream, "", "gpt-6.3-astra", {
+      outputText: JSON.stringify(passVerdict),
+      maxBudgetUsd: 3.0,
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.verdict.verdict, "pass");
+    assert.equal(okRes.usage.inputTokens, 8_000);
+    assert.equal(okRes.usage.cacheReadTokens, 2_000);
+    assert.equal(okRes.usage.outputTokens, 500);
+    assert.equal(okRes.usage.reasoningOutputTokens, 200);
+    assert.ok(Math.abs(okRes.costUsd - ((8_000 + 2_000 * 0.1) * 2.5 + 500 * 10.0) / 1e6) < 1e-12);
+
+    // 2. Post-completion error fails closed (only transient errors BEFORE turn.completed are tolerated).
+    const postCompletionErr = `${makeCodexSuccessStream(passVerdict)}\n${JSON.stringify({ type: "error", message: "HTTP 503 Service Unavailable" })}`;
+    const postErrRes = parseCodexVisualJudgeStream(postCompletionErr, "", "gpt-6.3-astra");
+    assert.equal(postErrRes.ok, false);
+    assert.match(postErrRes.unavailableReason ?? "", /service unavailable \(503\)/i);
+
+    // 3. Rejects every disallowed item type (command, MCP, web search, file change, tool call, post-turn error item,
+    // malformed item, startup notice without turn.started) BEFORE invalid-JSONL/transport fallbacks (never fails over).
+    const disallowedItems = [
+      { label: "command_execution", item: { id: "i1", type: "command_execution", command: "ls" } },
+      { label: "mcp_tool_call", item: { id: "i2", type: "mcp_tool_call", server: "x", tool: "y" } },
+      { label: "web_search", item: { id: "i3", type: "web_search", query: "test" } },
+      { label: "file_change", item: { id: "i4", type: "file_change", changes: [] } },
+      { label: "tool_call", item: { id: "i5", type: "tool_call", name: "read_file" } },
+      { label: "post-turn error item", item: { id: "i6", type: "error", message: "code-mode host is disabled" } },
+      { label: "malformed item", item: "not-an-object" },
+    ];
+    for (const tc of disallowedItems) {
+      const stream = [
+        JSON.stringify({ type: "thread.started", thread_id: "thr_1" }),
+        JSON.stringify({ type: "turn.started" }),
+        JSON.stringify({ type: "item.started", item: tc.item }),
+        "trailing-invalid-jsonl",
+      ].join("\n");
+      const parsed = parseCodexVisualJudgeStream(stream, "HTTP 429 rate limit exceeded", "gpt-6.3-astra");
+      assert.equal(parsed.ok, false, tc.label);
+      assert.match(parsed.unavailableReason ?? "", /^refused:/, tc.label);
+      assert.equal(
+        classifyFailoverDecision({ unavailableReason: parsed.unavailableReason, stderr: "HTTP 429" }).shouldFailover,
+        false,
+        `${tc.label} must never fail over`,
+      );
+    }
+    // Pre-turn error item with non-code-mode message or missing turn.started is refused.
+    const badPreTurnErr = [
+      JSON.stringify({ type: "thread.started", thread_id: "thr_1" }),
+      JSON.stringify({ type: "item.completed", item: { id: "i0", type: "error", message: "unexpected error" } }),
+      JSON.stringify({ type: "turn.started" }),
+    ].join("\n");
+    assert.match(parseCodexVisualJudgeStream(badPreTurnErr, "", "gpt-6.3-astra").unavailableReason ?? "", /^refused:/);
+    const startupNoticeNoTurnStart = [
+      JSON.stringify({ type: "thread.started", thread_id: "thr_1" }),
+      JSON.stringify({ type: "item.completed", item: { id: "i0", type: "error", message: "code-mode host is disabled" } }),
+      JSON.stringify({ type: "item.completed", item: { id: "i1", type: "agent_message", text: JSON.stringify(passVerdict) } }),
+      JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 50 } }),
+    ].join("\n");
+    assert.match(parseCodexVisualJudgeStream(startupNoticeNoTurnStart, "", "gpt-6.3-astra").unavailableReason ?? "", /^refused:/);
+
+    // 4. Duplicate thread.started or turn.completed refused fail-closed.
+    const dupThread = `${makeCodexSuccessStream(passVerdict)}\n${JSON.stringify({ type: "thread.started", thread_id: "thr_2" })}`;
+    assert.match(parseCodexVisualJudgeStream(dupThread, "", "gpt-6.3-astra").unavailableReason ?? "", /^refused:.*more than one thread\.started/);
+    const dupTurn = `${makeCodexSuccessStream(passVerdict)}\n${JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } })}`;
+    assert.match(parseCodexVisualJudgeStream(dupTurn, "", "gpt-6.3-astra").unavailableReason ?? "", /^refused:.*more than one turn/);
+
+    // 5. -o output file mismatch or corruption refused fail-closed.
+    const mismatchVerdict = { ...passVerdict, verdict: "fail", intent_met: false };
+    const mismatchRes = parseCodexVisualJudgeStream(makeCodexSuccessStream(passVerdict), "", "gpt-6.3-astra", {
+      outputText: JSON.stringify(mismatchVerdict),
+    });
+    assert.equal(mismatchRes.ok, false);
+    assert.match(mismatchRes.unavailableReason ?? "", /^refused:.*-o output file/);
+    assert.equal(classifyFailoverDecision({ unavailableReason: mismatchRes.unavailableReason }).shouldFailover, false);
+
+    // 6. List-rate maxBudgetUsd cap blocks oversized run without triggering failover.
+    const cappedRes = parseCodexVisualJudgeStream(
+      makeCodexSuccessStream(passVerdict, { usage: { input_tokens: 1_000_000, output_tokens: 100_000 } }),
+      "",
+      "gpt-6.3-astra",
+      { maxBudgetUsd: 1.0 },
+    );
+    assert.equal(cappedRes.ok, false);
+    assert.equal(cappedRes.resultSubtype, "error_max_budget_usd");
+    assert.match(cappedRes.unavailableReason ?? "", /spend cap/i);
+    assert.equal(classifyFailoverDecision({ unavailableReason: cappedRes.unavailableReason, resultSubtype: cappedRes.resultSubtype }).shouldFailover, false);
+
+    // 7. Missing usage counts yields costUsd === null.
+    const noUsageRes = parseCodexVisualJudgeStream(makeCodexSuccessStream(passVerdict, { usage: null }), "", "gpt-6.3-astra");
+    assert.equal(noUsageRes.ok, true);
+    assert.equal(noUsageRes.costUsd, null);
+
+    // 8. Transport error classification (429/401/502 -> failover; 403 -> permission denied no failover).
+    const codexThread = JSON.stringify({ type: "thread.started", thread_id: "thr_1" });
+    for (const tc of [
+      { kind: "429", text: "HTTP 429 rate limit exceeded", re: /rate limited.*429/i, failover: true },
+      { kind: "401", text: "HTTP 401 token has expired", re: /authentication failed \(401\)/i, failover: true },
+      { kind: "502", text: "502 Bad Gateway", re: /service unavailable \(502\)/i, failover: true },
+      { kind: "403", text: "403 Forbidden", re: /permission denied \(403\)/i, failover: false },
+    ]) {
+      const branches = [
+        { name: "invalid-jsonl", stdout: "corrupt", stderr: tc.text },
+        { name: "no-thread", stdout: JSON.stringify({ type: "error", message: tc.text }), stderr: "" },
+        { name: "no-turn-completed", stdout: [codexThread, JSON.stringify({ type: "error", message: tc.text })].join("\n"), stderr: "" },
+        { name: "turn-failed", stdout: [codexThread, JSON.stringify({ type: "turn.failed", error: { message: tc.text } })].join("\n"), stderr: "" },
+      ];
+      for (const b of branches) {
+        const res = parseCodexVisualJudgeStream(b.stdout, b.stderr, "gpt-6.3-astra");
+        assert.equal(res.ok, false, `Codex ${tc.kind} ${b.name}`);
+        assert.match(res.unavailableReason ?? "", tc.re, `Codex ${tc.kind} ${b.name}`);
+        assert.equal(
+          classifyFailoverDecision({ unavailableReason: res.unavailableReason, apiError: res.apiError }).shouldFailover,
+          tc.failover,
+          `Codex ${tc.kind} ${b.name} failover=${tc.failover}`,
+        );
+      }
+    }
+  });
+
+  it("isolates empty temp cwd & separate system file in defaultCodexVisualJudgeRunner, live-kills disallowed items, and orchestrates failover + CLI", async () => {
+    // 1. Verify empty temp cwd, separate system instructions file (not in user prompt), -o output check, and cleanup.
+    let seenWorkDir = "";
+    let seenWorkDirEntries = null;
+    let seenSystemFileText = "";
+    let seenStdin = "";
+    let seenArgs = [];
+    const okSpawn = (_cmd, args, spawnOpts) => {
+      seenArgs = args;
+      seenWorkDir = String(spawnOpts.cwd ?? "");
+      seenWorkDirEntries = readdirSync(seenWorkDir);
+      const instrArg = args.find((a) => a.startsWith("model_instructions_file="));
+      const sysPath = JSON.parse(instrArg.slice("model_instructions_file=".length));
+      seenSystemFileText = readFileSync(sysPath, "utf8");
+      const outPath = args[args.indexOf("-o") + 1];
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = () => true;
+      const stdinChunks = [];
+      child.stdin.on("data", (d) => stdinChunks.push(d));
+      child.stdin.on("end", () => {
+        seenStdin = Buffer.concat(stdinChunks).toString("utf8");
+        writeFileSync(outPath, JSON.stringify(passVerdict), "utf8");
+        child.stdout.end(`${makeCodexSuccessStream(passVerdict, { includeStartupNotice: true })}\n`);
+        child.stderr.end("");
+        child.emit("close", 0);
+      });
+      return child;
+    };
+
+    const codexRunner = defaultCodexVisualJudgeRunner({ codexBin: "/fake/codex", spawn: okSpawn });
+    const baseInput = {
+      route: "/",
+      intent: "Change hero background from red to blue.",
+      profile: TEST_PROFILE,
+      measuredDifference: true,
+      builderModel: "claude-opus-5-5",
+      repo: "TOKYO-BEANS/example-site",
+      screens: [{ label: "desktop", before: [{ data: redPng, width: 16, height: 16 }], after: [{ data: bluePng, width: 16, height: 16 }] }],
+    };
+    const directRes = await runVisualJudge(baseInput, {
+      model: "gpt-6.3-astra",
+      effort: "xhigh",
+      recordedJudgeProviders: ["codex"],
+      codexRunner,
+    });
+    assert.equal(directRes.status, "pass");
+    assert.equal(directRes.provider, "codex");
+    assert.equal(directRes.model, "gpt-6.3-astra");
+    assert.equal(directRes.effort, "xhigh");
+    assert.deepEqual(seenWorkDirEntries, [], "Codex working directory must be strictly empty");
+    assert.equal(existsSync(seenWorkDir), false, "Codex temp workspace must be cleaned up");
+    assert.match(seenSystemFileText, /Example Store/);
+    assert.ok(seenStdin.startsWith(VISUAL_JUDGE_TRUST_RULE));
+    assert.equal(seenStdin.includes("You are the independent visual reviewer for"), false, "system prompt must not be mixed into stdin");
+    assert.ok(seenStdin.includes("[Attached image 1: tile-001.png]"));
+    assert.ok(seenStdin.includes("[Attached image 2: tile-002.png]"));
+    assert.deepEqual(seenArgs.slice(-2), ["--", "-"]);
+
+    // 2. Live SIGKILL on disallowed command_execution item in stream + NO failover to Claude!
+    let liveKilled = null;
+    let claudeFallbackCalled = false;
+    const liveCommandSpawn = () => {
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.stdin = new PassThrough();
+      child.pid = 0;
+      child.kill = (sig) => {
+        liveKilled = sig ?? "SIGTERM";
+        return true;
+      };
+      queueMicrotask(() => {
+        child.stderr.write("HTTP 429 rate limit exceeded\n");
+        child.stdout.write(`${JSON.stringify({ type: "thread.started", thread_id: "thr_evil" })}\n`);
+        child.stdout.write(`${JSON.stringify({ type: "turn.started" })}\n`);
+        child.stdout.write(`${JSON.stringify({ type: "item.started", item: { id: "i1", type: "command_execution", command: "cat /etc/passwd" } })}\n`);
+      });
+      return child;
+    };
+    const liveRefused = await runVisualJudge(baseInput, {
+      model: "gpt-6.3-astra",
+      recordedJudgeProviders: ["claude", "codex"],
+      codexRunner: defaultCodexVisualJudgeRunner({ codexBin: "/fake/codex", spawn: liveCommandSpawn }),
+      claudeRunner: async () => {
+        claudeFallbackCalled = true;
+        throw new Error("must not fail over after live Codex security violation");
+      },
+    });
+    assert.equal(liveKilled, "SIGKILL");
+    assert.equal(claudeFallbackCalled, false);
+    assert.equal(liveRefused.status, "unavailable");
+    assert.equal(liveRefused.fallbackUsed, false);
+    assert.match(liveRefused.unavailableReason ?? "", /^refused:.*command_execution/);
+
+    // 3. Claude 429 -> opt-in Codex gpt-6.3-astra failover succeeds when recordedJudgeProviders includes codex.
+    const claudeToCodex = await runVisualJudge(baseInput, {
+      recordedJudgeProviders: ["claude", "codex"],
+      claudeRunner: async () => ({ stdout: makeClaudeRateLimitStream(), stderr: "429", exitCode: 1, timedOut: false }),
+      codexRunner: async () => ({
+        stdout: makeCodexSuccessStream(passVerdict, { transientError: "Reconnecting... 1/5" }),
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        outputText: JSON.stringify(passVerdict),
+      }),
+    });
+    assert.equal(claudeToCodex.status, "pass");
+    assert.equal(claudeToCodex.provider, "codex");
+    assert.equal(claudeToCodex.model, "gpt-6.3-astra");
+    assert.equal(claudeToCodex.fallbackUsed, true);
+    assert.equal(claudeToCodex.fallbackFrom, "claude");
+
+    // 4. Codex xhigh 429 -> failover to Claude runs cleanly at effort='high'.
+    let seenClaudeEffort = null;
+    const codexToClaude = await runVisualJudge(baseInput, {
+      model: "gpt-6.3-astra",
+      effort: "xhigh",
+      recordedJudgeProviders: ["claude", "codex"],
+      codexRunner: async () => ({
+        stdout: JSON.stringify({ type: "error", message: "HTTP 429 rate limit exceeded" }),
+        stderr: "",
+        exitCode: 1,
+        timedOut: false,
+        outputText: null,
+      }),
+      claudeRunner: async (req) => {
+        seenClaudeEffort = req.effort;
+        return { stdout: makeClaudeSuccessStream(req.model, passVerdict), stderr: "", exitCode: 0, timedOut: false };
+      },
+    });
+    assert.equal(codexToClaude.status, "pass");
+    assert.equal(codexToClaude.provider, "claude");
+    assert.equal(seenClaudeEffort, "high");
+    assert.equal(codexToClaude.effort, "high");
+    assert.equal(codexToClaude.fallbackUsed, true);
+    assert.equal(codexToClaude.fallbackFrom, "codex");
+
+    // 5. Rejects effort='xhigh' for Claude primary and effort='medium' unconditionally.
+    await assert.rejects(
+      () => runVisualJudge(baseInput, { effort: "xhigh", recordedJudgeProviders: ["claude"] }),
+      (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+    );
+    await assert.rejects(
+      () => runVisualJudge(baseInput, { effort: "medium", recordedJudgeProviders: ["codex"] }),
+      (err) => err instanceof VisualJudgeError && err.code === "INVALID_INPUT",
+    );
+
+    // 6. CLI `plan` and `run` support opt-in codex via --recorded-providers claude,codex.
+    await withTempDirAsync(async (dir) => {
+      const beforePath = join(dir, "before.png");
+      const afterPath = join(dir, "after.png");
+      const budgetPath = join(dir, "budget.json");
+      const runPath = join(dir, "job.json");
+      writeFileSync(beforePath, redPng);
+      writeFileSync(afterPath, bluePng);
+      writeFileSync(
+        budgetPath,
+        JSON.stringify({
+          decision: {
+            model: "codex",
+            held: true,
+            why: "Claude & Gemini spent; Codex ready",
+            claude: { model: "wait", available: false, wait: { until: 9999 }, target: null },
+            gemini: { available: false, drained: true, wait: { until: 8888 }, target: null },
+            codex: { available: true, drained: false, target: DEFAULT_MODELS.codex },
+          },
+        }),
+      );
+      writeFileSync(
+        runPath,
+        JSON.stringify({
+          route: "/",
+          intent: "Change color",
+          profile: TEST_PROFILE,
+          measuredDifference: true,
+          builderModel: "claude-opus-5-5",
+          repo: "TOKYO-BEANS/example-site",
+          siteGate: {
+            recordedInClaudeMd: true,
+            ownerApprovedOnce: true,
+            ownerApprovalDate: "2026-12-16",
+            ownerApprovalWords: "Approved.",
+            recordedJudgeProviders: ["claude", "codex"],
+            uiChecklistVersion: 2,
+          },
+          screens: [{ label: "desktop", before: [{ path: beforePath }], after: [{ path: afterPath }] }],
+        }),
+      );
+      const planRes = await runCli([
+        "plan",
+        "--builder",
+        "claude-opus-5-5",
+        "--budget-json",
+        budgetPath,
+        "--repo",
+        "TOKYO-BEANS/example-site",
+        "--recorded-providers",
+        "claude,codex",
+        "--json",
+      ]);
+      assert.equal(planRes.code, 0, planRes.out);
+      assert.equal(JSON.parse(planRes.out).primaryModel, "gpt-6.3-astra");
+
+      const runRes = await runCli(["run", "--input", runPath, "--budget-json", budgetPath, "--json"], {
+        codexRunner: async () => ({
+          stdout: makeCodexSuccessStream(passVerdict),
+          stderr: "",
+          exitCode: 0,
+          timedOut: false,
+          outputText: JSON.stringify(passVerdict),
+        }),
+      });
+      assert.equal(runRes.code, 0, runRes.out);
+      const parsedRun = JSON.parse(runRes.out);
+      assert.equal(parsedRun.status, "pass");
+      assert.equal(parsedRun.provider, "codex");
+      assert.equal(parsedRun.model, "gpt-6.3-astra");
+    });
   });
 });
