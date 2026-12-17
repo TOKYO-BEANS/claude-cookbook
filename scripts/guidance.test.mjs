@@ -641,7 +641,7 @@ describe("Layer 3 delivery via freshness gate", () => {
   // away the gate the trusted Codex and Gemini hooks run, and installed the old copy.
   test("sync updates Claude Code only from a record pinned to spine-mirror/main and checks what the update left", () => {
     const LANDED = "1anded0000000000";
-    const scenario = ({ ref = "spine-mirror/main", installed = LANDED, onUpdate = () => {}, gitFails = () => false, gateTracked = true } = {}) => {
+    const scenario = ({ ref = "spine-mirror/main", known = true, installed = LANDED, scope = "user", updateOk = true, onUpdate = () => {}, gitFails = () => false, gateTracked = true } = {}) => {
       const home = mkdtempSync(join(tmpdir(), "sync-pin-"));
       const plugins = join(home, ".claude", "plugins");
       const market = join(plugins, "marketplaces", "claude-cookbook");
@@ -649,7 +649,8 @@ describe("Layer 3 delivery via freshness gate", () => {
       mkdirSync(join(market, ".git"), { recursive: true });
       mkdirSync(dirname(gateFile), { recursive: true });
       writeFileSync(gateFile, "// gate\n");
-      writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ...(ref ? { ref } : {}) } } }));
+      if (known === "garbled") writeFileSync(join(plugins, "known_marketplaces.json"), "{ not json");
+      else if (known) writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ...(ref ? { ref } : {}) } } }));
       const state = { head: "01d0000000000000", calls: [], updates: 0 };
       const git = (_d, args) => {
         state.calls.push(args[0]);
@@ -665,8 +666,8 @@ describe("Layer 3 delivery via freshness gate", () => {
       const claude = () => {
         state.updates += 1;
         onUpdate({ state, gateFile });
-        writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", gitCommitSha: installed }] } }));
-        return { ok: true };
+        if (installed !== null) writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope, gitCommitSha: installed }] } }));
+        return { ok: updateOk };
       };
       try {
         const res = sync({ home, git, claude });
@@ -690,6 +691,27 @@ describe("Layer 3 delivery via freshness gate", () => {
       assert.equal(unpinned.state.updates, 0, "an unpinned record is never updated from");
       assert.match(unpinned.text, /not updated.*not "spine-mirror\/main".*extraKnownMarketplaces\["claude-cookbook"\]\.source\.ref.*marketplace add TOKYO-BEANS\/claude-cookbook@spine-mirror\/main/);
       assert.equal(unpinned.gate, true);
+    }
+
+    // No record at all, or one that cannot be read: treated as not pinned, never updated from.
+    for (const known of [false, "garbled"]) {
+      const unknown = scenario({ known });
+      assert.equal(unknown.ok, false);
+      assert.equal(unknown.state.updates, 0);
+      assert.match(unknown.text, /follows GitHub's default branch, the frozen main/);
+    }
+
+    // The update fails: not ok, says to run it by hand; the clone and the gate are still checked.
+    const failed = scenario({ updateOk: false, onUpdate: ({ gateFile }) => rmSync(gateFile) });
+    assert.equal(failed.ok, false);
+    assert.equal(failed.gate, true, "the gate is restored even when the update failed");
+    assert.match(failed.text, /`claude plugin update cookbook@claude-cookbook` failed; run it by hand/);
+
+    // No installed entry, or only one at another scope: not ok ("no installed commit").
+    for (const opts of [{ installed: null }, { scope: "project" }]) {
+      const none = scenario(opts);
+      assert.equal(none.ok, false);
+      assert.match(none.text, /records no installed commit/);
     }
 
     // The update installs another commit than the landed head: not ok, and says which.
@@ -719,6 +741,19 @@ describe("Layer 3 delivery via freshness gate", () => {
     assert.equal(gone.gate, true);
     assert.deepEqual(fetchMerge(gone.state.calls), ["fetch", "merge"]);
     assert.ok(gone.state.calls.includes("checkout"));
+
+    // No `claude` on this PC: nothing to update, ok, even with no pinned record (the clone is landed).
+    {
+      const home = mkdtempSync(join(tmpdir(), "sync-noclaude-"));
+      try {
+        mkdirSync(join(home, ".claude", "plugins", "marketplaces", "claude-cookbook", ".git"), { recursive: true });
+        const res = sync({ home, fixed: [], path: "", cwd: home, git: (_d, args) => ({ ok: true, out: args[0] === "rev-parse" ? LANDED : "" }) });
+        assert.equal(res.ok, true);
+        assert.match(res.lines.join("\n"), /`claude` not found here; not updated/);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
 
     // ...and when it cannot be restored: not ok, names the checkout to run by hand.
     const lost = scenario({ onUpdate: ({ gateFile }) => rmSync(gateFile), gateTracked: false });

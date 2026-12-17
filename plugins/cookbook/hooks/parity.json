@@ -25,7 +25,7 @@
         "level": "hook",
         "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart and PreInvocation (turn start, invocationNum === 0) note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR). Commits are also checked by the git hook in our clones (real Gemini commit proof waits on its quota, reset 20 December 2026)."
       },
-      "sha256": "bd326187f9af0f221ee34053dd46ddc9db07cab359ac6d1ac63385c15905b466"
+      "sha256": "37392af7f01f6e4fe292d921ffaa409984f5f50483d4f37f26f0678a374a61a9"
     },
     {
       "id": "codex-start-gate",

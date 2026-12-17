@@ -466,9 +466,14 @@ export function sync({ home = homedir(), path = process.env.PATH ?? "", fixed = 
   if (!git(dir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]).ok) return { ok: false, lines: ["Cookbook clone: could not fast-forward to origin/spine-mirror/main (local commits or changes there); fix the clone by hand."] };
   const after = git(dir, ["rev-parse", "HEAD"]).out;
   const lines = [before === after ? `Cookbook clone: already at the landed head ${after.slice(0, 12)}.` : `Cookbook clone: ${before.slice(0, 12)} -> ${after.slice(0, 12)} (Codex and Gemini read it from now on).`];
+  // A PC without Claude Code has no plugin to update: the clone the Codex and Gemini hooks read is
+  // landed, and that is all sync owes it.
+  const bin = claude ? "" : findClaude({ home, path, fixed, cwd });
+  if (!claude && !bin) {
+    lines.push("Claude Code plugin: `claude` not found here; not updated.");
+    return { ok: true, lines };
+  }
   const run = claude ?? ((args) => {
-    const bin = findClaude({ home, path, fixed, cwd });
-    if (!bin) return { ok: false, missing: true };
     const r = exec(bin, args, { encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: r.status === 0 };
   });
@@ -483,10 +488,6 @@ export function sync({ home = homedir(), path = process.env.PATH ?? "", fixed = 
     return { ok: false, lines };
   }
   const updated = run(["plugin", "update", "cookbook@claude-cookbook"]);
-  if (updated.missing) {
-    lines.push("Claude Code plugin: `claude` not found here; not updated.");
-    return { ok: true, lines };
-  }
   const gateRel = `plugins/cookbook/hooks/${GATE}`;
   const now = git(dir, ["rev-parse", "HEAD"]).out;
   if (now !== after) {
@@ -528,11 +529,12 @@ export function marketplaceRef(home = homedir()) {
   return typeof ref === "string" ? ref : "";
 }
 
-// The commit Claude Code says it installed for the Cookbook plugin at user scope ("" when unknown).
+// The commit Claude Code says it installed for the Cookbook plugin at user scope, the install
+// `claude plugin update` updates ("" when there is none: another scope's entry never stands in).
 export function installedSha(home = homedir()) {
   const r = readJson(join(home, ".claude", "plugins", "installed_plugins.json"));
   const list = r.value?.plugins?.["cookbook@claude-cookbook"];
-  const entry = Array.isArray(list) ? (list.find((e) => e?.scope === "user") ?? list[0]) : null;
+  const entry = Array.isArray(list) ? list.find((e) => e?.scope === "user") : null;
   return typeof entry?.gitCommitSha === "string" ? entry.gitCommitSha : "";
 }
 
