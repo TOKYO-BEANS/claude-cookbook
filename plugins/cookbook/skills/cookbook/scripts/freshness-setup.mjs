@@ -311,8 +311,23 @@ export function sync({ home = homedir(), path = process.env.PATH ?? "", fixed = 
     const r = exec(bin, args, { encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: r.status === 0 };
   });
+  const gateFile = join(dir, "plugins", "cookbook", "hooks", GATE);
+  const hadGate = existsSync(gateFile);
   const updated = run(["plugin", "update", "cookbook@claude-cookbook"]);
   lines.push(updated.ok ? "Claude Code plugin: updated; new sessions load the landed copy (a running session keeps its own until it restarts)." : updated.missing ? "Claude Code plugin: `claude` not found here; not updated." : "Claude Code plugin: `claude plugin update cookbook@claude-cookbook` failed; run it by hand.");
+  // Claude Code's plugin update can clone the marketplace again from GitHub's frozen main (laptop,
+  // Claude Code 2.1.351, 17 December 2026): that takes away the gate the Codex and Gemini hooks run.
+  // So the clone is looked at again after it and brought back to the landed head.
+  const reset = git(dir, ["rev-parse", "HEAD"]).out;
+  if (reset === after && (!hadGate || existsSync(gateFile))) return { ok: updated.ok || updated.missing === true, lines };
+  const back = git(dir, ["fetch", "-q", "origin", "spine-mirror/main"]).ok && git(dir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]).ok;
+  const head = git(dir, ["rev-parse", "HEAD"]).out;
+  if (!back || (hadGate && !existsSync(gateFile))) {
+    lines.push(`Cookbook clone: the plugin update reset it to ${String(reset).slice(0, 12)} and it could not be brought back, so the Codex and Gemini hooks have no gate to run. Fix it by hand: \`git -C ${quote(dir)} fetch origin spine-mirror/main && git -C ${quote(dir)} merge --ff-only FETCH_HEAD\`, then \`freshness-setup.mjs status\`.`);
+    return { ok: false, lines };
+  }
+  const cached = existsSync(join(home, ".claude", "plugins", "cache", "claude-cookbook", "cookbook", String(head).slice(0, 12)));
+  lines.push(`Cookbook clone: the plugin update reset it to ${String(reset).slice(0, 12)}; brought back to ${String(head).slice(0, 12)}.${cached ? "" : " Claude Code's own plugin copy may be the older one: look in ~/.claude/plugins/cache/claude-cookbook/cookbook/."}`);
   return { ok: updated.ok || updated.missing === true, lines };
 }
 

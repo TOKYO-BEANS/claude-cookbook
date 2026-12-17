@@ -631,4 +631,84 @@ describe("Layer 3 delivery via freshness gate", () => {
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  // Laptop, 17 December 2026: Claude Code's plugin update cloned the marketplace again from GitHub's
+  // frozen main, which took away the gate the trusted Codex and Gemini hooks run.
+  test("sync brings the clone back when the plugin update resets it, and fails loudly when it cannot", () => {
+    const setup = () => {
+      const home = mkdtempSync(join(tmpdir(), "sync-reset-"));
+      const market = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
+      const gateFile = join(market, "plugins", "cookbook", "hooks", "freshness-gate.mjs");
+      mkdirSync(join(market, ".git"), { recursive: true });
+      mkdirSync(join(market, "plugins", "cookbook", "hooks"), { recursive: true });
+      writeFileSync(gateFile, "// gate\n");
+      return { home, gateFile };
+    };
+    // A fake git: HEAD moves landed -> frozen main on the plugin update, and back on a merge.
+    const fakeGit = (state, { mergeOk = () => true } = {}) => {
+      const calls = [];
+      const git = (_d, args) => {
+        calls.push(args[0]);
+        if (args[0] === "rev-parse") return { ok: true, out: state.head };
+        if (args[0] === "merge") {
+          if (!mergeOk(calls)) return { ok: false, out: "" };
+          state.head = "1anded0000000000";
+          if (state.gateFile) writeFileSync(state.gateFile, "// gate\n");
+        }
+        return { ok: true, out: "" };
+      };
+      return { git, calls };
+    };
+    const resetting = (state) => () => {
+      state.head = "f0zenma1n0000000";
+      rmSync(state.gateFile);
+      return { ok: true };
+    };
+
+    // Reset by the update: fetched and fast-forwarded again, gate back, ok.
+    {
+      const { home, gateFile } = setup();
+      try {
+        const state = { head: "01d0000000000000", gateFile };
+        const { git, calls } = fakeGit(state);
+        const res = sync({ home, git, claude: resetting(state) });
+        assert.equal(res.ok, true);
+        assert.equal(existsSync(gateFile), true);
+        assert.match(res.lines.join("\n"), /plugin update reset it to f0zenma1n000; brought back to 1anded000000/);
+        assert.deepEqual(calls.filter((c) => c === "fetch" || c === "merge"), ["fetch", "merge", "fetch", "merge"]);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    // Cannot be brought back: not ok, and the line says how to fix it by hand.
+    {
+      const { home, gateFile } = setup();
+      try {
+        const state = { head: "1anded0000000000", gateFile };
+        const { git } = fakeGit(state, { mergeOk: (calls) => calls.filter((c) => c === "merge").length < 2 });
+        const res = sync({ home, git, claude: resetting(state) });
+        assert.equal(res.ok, false);
+        assert.equal(existsSync(gateFile), false);
+        assert.match(res.lines.join("\n"), /could not be brought back.*merge --ff-only FETCH_HEAD/);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+
+    // No reset: one fetch and one merge, nothing more said.
+    {
+      const { home, gateFile } = setup();
+      try {
+        const state = { head: "1anded0000000000", gateFile };
+        const { git, calls } = fakeGit(state);
+        const res = sync({ home, git, claude: () => ({ ok: true }) });
+        assert.equal(res.ok, true);
+        assert.deepEqual(calls.filter((c) => c === "fetch" || c === "merge"), ["fetch", "merge"]);
+        assert.doesNotMatch(res.lines.join("\n"), /reset/);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }
+  });
 });
