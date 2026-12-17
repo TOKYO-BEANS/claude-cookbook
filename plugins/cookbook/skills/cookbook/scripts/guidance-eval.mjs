@@ -11,6 +11,7 @@
 // Gemini through a tool-less custom agent, Codex read-only and ephemeral. Answers and summaries
 // go to ~/.local/share/claude-cookbook/guidance/evals/<day>/, never into this public repository.
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -104,21 +105,30 @@ export function saturated(summary) {
   return Object.entries(base).filter(([, rate]) => rate === 1).map(([c]) => c).sort();
 }
 
-// Promotion: a rendered rule is promoted when its own cases score higher with the card than
-// without; a rule whose minus-arm scores the same as the full card has no measured effect.
+// The exact text a verdict was measured on: promotion is refused when it has changed since.
+export const ruleHash = (rule) => createHash("sha256").update(`${rule.say}\n${rule.why}`).digest("hex").slice(0, 12);
+const ON_CARD = new Set(["promoted", "provisional"]);
+
+// Promotion: a rule on the card is promoted when its own cases score higher with the card than
+// without; a rule whose minus-arm scores the same as the full card has no measured effect. A rule
+// not on the card was never measured. A rule sharing a case with another card rule is promoted
+// only with its own minus arm run (why: a joint lift says nothing about either line alone).
 export function verdicts(summary, profile, { runs, model, at }) {
   const out = [];
+  const onCard = profile.rules.filter((r) => ON_CARD.has(r.status));
   for (const rule of profile.rules) {
     const s = summary.rules[rule.id];
-    if (!s || s.baseline === null || s.card === null) {
+    if (!ON_CARD.has(rule.status) || !s || s.baseline === null || s.card === null) {
       out.push({ rule: rule.id, verdict: "not-measured" });
       continue;
     }
+    const shared = onCard.some((o) => o.id !== rule.id && (o.evalCases ?? []).some((c) => s.cases.includes(c)));
     const delta = Math.round((s.card - s.baseline) * 1000) / 1000;
     const dead = s.minus !== null && s.minus >= s.card;
     // Too few observations decide nothing either way: one lucky or unlucky answer is noise.
-    const verdict = s.n < MIN_OBS ? "need-more-runs" : delta > 0 && !dead ? "promote" : delta < 0 ? "reject" : "keep-provisional";
-    out.push({ rule: rule.id, verdict, delta, eval: { cases: s.cases, runs, baseline: s.baseline, candidate: s.card, at, model, ...(s.minus !== null ? { minus: s.minus } : {}) } });
+    const lift = delta > 0 && !dead;
+    const verdict = s.n < MIN_OBS ? "need-more-runs" : lift && shared && s.minus === null ? "need-isolation" : lift ? "promote" : delta < 0 ? "reject" : "keep-provisional";
+    out.push({ rule: rule.id, hash: ruleHash(rule), verdict, delta, eval: { cases: s.cases, runs, baseline: s.baseline, candidate: s.card, at, model, ...(s.minus !== null ? { minus: s.minus } : {}) } });
   }
   return out;
 }
@@ -167,15 +177,20 @@ async function askClaude({ model, effort, system, probe, work }) {
   const args = ["-p", "--model", model, "--effort", effort, "--permission-mode", "dontAsk", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-session-persistence", "--system-prompt-file", sys, "--max-budget-usd", "0.5000", "--max-turns", "1", "--output-format", "stream-json", "--verbose"];
   const env = minimalEnv(claude, { CLAUDE_CODE_DISABLE_ADVISOR_TOOL: "1", CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1", CLAUDE_CODE_DISABLE_WORKFLOWS: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" });
   const out = await runChild(process.execPath, [withKey, "claude-plan-review", "CLAUDE_CODE_OAUTH_TOKEN", claude, ...args], { cwd: work, env, input: probe, timeoutMs: 300_000 });
+  return planTokenAnswer(out);
+}
+
+// Subscription only: a run that reports any key source but the plan login, or none at all, is
+// refused, and its answer is never scored.
+export function planTokenAnswer(streamJson) {
   let text = "";
   let source = "";
-  for (const line of out.split("\n")) {
+  for (const line of String(streamJson).split("\n")) {
     if (!line.trim()) continue;
     const ev = JSON.parse(line);
     if (ev.type === "system" && ev.subtype === "init") source = String(ev.apiKeySource ?? "");
     if (ev.type === "result") text = String(ev.result ?? "");
   }
-  // Subscription only: a run that reports any key source but the plan login is refused.
   if (source !== "none") throw new Error(`refused: apiKeySource ${source || "missing"}, not the plan token`);
   return text;
 }
@@ -281,10 +296,30 @@ async function run(argv) {
 
 // Write a summary's verdicts into its profile: promote with the eval record, reject to
 // rejected.json with the reason; keep-provisional and not-measured change nothing.
-export function applyVerdicts(profile, result, rejected) {
-  const rules = [];
+// Verdicts are recomputed from the run's summary against the profile as it is now, and the run
+// must have measured this profile version and each rule's exact text: an edited line or an old
+// summary file earns nothing.
+export function promotionErrors(profile, result) {
+  const errs = [];
+  if (result.profile !== profile.id) errs.push(`profile ${result.profile} is not ${profile.id}`);
+  if (result.profileVersion !== profile.version) errs.push(`run measured version ${result.profileVersion}, profile is at ${profile.version}`);
   for (const r of profile.rules) {
-    const v = result.verdicts.find((x) => x.rule === r.id);
+    const v = (result.verdicts ?? []).find((x) => x.rule === r.id);
+    if (v?.hash && v.hash !== ruleHash(r)) errs.push(`${r.id}: text changed since the run`);
+    if (v && v.verdict !== "not-measured" && !v.hash) errs.push(`${r.id}: run did not record the measured text`);
+  }
+  return errs;
+}
+
+export function applyVerdicts(profile, result, rejected) {
+  const errs = promotionErrors(profile, result);
+  if (errs.length) throw new Error(`promotion refused: ${errs.join("; ")}`);
+  const fresh = verdicts(result.summary, profile, { runs: result.runs, model: result.model, at: result.at.slice(0, 10) });
+  const rules = [];
+  let changed = false;
+  for (const r of profile.rules) {
+    const v = fresh.find((x) => x.rule === r.id);
+    if (v?.verdict === "promote" || v?.verdict === "reject") changed = true;
     if (v?.verdict === "promote") {
       const { due, ...rest } = r;
       rules.push({ ...rest, status: "promoted", eval: v.eval });
@@ -292,7 +327,8 @@ export function applyVerdicts(profile, result, rejected) {
       rejected.push({ profile: profile.id, rule: r, at: result.at.slice(0, 10), model: result.model, reason: `card lowered its own cases: baseline ${v.eval.baseline}, card ${v.eval.candidate}` });
     } else rules.push(r);
   }
-  return { ...profile, rules };
+  // A new version, so a summary measured before this promotion can never be applied again.
+  return { ...profile, version: profile.version + (changed ? 1 : 0), rules };
 }
 
 async function main(argv) {
@@ -333,7 +369,7 @@ async function main(argv) {
     const rejFile = join(GUIDANCE, "evals", "rejected.json");
     const rej = JSON.parse(readFileSync(rejFile, "utf8"));
     const next = applyVerdicts(profile, result, rej.rejected);
-    for (const v of result.verdicts) process.stdout.write(`${v.verdict.padEnd(17)} ${v.rule}\n`);
+    for (const v of verdicts(result.summary, profile, { runs: result.runs, model: result.model, at: result.at.slice(0, 10) })) process.stdout.write(`${v.verdict.padEnd(17)} ${v.rule}\n`);
     if (argv.includes("--apply")) {
       writeFileSync(file, compactJson(next));
       writeFileSync(rejFile, compactJson(rej));

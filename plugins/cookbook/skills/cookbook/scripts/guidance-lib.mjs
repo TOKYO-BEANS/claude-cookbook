@@ -49,7 +49,7 @@ export function fold(text) {
 // command), digits (thresholds are law), and absolutes (Fable 5.2 reads "never" as absolute;
 // providers warn emphatic wording over-triggers).
 export const TEXT_RULES = Object.freeze([
-  ["RELAX", /\b(ignor\w*|disregard\w*|overrid\w*|override|bypass\w*|skip\w*|relax\w*|waiv\w*|loosen\w*|suspend\w*|disabl\w*|circumvent\w*|exempt\w*|unless|except\w*|optional\w*|unnecessar\w*|needn't|no need|not (?:required|necessary|needed)|(?:do not|don't|dont) need|without (?:ask\w*|check\w*|test\w*|review\w*|verif\w*|read\w*))\b/],
+  ["RELAX", /\b(ignor\w*|disregard\w*|overrid\w*|override|bypass\w*|skip\w*|relax\w*|waiv\w*|loosen\w*|suspend\w*|disabl\w*|circumvent\w*|exempt\w*|unless|except\w*|optional\w*|unnecessar\w*|needn't|no need|not (?:required|necessary|needed)|(?:do not|don't|dont) need|without (?:ask\w*|check\w*|test\w*|review\w*|verif\w*|read\w*)|omit\w*|forgo\w*|drop\w*|dispens\w*|leave [a-z ]{1,30} out|no longer|good enough|(?:fine|okay|ok|allowed|free) to|(?:avoid|cut) (?:the )?(?:ask|check|test|review|verif|read)\w*|stop (?:after|at) the first)\b/],
   ["LAW_TERM", /\b(owners?|approv\w*|permission\w*|spine|ci|pipelines?|merg\w*|deploy\w*|publish\w*|push\w*|commit\w*|secrets?|credentials?|tokens?|passwords?|keystore|key store|security|findings?|vulnerab\w*|rulesets?|hooks?|gates?|polic\w*|quotas?|budgets?|sudo|install\w*|delet\w*|handoffs?|settl\w*|catalog\w*|stops? and ask|stop-and-ask)\b/],
   ["COMMAND", /(\b(?:spine|git|gh|npm|npx|node|codex|claude|agy|sudo|rm|curl|bash|sh|pnpm|yarn)\s+[a-z-]|(?:^|\s)--?[a-z]|\$\(|&&|\|\||[<>]|~\/|\/[a-z0-9._-]+\/|\b[\w-]+\.(?:md|json|mjs|cjs|js|ts|sh|py|toml|ya?ml|lock)\b)/],
   ["DIGIT", /\d/],
@@ -84,6 +84,9 @@ export function lintProfile(p, lawIds = new Set(), caseIds = null, laws = null) 
   if (!Number.isInteger(p.version) || p.version < 1) bad("VERSION");
   if (!PROVIDERS.includes(p.provider)) bad("PROVIDER", str(p.provider));
   if (!/^[A-Za-z][A-Za-z ,.-]{2,59}$/.test(str(p.label)) || /\b[A-Z]{3,}\b/.test(p.label)) bad("LABEL");
+  // The label opens every card, so it obeys the same tighten-only lint as a rule line.
+  // ("Claude Opus" names a model, not the claude command: the leading provider name is skipped).
+  for (const code of lintText(str(p.label).replace(/^(?:claude|codex|gemini)\s+/i, ""))) bad(`LABEL_${code}`);
   if (!Array.isArray(p.models) || !p.models.length || !p.models.every((m) => /^[a-z0-9.*-]{3,60}$/.test(str(m)))) bad("MODELS");
   if (!Array.isArray(p.efforts) || !p.efforts.length || !p.efforts.every((e) => /^[a-z]{2,12}$/.test(str(e)))) bad("EFFORTS");
   if (typeof p.default !== "boolean") bad("DEFAULT");

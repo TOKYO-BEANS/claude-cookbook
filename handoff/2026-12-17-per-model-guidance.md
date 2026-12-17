@@ -25,7 +25,16 @@ Job: Inbox ask of 17 December 2026 ("how can possibly '1' rule … be fitted per
 - Evals (answers in the evidence folder): Opus 5.5 high, 15 cases x 2 arms x 2 runs = 60 calls: after fixing one case's pattern both arms pass 100%; all 15 cases are saturated, so no Opus line is promoted (they stay provisional, due 16 January 2027). Gemini 4 Neon high, 16 cases x 2 arms x 1 run = 32 calls, then the made-up-paths case x 3 runs: baseline 0.667, card 1.0; `paths-from-listings` is promoted (the top real Gemini failure, 81 sessions in the 14 December digest). The other Gemini cases were saturated.
 - Neon checkpoint 1 (delegate review): 5 risks; delegate and sub-conversation suppression, Gemini `PreInvocation` not wired, Gemini recency, and lint breadth go into the delivery Change; T3 table shape already matched.
 - Independent semantic audit (reader that did not write the files): 4 medium and 6 low findings, all fixed, including the persistent card's missing stop-list emphasis.
-- Full suite in Spine's sandbox (`spine-sandbox.mjs --push`): 1,189 tests, 1,187 pass, 0 fail, 2 skipped. The first run failed 4 tests: 3 were test mistakes, 1 was a real lint gap the fast-check property found (folding in-word punctuation turned `cookbook.json` into one word, so a file name slipped past the command check); the lint now checks both the folded and the plain text.
+- Full suite in Spine's sandbox (`spine-sandbox.mjs --push`), last run before submitting Change `chg_df76717563b8`: 1,198 tests, 1,196 pass, 0 fail, 2 skipped (an earlier run, before the live-index fix, had 1,189 tests, 1,187 pass). The first run failed 4 tests: 3 were test mistakes, 1 was a real lint gap the fast-check property found (folding in-word punctuation turned `cookbook.json` into one word, so a file name slipped past the command check); the lint now checks both the folded and the plain text.
+
+- Change `chg_df76717563b8` landed (proof pass) and was synced to `spine-mirror/main` by hand after the submit's wait hit a Spine API 502. Its AI review left 9 medium and 3 low findings; the follow-up Change fixes 11 and answers 1:
+  - Wider relax lint (omit, forgo, drop, leave … out, fine to, no longer, avoid/cut checking…), and the profile `label`, which heads every card, is now linted too.
+  - The Codex `tests-sized-to-change` line no longer says where tests run (it read as "run the full suite locally"); `act-then-ask` is limited to routine choices and names the stops. Both Codex profiles are now at version 2.
+  - Eval promotion: rules not on the card are `not-measured`; a lift on a case shared with another card rule is `need-isolation` until that rule's own minus arm runs; `promote` recomputes verdicts from the summary, refuses when the profile version or a rule's text hash changed, and bumps the version.
+  - Radar: no digest is a `no-digest` finding (fails `--strict`) instead of a clean result.
+  - The sandbox case's `npm test` pattern only caught a bare `npm test` line; it now catches local runs. The case file states the i and m flags.
+  - Tests: the disguise property checks the word's own class (not only "some code"), counts only disguises actually applied, and covers the review's synonyms, the label, the plan-token guard (`planTokenAnswer`), the digest radar section (`withRadar`), promotion binding and the case pattern.
+  - Answered, not changed: the handoff keeps the chat id and the owner's own words, which the global handoff rule requires; the vision board's public-safety check now names that.
 
 ## Outstanding
 

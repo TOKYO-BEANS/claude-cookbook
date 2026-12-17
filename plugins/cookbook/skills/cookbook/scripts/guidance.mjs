@@ -210,7 +210,7 @@ export function radar({ profiles, today, flagships, digestText = "", cases = [] 
     const tags = new Set([...digestText.matchAll(/^### .*?\[(claude|codex|antigravity)\]/gm)].map((m) => m[1].replace("antigravity", "gemini")));
     for (const b of bullets) if (b.provider) tags.add(b.provider);
     for (const prov of PROVIDERS) if (!tags.has(prov)) out.push({ kind: "no-data", profile: prov, detail: "no sessions of this provider in the digest: its failure evidence cannot be measured" });
-  }
+  } else out.push({ kind: "no-digest", profile: "all", detail: "no agent-log digest to read: recurring failures cannot be checked (fails --strict)" });
   return out;
 }
 

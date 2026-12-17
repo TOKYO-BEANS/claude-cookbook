@@ -561,15 +561,20 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   const out = arg("--out", join(archive, "digests", `${new Date(now).toISOString().slice(0, 10)}.md`));
   mkdirSync(dirname(out), { recursive: true, mode: 0o700 });
   let md = buildDigest(sessions, { days, now });
-  // The per-model guidance radar reads this week's errors (recipes/model-guidance.md).
-  try {
-    const { radarSection } = await import("../guidance.mjs");
-    md += await radarSection(md, new Date(now).toISOString().slice(0, 10));
-  } catch (e) {
-    md += `\n\n## Guidance radar (per-model cards)\n\nNot run: ${e.message}\n`;
-  }
+  md = await withRadar(md, new Date(now).toISOString().slice(0, 10));
   const parts = digestParts(md);
   const files = parts.map((_, i) => (i ? out.replace(/(\.md)?$/, `-${i + 1}.md`) : out));
   parts.forEach((p, i) => writeFileSync(files[i], p, { mode: 0o600 }));
   console.log(`digest: ${sessions.length} sessions -> ${files.join(", ")}`);
+}
+
+// The per-model guidance radar reads this week's errors (recipes/model-guidance.md). An error
+// in it never costs the digest: the section then says it did not run, and why.
+export async function withRadar(md, today, load = () => import("../guidance.mjs")) {
+  try {
+    const { radarSection } = await load();
+    return md + (await radarSection(md, today));
+  } catch (e) {
+    return `${md}\n\n## Guidance radar (per-model cards)\n\nNot run: ${e.message}\n`;
+  }
 }

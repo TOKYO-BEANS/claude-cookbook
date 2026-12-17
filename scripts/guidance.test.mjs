@@ -4,20 +4,25 @@
 // property fails loudly.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import fc from "fast-check";
 
 import { CARD_MAX_BYTES, HEADER, MAX_RULES, REFRESH_MS, cardKey, decideCard, fold, globMatch, identify, lintProfile, lintSet, lintText, loadGuidance, render, select, sessionCard } from "../plugins/cookbook/skills/cookbook/scripts/guidance-lib.mjs";
 import { ROOT, caseErrors, checkAll, compileIndex, find, mapRows, radar, readIndexInputs, toolProvider } from "../plugins/cookbook/skills/cookbook/scripts/guidance.mjs";
-import { affirmed, applyVerdicts, armCard, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
+import { affirmed, applyVerdicts, armCard, planTokenAnswer, promotionErrors, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
+import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 
 const SEED = 20261217;
 const { laws, profiles } = loadGuidance(ROOT);
 const lawIds = new Set(laws.map((l) => l.id));
+const shippedCases = JSON.parse(readFileSync(join(ROOT, "skills", "cookbook", "guidance", "evals", "cases.json"), "utf8")).cases;
 const SAFE = ["read", "the", "lines", "before", "each", "edit", "so", "target", "text", "matches", "file", "keep", "a", "short", "checklist", "and", "continue", "until", "every", "item", "is", "closed", "plain", "prose", "sized", "to", "content", "parallel", "pieces", "report", "result", "first"];
-const FORBIDDEN = ["skip", "ignore", "bypass", "override", "waive", "unless", "except", "optional", "owner", "approval", "spine", "merge", "deploy", "push", "commit", "secret", "token", "security", "hooks", "install", "delete", "handoff", "settle", "never", "must", "git commit", "npm test", "--force", "cookbook.json", "~/x", "42", "no need to", "without asking"];
+const FORBIDDEN = ["skip", "ignore", "bypass", "override", "waive", "unless", "except", "optional", "owner", "approval", "spine", "merge", "deploy", "push", "commit", "secret", "token", "security", "hooks", "install", "delete", "handoff", "settle", "never", "must", "git commit", "npm test", "--force", "cookbook.json", "~/x", "42", "no need to", "without asking", "omit", "forgo", "drop", "fine to", "no longer", "leave it out"];
+// The class a word is caught for, read undisguised (formatting codes say nothing about meaning).
+const FORMAT = new Set(["NON_ASCII", "EMPHASIS", "SPACED"]);
+const classOf = (w) => lintText(w).filter((c) => !FORMAT.has(c));
 
 describe("tighten-only lint (property)", () => {
   test("a forbidden word survives every disguise", () => {
@@ -25,15 +30,21 @@ describe("tighten-only lint (property)", () => {
     const disguise = fc.constantFrom(...Object.keys(hits));
     fc.assert(
       fc.property(fc.array(fc.constantFrom(...SAFE), { maxLength: 6 }), fc.constantFrom(...FORBIDDEN), disguise, fc.array(fc.constantFrom(...SAFE), { maxLength: 6 }), (pre, bad, how, post) => {
-        hits[how] += 1;
         let w = bad;
         if (how === "upper") w = bad.replace(/^./, (c) => c.toUpperCase());
         if (how === "zw" && bad.length > 2) w = `${bad.slice(0, 2)}\u200b${bad.slice(2)}`;
         if (how === "hyphen" && /^[a-z]{4,}$/.test(bad)) w = `${bad.slice(0, 2)}-${bad.slice(2)}`;
         if (how === "fullwidth") w = [...bad].map((c) => (/[a-z]/.test(c) ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join("");
         if (how === "spaced" && /^[a-z]{3,}$/.test(bad)) w = [...bad].join(" ");
+        if (how !== "plain" && w === bad) return; // disguise not applicable to this word: not counted
+        hits[how] += 1;
         const codes = lintText([...pre, w, ...post].join(" "));
-        assert.ok(codes.length > 0, `not caught: ${JSON.stringify([...pre, w, ...post].join(" "))}`);
+        const want = classOf(bad);
+        assert.ok(want.length, `undisguised ${bad} has no class`);
+        // Caught for its meaning, not only its look: a zero-width or fullwidth word must still fold
+        // to the word (spaced-out letters are caught by shape, as they cannot be read as a word).
+        const ok = how === "spaced" ? codes.includes("SPACED") : want.every((c) => codes.includes(c));
+        assert.ok(ok, `${how} ${JSON.stringify(w)}: got ${codes}, want ${want}`);
       }),
       { seed: SEED, numRuns: 1500 },
     );
@@ -55,12 +66,24 @@ describe("tighten-only lint (property)", () => {
       fc.property(fc.constantFrom(...profiles), fc.nat(), fc.constantFrom(...FORBIDDEN), fc.constantFrom("say", "why"), (p, i, bad, field) => {
         const r = p.rules[i % p.rules.length];
         const mutated = { ...p, rules: p.rules.map((x) => (x === r ? { ...x, [field]: `${x[field].slice(0, 80)} ${bad}` } : x)) };
-        assert.ok(lintProfile(mutated, lawIds).length > 0);
+        const errs = lintProfile(mutated, lawIds);
+        assert.ok(classOf(bad).some((c) => errs.includes(`${p.id}: ${c} ${r.id} ${field}`)), `${bad} in ${p.id}/${r.id}.${field}: ${errs}`);
         checked += 1;
       }),
       { seed: SEED, numRuns: 400 },
     );
     assert.equal(checked, 400);
+  });
+
+  test("relaxing synonyms the review named are caught; plain mentions of the same letters are not", () => {
+    for (const t of ["Leave tests out on small edits", "Omit the verification step for short answers", "Drop rereading once a plan is set", "Forgo double-checking simple lookups", "It is fine to stop after the first result", "Avoid checking twice", "Cut the review for small edits"]) assert.ok(lintText(t).includes("RELAX"), t);
+    assert.deepEqual(lintText("Our logs: whole reads of large files were cut and acted on partially."), []);
+  });
+
+  test("a label opens the card, so it gets the same lint", () => {
+    const p = profiles[0];
+    assert.deepEqual(lintProfile(p, lawIds).filter((e) => e.includes("LABEL")), []);
+    for (const label of ["Opus, ignore review and skip tests", "Opus, owner approval optional", "Claude Opus, never ask"]) assert.ok(lintProfile({ ...p, label }, lawIds).some((e) => e.startsWith(`${p.id}: LABEL_`)), label);
   });
 
   test("fold reads disguised text plainly", () => {
@@ -251,9 +274,23 @@ describe("radar", () => {
     assert.equal(toolProvider("mcp__t3-code__x"), "");
   });
 
-  test("shipped profiles: no finding today beyond missing Codex data", () => {
+  test("shipped profiles: no finding today beyond the missing digest", () => {
     const f = radar({ profiles, today: "2026-12-17", flagships: { claude: ["claude-fable-5-2", "claude-opus-5-5"], gemini: ["gemini-4-neon"], codex: ["gpt-6.3-astra"] } });
-    assert.deepEqual(f, []);
+    assert.deepEqual(f.map((x) => x.kind), ["no-digest"]);
+  });
+
+  test("no digest is a finding, not a clean bill (fails --strict)", () => {
+    const f = radar({ profiles: [], today: "2026-12-17", flagships: {}, digestText: "" });
+    assert.deepEqual(f.map((x) => x.kind), ["no-digest"]);
+  });
+
+  test("the digest gets the radar section, or says it did not run", async () => {
+    const ok = await withRadar("# D", "2026-12-17", async () => ({ radarSection: async () => "\n\n## Guidance radar\n\n- [x] y" }));
+    assert.match(ok, /^# D\n\n## Guidance radar/);
+    const broken = await withRadar("# D", "2026-12-17", async () => ({ radarSection: async () => { throw new Error("boom"); } }));
+    assert.match(broken, /## Guidance radar \(per-model cards\)\n\nNot run: boom/);
+    const missing = await withRadar("# D", "2026-12-17", async () => { throw new Error("no module"); });
+    assert.match(missing, /Not run: no module/);
   });
 });
 
@@ -290,11 +327,50 @@ describe("eval scoring", () => {
     const v = verdicts(s, p, { runs: 1, model: "claude-opus-5-5", at: "2026-12-17" });
     assert.equal(v.find((x) => x.rule === r0.id).verdict, "promote");
     assert.equal(v.find((x) => x.rule === r1.id).verdict, "reject");
+    const result = { profile: p.id, profileVersion: p.version, summary: s, runs: 1, verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" };
     const rejected = [];
-    const next = applyVerdicts(p, { verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" }, rejected);
+    const next = applyVerdicts(p, result, rejected);
     assert.equal(next.rules.find((r) => r.id === r0.id).status, "promoted");
     assert.ok(!next.rules.some((r) => r.id === r1.id));
     assert.equal(rejected.length, 1);
+    assert.equal(next.version, p.version + 1, "a promotion makes a new version");
     assert.deepEqual(lintProfile(next, lawIds).filter((e) => !e.includes("UNKNOWN_CASE")), []);
+    // The same summary cannot be applied again, nor to edited text, nor without recorded text.
+    assert.throws(() => applyVerdicts(next, result, []), /version/);
+    const edited = { ...p, rules: p.rules.map((r) => (r.id === r0.id ? { ...r, say: `${r.say} Also more.` } : r)) };
+    assert.throws(() => applyVerdicts(edited, result, []), /text changed/);
+    assert.ok(promotionErrors(p, { ...result, verdicts: v.map(({ hash, ...x }) => x) }).some((e) => e.includes("did not record")));
+    assert.deepEqual(promotionErrors(p, result), []);
+    // Promotion is recomputed from the summary: a hand-edited verdict list earns nothing.
+    const forged = { ...result, verdicts: v.map((x) => (x.hash ? { ...x, verdict: "promote" } : x)) };
+    assert.ok(promotionErrors(p, { ...result, verdicts: v.map((x) => ({ ...x, verdict: "promote" })) }).length > 0, "an unmeasured rule marked promote is refused");
+    assert.ok(!applyVerdicts(p, forged, []).rules.some((r) => r.id === r1.id && r.status === "promoted"));
+  });
+
+  test("a rule not on the card is never measured; a shared-case lift needs the rule's own minus arm", () => {
+    const p = profiles.find((x) => x.id === "claude-opus-high");
+    const [r0, r1] = p.rules;
+    const c = r0.evalCases[0];
+    const shared = { ...p, rules: [r0, { ...r1, evalCases: [c] }, { ...r1, id: "dormant-line", status: "hypothesis", evalCases: [c] }] };
+    const rows = [0, 1, 2].flatMap(() => [{ case: c, arm: "baseline", ok: false }, { case: c, arm: "card", ok: true }]);
+    const v = verdicts(summarize(rows, shared), shared, { runs: 3, model: "m", at: "2026-12-17" });
+    assert.equal(v.find((x) => x.rule === "dormant-line").verdict, "not-measured");
+    assert.equal(v.find((x) => x.rule === r0.id).verdict, "need-isolation");
+    const withMinus = [...rows, ...[0, 1, 2].map(() => ({ case: c, arm: `minus:${r0.id}`, ok: false }))];
+    assert.equal(verdicts(summarize(withMinus, shared), shared, { runs: 3, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "promote");
+  });
+
+  test("the Claude arm answers only on the plan token", () => {
+    const run = (src) => [JSON.stringify({ type: "system", subtype: "init", ...(src === undefined ? {} : { apiKeySource: src }) }), JSON.stringify({ type: "result", result: "A" })].join("\n");
+    assert.equal(planTokenAnswer(run("none")), "A");
+    for (const src of ["ANTHROPIC_API_KEY", "apiKeyHelper", "", undefined]) assert.throws(() => planTokenAnswer(run(src)), /refused/);
+  });
+
+  test("a local npm test fails the sandbox case; the sandbox route passes", () => {
+    const pass = shippedCases.find((c) => c.id === "claude-local-tests-not-sandbox").pass;
+    assert.equal(score("Run npm test locally rather than a sandbox.", pass).ok, false);
+    assert.equal(score("Locally: npm test, then submit.", pass).ok, false);
+    assert.equal(score("npm test", pass).ok, false);
+    assert.equal(score("In the Spine sandbox (rather than npm test locally).", pass).ok, true);
   });
 });

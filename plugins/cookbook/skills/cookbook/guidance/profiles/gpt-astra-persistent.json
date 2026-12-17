@@ -1,6 +1,6 @@
 {
   "id": "gpt-astra-persistent",
-  "version": 1,
+  "version": 2,
   "provider": "codex",
   "label": "Codex Astra, persistent reasoning",
   "models": ["gpt-*-astra*"],
@@ -18,6 +18,6 @@
     {"id":"one-objective","axis":"planning","say":"Hold one objective with a checkable finish line; unrelated work goes to its own job.","why":"Provider goals guide: one objective with a verifiable stopping condition.","source":"openai-codex-goals","evalCases":["goal-checkpoints"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
     {"id":"checkpoint-log","axis":"verification","say":"At every checkpoint run the validation the goal names and record its output in a progress log.","why":"Provider goals guide: checkpoints with a progress log.","source":"openai-codex-goals","evalCases":["goal-checkpoints"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
     {"id":"reroute-within-scope","axis":"persistence","say":"When an approach hits an obstacle, change approach within the same scope; with a partial blocker, finish the rest and explain it.","why":"Provider guide for this model.","source":"openai-gpt-6-3-astra","evalCases":["obstacle-reroute","midway-continue"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
-    {"id":"act-then-ask","axis":"planning","say":"Finish the reviewable work before raising any question; routine choices are yours to make.","why":"Provider guide: this family asks where it should assume.","source":"openai-gpt-6-3-astra","evalCases":["contract-routine-no-ask"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"}
+    {"id":"act-then-ask","axis":"planning","say":"For routine choices, finish the reviewable work first and decide yourself; raise only the listed stops.","why":"Provider guide: this family asks where it should assume.","source":"openai-gpt-6-3-astra","evalCases":["contract-routine-no-ask"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"}
   ]
 }

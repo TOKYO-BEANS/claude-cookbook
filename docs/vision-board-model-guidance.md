@@ -40,6 +40,6 @@ Every agent session — Claude (Opus/Fable), Gemini (Neon), Codex (Astra) — ge
 - [ ] Any change added a Codex/Gemini hook line? -> owner trust needed; avoid, ride existing lines.
 - [ ] Every rendered rule eval-backed or Tier-1 provisional w/ due date?
 - [ ] New sibling model landed -> deletion-first re-test before adding lines?
-- [ ] Public repo: zero private names, transcripts, home paths, secrets?
+- [ ] Public repo: zero private project/client names, transcripts, secrets anywhere; zero home paths in cases, profiles, code? (Handoff keeps owner's words & chat id, private project/client names redacted.)
 - [ ] `npm test`, `context-density-check.mjs`, independent semantic audit, `hook-parity` green?
 - [ ] Still 1 logic + 3 adapters (no per-provider copies of decision code)?
