@@ -25,7 +25,7 @@ Owner's words (Inbox chat "Wix MCP sign-in required", f14b7a64-0b87-429e-97f7-25
 **Outstanding.**
 - machine-setup should drop the dead `CTX_REPLACE_TRIGGER_BYTES` line from `~/.claude/settings.json`. It is harmless, so this is low priority.
 - Repos with a live site may add a `Live probe:` line to their CLAUDE.md. None declares one yet.
-- Optional (owner yes needed): a line in global `~/.claude/CLAUDE.md` saying "a message after settle cancels it: answer it, then settle again as the last call". It is proposed in the job's reply, not applied.
+- Done (owner decision, 17 Dec 2026, chat "settle guard + catch-up" in claude-cookbook): asked "Should I add this line to your global rules (~/.claude/CLAUDE.md): 'A message after settle cancels it: answer it, then settle again as the last step'?" The owner chose "Add the line (Recommended)". The line was added under "Sidebar is owner's list". Before and after copies: `~/.local/share/claude-cookbook/agent-changes/2026-12-17/global-settle-rule-1228/`. Undo: copy the before file back over `~/.claude/CLAUDE.md`.
 
 **Dead ends.**
 - An exemption for T3 tools inside context-mode does not exist in 2.2.7. Only `Read` with `offset`/`limit` is exempt.
