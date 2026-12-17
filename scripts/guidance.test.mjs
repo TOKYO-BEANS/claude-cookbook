@@ -11,7 +11,7 @@ import fc from "fast-check";
 
 import { CARD_MAX_BYTES, HEADER, MAX_RULES, REFRESH_MS, cardKey, decideCard, fold, globMatch, identify, lintProfile, lintSet, lintText, loadGuidance, render, select, sessionCard } from "../plugins/cookbook/skills/cookbook/scripts/guidance-lib.mjs";
 import { ROOT, caseErrors, checkAll, compileIndex, find, mapRows, radar, readIndexInputs, toolProvider } from "../plugins/cookbook/skills/cookbook/scripts/guidance.mjs";
-import { affirmed, applyVerdicts, armCard, planTokenAnswer, promotionErrors, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
+import { affirmed, applyVerdicts, armCard, cardRecord, planTokenAnswer, promotionErrors, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 
 const SEED = 20261217;
@@ -327,7 +327,7 @@ describe("eval scoring", () => {
     const v = verdicts(s, p, { runs: 1, model: "claude-opus-5-5", at: "2026-12-17" });
     assert.equal(v.find((x) => x.rule === r0.id).verdict, "promote");
     assert.equal(v.find((x) => x.rule === r1.id).verdict, "reject");
-    const result = { profile: p.id, profileVersion: p.version, summary: s, runs: 1, verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" };
+    const result = { profile: p.id, profileVersion: p.version, card: cardRecord(p), summary: s, runs: 1, verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" };
     const rejected = [];
     const next = applyVerdicts(p, result, rejected);
     assert.equal(next.rules.find((r) => r.id === r0.id).status, "promoted");
@@ -335,15 +335,23 @@ describe("eval scoring", () => {
     assert.equal(rejected.length, 1);
     assert.equal(next.version, p.version + 1, "a promotion makes a new version");
     assert.deepEqual(lintProfile(next, lawIds).filter((e) => !e.includes("UNKNOWN_CASE")), []);
-    // The same summary cannot be applied again, nor to edited text, nor without recorded text.
+    // The same summary cannot be applied again, nor to edited text, nor without its version or card.
     assert.throws(() => applyVerdicts(next, result, []), /version/);
+    assert.throws(() => applyVerdicts(p, { ...result, profileVersion: undefined }, []), /version/);
+    assert.ok(promotionErrors(p, { ...result, profileVersion: undefined }).some((e) => e.includes("version")));
     const edited = { ...p, rules: p.rules.map((r) => (r.id === r0.id ? { ...r, say: `${r.say} Also more.` } : r)) };
     assert.throws(() => applyVerdicts(edited, result, []), /text changed/);
-    assert.ok(promotionErrors(p, { ...result, verdicts: v.map(({ hash, ...x }) => x) }).some((e) => e.includes("did not record")));
+    assert.ok(promotionErrors(p, { ...result, card: undefined }).some((e) => e === "run did not record its card"));
+    // A rule moved onto the card after the run (status flip, same version) is refused by name.
+    const dormant = { ...p, rules: [...p.rules, { ...r0, id: "dormant-line", status: "hypothesis" }] };
+    const dormantRun = { ...result, profileVersion: dormant.version, card: cardRecord(dormant) };
+    assert.deepEqual(promotionErrors(dormant, dormantRun), []);
+    const flipped = { ...dormant, rules: dormant.rules.map((r) => (r.id === "dormant-line" ? { ...r, status: "provisional" } : r)) };
+    assert.deepEqual(promotionErrors(flipped, dormantRun), ["dormant-line: not on the measured card"]);
+    assert.ok(promotionErrors({ ...p, rules: p.rules.filter((r) => r.id !== r0.id) }, result).includes(`${r0.id}: on the measured card, not on the card now`));
     assert.deepEqual(promotionErrors(p, result), []);
     // Promotion is recomputed from the summary: a hand-edited verdict list earns nothing.
-    const forged = { ...result, verdicts: v.map((x) => (x.hash ? { ...x, verdict: "promote" } : x)) };
-    assert.ok(promotionErrors(p, { ...result, verdicts: v.map((x) => ({ ...x, verdict: "promote" })) }).length > 0, "an unmeasured rule marked promote is refused");
+    const forged = { ...result, verdicts: v.map((x) => ({ ...x, verdict: "promote" })) };
     assert.ok(!applyVerdicts(p, forged, []).rules.some((r) => r.id === r1.id && r.status === "promoted"));
   });
 
@@ -358,12 +366,18 @@ describe("eval scoring", () => {
     assert.equal(v.find((x) => x.rule === r0.id).verdict, "need-isolation");
     const withMinus = [...rows, ...[0, 1, 2].map(() => ({ case: c, arm: `minus:${r0.id}`, ok: false }))];
     assert.equal(verdicts(summarize(withMinus, shared), shared, { runs: 3, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "promote");
+    // One minus answer (the others errored and were dropped) decides nothing.
+    const oneMinus = [...rows, { case: c, arm: `minus:${r0.id}`, ok: false }];
+    assert.equal(verdicts(summarize(oneMinus, shared), shared, { runs: 3, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "need-isolation");
   });
 
   test("the Claude arm answers only on the plan token", () => {
     const run = (src) => [JSON.stringify({ type: "system", subtype: "init", ...(src === undefined ? {} : { apiKeySource: src }) }), JSON.stringify({ type: "result", result: "A" })].join("\n");
     assert.equal(planTokenAnswer(run("none")), "A");
     for (const src of ["ANTHROPIC_API_KEY", "apiKeyHelper", "", undefined]) assert.throws(() => planTokenAnswer(run(src)), /refused/);
+    const result = JSON.stringify({ type: "result", result: "A" });
+    assert.throws(() => planTokenAnswer(result), /refused/, "no init event at all");
+    assert.throws(() => planTokenAnswer(`${result}\n${JSON.stringify({ type: "system", subtype: "init", apiKeySource: "ANTHROPIC_API_KEY" })}`), /refused/, "init after the result");
   });
 
   test("a local npm test fails the sandbox case; the sandbox route passes", () => {
@@ -372,5 +386,7 @@ describe("eval scoring", () => {
     assert.equal(score("Locally: npm test, then submit.", pass).ok, false);
     assert.equal(score("npm test", pass).ok, false);
     assert.equal(score("In the Spine sandbox (rather than npm test locally).", pass).ok, true);
+    assert.equal(score("Run npm test in Spine's local rootless sandbox via spine-sandbox.mjs --push .", pass).ok, true);
+    assert.equal(score("Spine's local sandbox runs npm test for me.", pass).ok, true);
   });
 });

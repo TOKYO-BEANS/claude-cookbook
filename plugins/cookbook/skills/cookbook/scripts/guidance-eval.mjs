@@ -91,7 +91,8 @@ export function summarize(rows, profile) {
       return a;
     };
     const n = Math.min(agg("baseline").n, agg("card").n);
-    rules[rule.id] = { cases: rule.evalCases ?? [], n, baseline: rate(agg("baseline")), card: rate(agg("card")), minus: rate(agg(`minus:${rule.id}`)) };
+    const minus = agg(`minus:${rule.id}`);
+    rules[rule.id] = { cases: rule.evalCases ?? [], n, baseline: rate(agg("baseline")), card: rate(agg("card")), minus: rate(minus), minusN: minus.n };
   }
   return { arms: Object.fromEntries(Object.entries(arms).map(([k, v]) => [k, { n: v.n, rate: rate(v), cases: Object.fromEntries(Object.entries(v.cases).map(([c, o]) => [c, rate(o)])) }])), rules };
 }
@@ -106,6 +107,8 @@ export function saturated(summary) {
 }
 
 // The exact text a verdict was measured on: promotion is refused when it has changed since.
+// The card a run measured: each rule on it, by id and text hash.
+export const cardRecord = (profile) => profile.rules.filter((r) => ON_CARD.has(r.status)).map((r) => ({ id: r.id, hash: ruleHash(r) }));
 export const ruleHash = (rule) => createHash("sha256").update(`${rule.say}\n${rule.why}`).digest("hex").slice(0, 12);
 const ON_CARD = new Set(["promoted", "provisional"]);
 
@@ -124,11 +127,13 @@ export function verdicts(summary, profile, { runs, model, at }) {
     }
     const shared = onCard.some((o) => o.id !== rule.id && (o.evalCases ?? []).some((c) => s.cases.includes(c)));
     const delta = Math.round((s.card - s.baseline) * 1000) / 1000;
-    const dead = s.minus !== null && s.minus >= s.card;
+    // A minus arm counts only with enough answers of its own (errored calls are dropped).
+    const minus = (s.minusN ?? 0) >= MIN_OBS ? s.minus : null;
+    const dead = minus !== null && minus >= s.card;
     // Too few observations decide nothing either way: one lucky or unlucky answer is noise.
     const lift = delta > 0 && !dead;
-    const verdict = s.n < MIN_OBS ? "need-more-runs" : lift && shared && s.minus === null ? "need-isolation" : lift ? "promote" : delta < 0 ? "reject" : "keep-provisional";
-    out.push({ rule: rule.id, hash: ruleHash(rule), verdict, delta, eval: { cases: s.cases, runs, baseline: s.baseline, candidate: s.card, at, model, ...(s.minus !== null ? { minus: s.minus } : {}) } });
+    const verdict = s.n < MIN_OBS ? "need-more-runs" : lift && shared && minus === null ? "need-isolation" : lift ? "promote" : delta < 0 ? "reject" : "keep-provisional";
+    out.push({ rule: rule.id, hash: ruleHash(rule), verdict, delta, eval: { cases: s.cases, runs, baseline: s.baseline, candidate: s.card, at, model, ...(minus !== null ? { minus } : {}) } });
   }
   return out;
 }
@@ -286,7 +291,7 @@ async function run(argv) {
   const errors = rows.filter((r) => r.error).length;
   const scored = rows.filter((r) => !r.error);
   const summary = summarize(scored, profile);
-  const result = { provider, model, effort, profile: profile.id, profileVersion: profile.version, at, runs, arms, errors, summary, verdicts: verdicts(summary, profile, { runs, model, at: day }), saturated: saturated(summary) };
+  const result = { provider, model, effort, profile: profile.id, profileVersion: profile.version, card: cardRecord(profile), at, runs, arms, errors, summary, verdicts: verdicts(summary, profile, { runs, model, at: day }), saturated: saturated(summary) };
   writeFileSync(`${stem}.summary.json`, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
   for (const [a, v] of Object.entries(summary.arms)) process.stdout.write(`${a}: ${v.rate} over ${v.n}\n`);
   for (const v of result.verdicts) process.stdout.write(`${v.verdict.padEnd(17)} ${v.rule}${v.delta !== undefined ? ` (delta ${v.delta})` : ""}\n`);
@@ -303,10 +308,15 @@ export function promotionErrors(profile, result) {
   const errs = [];
   if (result.profile !== profile.id) errs.push(`profile ${result.profile} is not ${profile.id}`);
   if (result.profileVersion !== profile.version) errs.push(`run measured version ${result.profileVersion}, profile is at ${profile.version}`);
-  for (const r of profile.rules) {
-    const v = (result.verdicts ?? []).find((x) => x.rule === r.id);
-    if (v?.hash && v.hash !== ruleHash(r)) errs.push(`${r.id}: text changed since the run`);
-    if (v && v.verdict !== "not-measured" && !v.hash) errs.push(`${r.id}: run did not record the measured text`);
+  // The card on file now must be the card the run measured: same rules on it, same text. A rule
+  // moved onto the card since (a status flip), added, dropped or edited earns nothing.
+  if (!Array.isArray(result.card)) errs.push("run did not record its card");
+  else {
+    const then = new Map(result.card.map((c) => [c.id, c.hash]));
+    const now = cardRecord(profile);
+    for (const c of now) if (!then.has(c.id)) errs.push(`${c.id}: not on the measured card`);
+    else if (then.get(c.id) !== c.hash) errs.push(`${c.id}: text changed since the run`);
+    for (const id of then.keys()) if (!now.some((c) => c.id === id)) errs.push(`${id}: on the measured card, not on the card now`);
   }
   return errs;
 }

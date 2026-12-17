@@ -35,6 +35,8 @@ Job: Inbox ask of 17 December 2026 ("how can possibly '1' rule … be fitted per
   - The sandbox case's `npm test` pattern only caught a bare `npm test` line; it now catches local runs. The case file states the i and m flags.
   - Tests: the disguise property checks the word's own class (not only "some code"), counts only disguises actually applied, and covers the review's synonyms, the label, the plan-token guard (`planTokenAnswer`), the digest radar section (`withRadar`), promotion binding and the case pattern.
   - Answered, not changed: the handoff keeps the chat id and the owner's own words, which the global handoff rule requires; the vision board's public-safety check now names that.
+  - Verification of that follow-up, `chg_3325308b09fa` (landed, mirror synced): Spine sandbox 1,205 tests, 1,203 pass, 0 fail, 2 skipped; the run before failed 1 test, because the new "measured text" guard also refused the forged-verdicts test's unmeasured rules (test corrected). `guidance.mjs check` clean; Atlas Guard built-in analyzers 0 findings; semantic audit of the recipe and vision board: 1 medium and 2 low, all fixed.
+- Its AI review left 3 medium and 4 low findings, all fixed in a second follow-up: the sandbox case no longer counts "local rootless sandbox" as a local run; promotion now needs the card on file to be exactly the card the run measured (rules on it and their text hashes), so a status flip after the run earns nothing; a minus arm counts only with 3 or more answers of its own; and tests now cover a missing init event, an init event after the result, a summary without `profileVersion` or card, and the refusal by name.
 
 ## Outstanding
 
