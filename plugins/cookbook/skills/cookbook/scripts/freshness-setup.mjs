@@ -14,7 +14,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
 import { marketplace } from "./freshness.mjs";
@@ -249,34 +249,51 @@ function runGit(cwd, args, timeout = 60_000) {
   return { ok: r.status === 0, out: String(r.stdout ?? "").trim() };
 }
 
-// Locate the `claude` CLI: check standard user/system install paths first (hooks run with a short
-// PATH), then fall back to PATH so server installs (e.g. ~/.local/lib/t3cli/node_modules/.bin) work.
-export function findClaude({ home = homedir(), path = process.env.PATH ?? "" } = {}) {
+const realOrResolve = (p) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
+const insideDir = (child, parent) => child === parent || child.startsWith(parent.endsWith(sep) ? parent : `${parent}${sep}`);
+
+// Locate the `claude` CLI: check trusted fixed install paths first (hooks run with a short PATH),
+// then absolute PATH entries outside the current working directory and marketplace clone so an
+// untrusted checkout on PATH can never hijack `sync`.
+export function findClaude({ home = homedir(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd() } = {}) {
   const seen = new Set();
-  const candidates = [
-    join(home, ".local", "bin", "claude"),
-    join(home, ".local", "lib", "t3cli", "node_modules", ".bin", "claude"),
-    "/usr/local/bin/claude",
-    "/usr/bin/claude",
-    ...String(path).split(delimiter).filter(Boolean).map((d) => join(d, "claude")),
-  ];
-  for (const p of candidates) {
-    if (seen.has(p)) continue;
+  const trusted = Array.isArray(fixed) ? fixed : [join(home, ".local", "bin", "claude"), join(home, ".local", "lib", "t3cli", "node_modules", ".bin", "claude"), "/usr/local/bin/claude", "/usr/bin/claude"];
+  const fromPath = String(path)
+    .split(delimiter)
+    .filter((d) => d && isAbsolute(d))
+    .map((d) => join(d, "claude"));
+  const cwdReal = cwd ? realOrResolve(cwd) : "";
+  const marketReal = realOrResolve(marketplace(home));
+  const check = (p, verifyOutside) => {
+    if (!p || !isAbsolute(p) || seen.has(p)) return false;
     seen.add(p);
     try {
       const st = statSync(p);
-      if (st.isFile() && (st.mode & 0o111) !== 0) return p;
+      if (!st.isFile() || (st.mode & 0o111) === 0) return false;
+      if (verifyOutside) {
+        const real = realOrResolve(p);
+        if ((cwdReal && insideDir(real, cwdReal)) || insideDir(real, marketReal)) return false;
+      }
+      return true;
     } catch {
-      // try next candidate
+      return false;
     }
-  }
+  };
+  for (const p of trusted) if (check(p, false)) return p;
+  for (const p of fromPath) if (check(p, true)) return p;
   return "";
 }
 
 // Fast-forward the marketplace clone to the landed head and update Claude Code's plugin
 // (recipes/plugin-version.md). Never `claude plugin marketplace update`: it resets the clone to
 // GitHub's frozen main. { ok, lines }.
-export function sync({ home = homedir(), path = process.env.PATH ?? "", git = runGit, claude, exec = spawnSync } = {}) {
+export function sync({ home = homedir(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd(), git = runGit, claude, exec = spawnSync } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return { ok: false, lines: [`Cookbook clone: none at ${dir}; nothing to sync.`] };
   const before = git(dir, ["rev-parse", "HEAD"]).out;
@@ -285,7 +302,7 @@ export function sync({ home = homedir(), path = process.env.PATH ?? "", git = ru
   const after = git(dir, ["rev-parse", "HEAD"]).out;
   const lines = [before === after ? `Cookbook clone: already at the landed head ${after.slice(0, 12)}.` : `Cookbook clone: ${before.slice(0, 12)} -> ${after.slice(0, 12)} (Codex and Gemini read it from now on).`];
   const run = claude ?? ((args) => {
-    const bin = findClaude({ home, path });
+    const bin = findClaude({ home, path, fixed, cwd });
     if (!bin) return { ok: false, missing: true };
     const r = exec(bin, args, { encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: r.status === 0 };

@@ -356,7 +356,7 @@ export function ownSessionOf(input, provider) {
   if (provider === "gemini") return str(input.conversationId) || str(input.rootConversationId);
   const sid = str(input.session_id);
   if (!sid) return "";
-  const aid = str(input.agent_id);
+  const aid = str(input.agent_id) || (str(input.hook_event_name) === "SubagentStart" ? str(input.subagent_id) || "subagent" : "");
   return aid ? `${sid}:${aid}` : sid;
 }
 
@@ -372,8 +372,8 @@ export function normalize(input, provider) {
     const cwd = str(input.cwd) || str(Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : "");
     const base = { ...none, session: root || own, cwd, sub: Boolean(root) && root !== own };
     const event = str(input.hookEventName);
-    // PreInvocation fires before every model call in a turn; only invocation 0 (turn start) acts.
-    if (event === "SessionStart" || (event === "PreInvocation" && !(typeof input.invocationNum === "number" && input.invocationNum > 0))) return { ...base, kind: "start" };
+    // PreInvocation fires before every model call in a turn; strictly invocation 0 (turn start) acts.
+    if (event === "SessionStart" || (event === "PreInvocation" && input.invocationNum === 0)) return { ...base, kind: "start" };
     if (event !== "PreToolUse" || !isObject(input.toolCall)) return base;
     const name = str(input.toolCall.name);
     const args = isObject(input.toolCall.args) ? input.toolCall.args : {};
@@ -385,9 +385,9 @@ export function normalize(input, provider) {
     return base;
   }
   const cwd = str(input.cwd);
-  const base = { ...none, session: str(input.session_id), cwd, sub: Boolean(input.agent_id) };
   const event = str(input.hook_event_name);
-  if (event === "UserPromptSubmit" || event === "SessionStart") return { ...base, kind: "start" };
+  const base = { ...none, session: str(input.session_id), cwd, sub: Boolean(input.agent_id) || event === "SubagentStart" };
+  if (event === "UserPromptSubmit" || event === "SessionStart" || event === "SubagentStart") return { ...base, kind: "start" };
   if (event !== "PreToolUse") return base;
   const tool = str(input.tool_name);
   const ti = isObject(input.tool_input) ? input.tool_input : {};
@@ -518,6 +518,6 @@ export function render(provider, event, { deny, context }) {
     // context on (recipes/learning-loop.md). Codex takes a denial without it.
     return { hookSpecificOutput: provider === "claude" ? { ...out, additionalContext: deny } : out };
   }
-  if (context && ["UserPromptSubmit", "SessionStart", "PreToolUse"].includes(event)) return { hookSpecificOutput: { hookEventName: event, additionalContext: context } };
+  if (context && ["UserPromptSubmit", "SessionStart", "SubagentStart", "PreToolUse"].includes(event)) return { hookSpecificOutput: { hookEventName: event, additionalContext: context } };
   return null;
 }

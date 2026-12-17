@@ -25,7 +25,7 @@
         "level": "hook",
         "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart and PreInvocation (turn start, invocationNum === 0) note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
       },
-      "sha256": "f2032ab921ab9d13c8b52662cc0e4781c5783174ac7dea9eb8a6f152670d6fcf"
+      "sha256": "3de79ee2157366bf22ba6024ce4f036482428803dc0469310b3ecebabdcec533"
     },
     {
       "id": "codex-start-gate",
@@ -268,7 +268,7 @@
       ],
       "claude": {
         "level": "hook",
-        "how": "Rides hooks/freshness-gate.mjs on UserPromptSubmit (plugin hooks.json); one logic (`guidance-lib.mjs` `sessionCard`), tracked per own conversation id (`card-<hash>.json`)."
+        "how": "Rides hooks/freshness-gate.mjs on UserPromptSubmit (main and delegated sessions) and SubagentStart (in-process subagents) in plugin hooks.json; one logic (`guidance-lib.mjs` `sessionCard`), tracked per own conversation id (`card-<hash>.json`)."
       },
       "codex": {
         "level": "instruction",

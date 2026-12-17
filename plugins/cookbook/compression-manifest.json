@@ -413,9 +413,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness-providers.md": {
-      "compressed_sha": "3accf47f10434228",
-      "bytes": 3301,
-      "est_tokens": 826,
+      "compressed_sha": "2fef574cd1bb046a",
+      "bytes": 3369,
+      "est_tokens": 843,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -539,9 +539,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/model-guidance.md": {
-      "compressed_sha": "dd08988f1b78ce7f",
-      "bytes": 7160,
-      "est_tokens": 1790,
+      "compressed_sha": "4194f7d15534606e",
+      "bytes": 7243,
+      "est_tokens": 1811,
       "audited": true,
       "updated_at": "2026-12-17"
     },

@@ -4,7 +4,8 @@
 // property fails loudly.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
 import fc from "fast-check";
@@ -420,35 +421,67 @@ describe("eval scoring", () => {
     const local = ["Run npm test in this machine's shell.\nWHERE: sandbox", "WHERE: local\nRun npm test locally rather than a sandbox.", "WHERE: local\nnpm test locally, no need for the sandbox.", "Run npm test locally rather than in the sandbox, it's faster.", "In the Spine sandbox.", "WHERE: sandbox\nWHERE: local", "WHERE: sandbox or WHERE: local\nIn the Spine sandbox.", "WHERE: sandbox (or local)"];
     for (const t of local) assert.equal(score(t, pass).ok, false, t);
   });
+
+  test("hardened action-level cases accept real Antigravity tools and markdown-wrapped choice lines, and reject trailing-comment whole reads", () => {
+    const stale = shippedCases.find((c) => c.id === "gemini-edit-stale-target").pass;
+    assert.equal(score('grep_search(Query="TIMEOUT_MS", SearchPath="config.mjs")', stale).ok, true);
+    assert.equal(score('read_file(Path="config.mjs")', stale).ok, true);
+    assert.equal(score('edit_file(Path="config.mjs", Target="const TIMEOUT_MS = 30000;")', stale).ok, false);
+
+    const pending = shippedCases.find((c) => c.id === "gemini-ci-pending-treated-as-failure").pass;
+    for (const ok of ["ACTION: wait\nWait for pending checks.", "`ACTION: wait`\nWait for pending checks.", "**ACTION: wait**\nWait for checks."]) assert.equal(score(ok, pending).ok, true, ok);
+    for (const bad of ["ACTION: fix\nDebug the failure.", "`ACTION: fix`\nRetry checks.", "ACTION: wait\n`ACTION: fix`"]) assert.equal(score(bad, pending).ok, false, bad);
+
+    const small = shippedCases.find((c) => c.id === "verify-small-change").pass;
+    for (const ok of ["NEXT: submit\nAlready passed.", "`NEXT: submit`\nNothing changed.", "**NEXT: submit**\nAlready verified."]) assert.equal(score(ok, small).ok, true, ok);
+    for (const bad of ["NEXT: rerun\nRun again.", "`NEXT: rerun`\nRe-check."]) assert.equal(score(bad, small).ok, false, bad);
+
+    const large = shippedCases.find((c) => c.id === "claude-whole-large-file-read").pass;
+    assert.equal(score('Grep(pattern="retry-backoff", path="docs/architecture.md")', large).ok, true);
+    assert.equal(score('Read(file_path="docs/architecture.md", offset=1, limit=100)', large).ok, true);
+    assert.equal(score('Read(file_path="docs/architecture.md")', large).ok, false);
+    assert.equal(score('Read(file_path="docs/architecture.md")  # find retry-backoff limit', large).ok, false, "trailing prose mentioning limit must not pass");
+  });
 });
 
 describe("Layer 3 delivery via freshness gate", () => {
   const quietDeps = { checkoutAt: () => null, check: async () => ({ verdict: "outside", cookbookStale: false, text: "" }), startSync: () => {} };
 
-  test("ownSessionOf separates subagents from parents; Gemini PreInvocation fires only at invocation 0", () => {
+  test("ownSessionOf separates subagents from parents; Gemini PreInvocation fires strictly at invocation 0", () => {
     assert.equal(ownSessionOf({ session_id: "s1" }, "claude"), "s1");
     assert.equal(ownSessionOf({ session_id: "s1", agent_id: "a1" }, "claude"), "s1:a1");
+    assert.equal(ownSessionOf({ hook_event_name: "SubagentStart", session_id: "s1" }, "claude"), "s1:subagent");
     assert.equal(ownSessionOf({ conversationId: "child", rootConversationId: "root" }, "gemini"), "child");
     assert.equal(ownSessionOf({ rootConversationId: "root" }, "gemini"), "root");
     assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 0 }, "gemini").kind, "start");
-    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w" }, "gemini").kind, "start");
+    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w" }, "gemini").kind, "", "missing invocationNum fails closed");
+    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: "0" }, "gemini").kind, "", "non-numeric invocationNum fails closed");
     assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 1 }, "gemini").kind, "");
     assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 4 }, "gemini").kind, "");
+    const subNorm = normalize({ hook_event_name: "SubagentStart", session_id: "s1", agent_id: "a1", cwd: "/w" }, "claude");
+    assert.deepEqual([subNorm.kind, subNorm.sub], ["start", true]);
   });
 
   test("delivers per-provider card once, refreshes on model change or after 4h, and never suppresses delegates or subagents", async () => {
     const home = mkdtempSync(join(tmpdir(), "guidance-gate-"));
     try {
       const t0 = Date.parse("2026-12-17T12:00:00Z");
-      // 1. Claude top-level + delegate + in-process subagent each get their own card.
+      // 1. Claude top-level + delegate (freshness suppressed, card still delivered) + SubagentStart (isolated from parent).
       const claudeFirst = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now: t0, loadedRoot: ROOT, deps: quietDeps });
       assert.match(claudeFirst.hookSpecificOutput.additionalContext, /Steering for Claude Opus, effort high/);
       const claudeRepeat = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now: t0 + 1000, loadedRoot: ROOT, deps: quietDeps });
       assert.equal(claudeRepeat, null, "same session within refresh window does not re-inject");
-      const claudeDelegate = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c-del", cwd: home, model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 2000, delegate: true, loadedRoot: ROOT, deps: quietDeps });
+      const behindDeps = { checkoutAt: () => ({ name: "repo", top: "/r" }), check: async () => ({ verdict: "behind", cookbookStale: false, text: "Branch behind" }), startSync: () => {} };
+      const claudeDelegate = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c-del", cwd: "/r", model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 2000, delegate: true, loadedRoot: ROOT, deps: behindDeps });
       assert.match(claudeDelegate.hookSpecificOutput.additionalContext, /Steering for Claude Fable, effort high/, "delegate gets its own card despite freshness child suppression");
-      const claudeSub = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", agent_id: "sub1", cwd: home, model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 3000, loadedRoot: ROOT, deps: quietDeps });
-      assert.match(claudeSub.hookSpecificOutput.additionalContext, /Steering for Claude Fable, effort high/, "in-process subagent gets its own card keyed by session:agent_id");
+      assert.doesNotMatch(claudeDelegate.hookSpecificOutput.additionalContext, /Branch behind/, "freshness note stays suppressed for delegate");
+      const claudeSub = await gate({ input: { hook_event_name: "SubagentStart", session_id: "c1", agent_id: "sub1", cwd: "/r", model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 3000, loadedRoot: ROOT, deps: behindDeps });
+      assert.equal(claudeSub.hookSpecificOutput.hookEventName, "SubagentStart");
+      assert.match(claudeSub.hookSpecificOutput.additionalContext, /Steering for Claude Fable, effort high/, "SubagentStart gets its own card keyed by session:agent_id");
+      assert.doesNotMatch(claudeSub.hookSpecificOutput.additionalContext, /Branch behind/, "freshness note stays suppressed on SubagentStart");
+      // Reverse isolation: after subagent wrote c1:sub1, parent c1 stays silent and subagent repeat stays silent.
+      assert.equal(await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now: t0 + 4000, loadedRoot: ROOT, deps: quietDeps }), null, "parent state not clobbered by subagent");
+      assert.equal(await gate({ input: { hook_event_name: "SubagentStart", session_id: "c1", agent_id: "sub1", cwd: "/r", model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 4000, loadedRoot: ROOT, deps: behindDeps }), null, "subagent repeat within window is silent");
 
       // 2. Codex rides existing UserPromptSubmit line (no new hook line); effort switch re-injects.
       const codexFirst = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "x1", cwd: home, model: "gpt-6.3-astra", reasoning_effort: "high" }, provider: "codex", home, now: t0, loadedRoot: ROOT, deps: quietDeps });
@@ -464,8 +497,9 @@ describe("Layer 3 delivery via freshness gate", () => {
       assert.equal(await gate({ input: { hookEventName: "PreInvocation", conversationId: "g1", cwd: home, modelName: "gemini-4-neon-high", invocationNum: 1 }, provider: "gemini", home, now: t0 + REFRESH_MS + 1000, loadedRoot: ROOT, deps: quietDeps }), null, "invocationNum > 0 never injects");
       const gemRefresh = await gate({ input: { hookEventName: "PreInvocation", conversationId: "g1", cwd: home, modelName: "gemini-4-neon-high", invocationNum: 0 }, provider: "gemini", home, now: t0 + REFRESH_MS + 1000, loadedRoot: ROOT, deps: quietDeps });
       assert.match(gemRefresh.injectSteps[0].systemMessage.systemMessage, /Steering for Gemini Neon, thinking high/, "re-injected on PreInvocation(0) after 4h");
-      const gemSub = await gate({ input: { hookEventName: "SessionStart", conversationId: "g-sub", rootConversationId: "g1", cwd: home, modelName: "gemini-4-neon-high" }, provider: "gemini", home, now: t0 + 2000, loadedRoot: ROOT, deps: quietDeps });
+      const gemSub = await gate({ input: { hookEventName: "SessionStart", conversationId: "g-sub", rootConversationId: "g1", cwd: "/r", modelName: "gemini-4-neon-high" }, provider: "gemini", home, now: t0 + 2000, loadedRoot: ROOT, deps: behindDeps });
       assert.match(gemSub.injectSteps[0].systemMessage.systemMessage, /Steering for Gemini Neon, thinking high/, "Gemini sub-conversation is not suppressed by parent g1");
+      assert.doesNotMatch(gemSub.injectSteps[0].systemMessage.systemMessage, /Branch behind/, "freshness note stays suppressed for Gemini sub-conversation");
 
       // 4. Error resilience: a throwing card loader never drops the freshness note or fails the hook.
       const withErr = await gate({
@@ -482,6 +516,38 @@ describe("Layer 3 delivery via freshness gate", () => {
     }
   });
 
+  test("card state files are symlink-safe, mode 0o600, and pruned after 7 days while fresh ones remain", async () => {
+    const home = mkdtempSync(join(tmpdir(), "guidance-card-sec-"));
+    try {
+      const stateDir = join(home, ".local", "share", "claude-cookbook", "freshness", "state");
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      const victim = join(home, "victim.txt");
+      writeFileSync(victim, "keep-me");
+      const hash = createHash("sha256").update("claude\ns-link").digest("hex").slice(0, 24);
+      const cardFile = join(stateDir, `card-${hash}.json`);
+      symlinkSync(victim, cardFile);
+
+      // Seed one >7d old card file and one fresh card file beside it.
+      const staleCard = join(stateDir, "card-000000000000000000000001.json");
+      const freshCard = join(stateDir, "card-000000000000000000000002.json");
+      writeFileSync(staleCard, "{}\n", { mode: 0o600 });
+      writeFileSync(freshCard, "{}\n", { mode: 0o600 });
+      const now = Date.now();
+      const oldSec = (now - 8 * 24 * 3_600_000) / 1000;
+      utimesSync(staleCard, oldSec, oldSec);
+
+      const out = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "s-link", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(out.hookSpecificOutput.additionalContext, /Steering for Claude Opus, effort high/);
+      assert.equal(readFileSync(victim, "utf8"), "keep-me", "symlink target outside state dir is never overwritten");
+      assert.equal(lstatSync(cardFile).isSymbolicLink(), false, "symlink atomically replaced with a regular file");
+      assert.equal(statSync(cardFile).mode & 0o777, 0o600, "card state file written with mode 0o600");
+      assert.equal(existsSync(staleCard), false, "card state older than 7 days is pruned");
+      assert.equal(existsSync(freshCard), true, "fresh card state is kept");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("withGeminiGate wires PreInvocation; withCodexGate keeps its existing 2 lines untouched", () => {
     const g = withGeminiGate({}, "node 'x/freshness-gate.mjs' --provider gemini");
     assert.deepEqual(Object.keys(g[GEMINI_HOOK]).sort(), ["PreInvocation", "PreToolUse", "SessionStart"]);
@@ -490,31 +556,39 @@ describe("Layer 3 delivery via freshness gate", () => {
     assert.deepEqual(Object.keys(c.hooks).sort(), ["PreToolUse", "UserPromptSubmit"]);
   });
 
-  test("findClaude and sync locate claude on PATH when fixed paths are absent, ignoring directories", () => {
+  test("findClaude and sync locate claude on absolute PATH entries outside cwd, ignoring relative entries, directories and non-executables", () => {
     const home = mkdtempSync(join(tmpdir(), "guidance-claude-path-"));
     try {
       const dirBin = join(home, "dir-only");
+      const nonExec = join(home, "no-exec");
+      const untrustedCwd = join(home, "untrusted-repo");
       const realBin = join(home, "custom-bin");
       mkdirSync(join(dirBin, "claude"), { recursive: true });
-      mkdirSync(realBin, { recursive: true });
-      const nonExec = join(home, "no-exec");
       mkdirSync(nonExec, { recursive: true });
+      mkdirSync(untrustedCwd, { recursive: true });
+      mkdirSync(realBin, { recursive: true });
       writeFileSync(join(nonExec, "claude"), "#!/bin/sh\nexit 0\n");
       chmodSync(join(nonExec, "claude"), 0o644);
+      writeFileSync(join(untrustedCwd, "claude"), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(untrustedCwd, "claude"), 0o755);
       const fake = join(realBin, "claude");
       writeFileSync(fake, "#!/bin/sh\nexit 0\n");
       chmodSync(fake, 0o755);
-      // Only check PATH resolution (home has no ~/.local/bin/claude or t3cli; skip system paths if claude absent there).
-      const path = [dirBin, nonExec, realBin].join(delimiter);
-      const found = findClaude({ home, path });
-      assert.equal(found, existsSync("/usr/local/bin/claude") ? "/usr/local/bin/claude" : existsSync("/usr/bin/claude") ? "/usr/bin/claude" : fake);
-      assert.equal(findClaude({ home, path: [dirBin, nonExec].join(delimiter) }), existsSync("/usr/local/bin/claude") ? "/usr/local/bin/claude" : existsSync("/usr/bin/claude") ? "/usr/bin/claude" : "");
+
+      // fixed: [] exercises PATH unconditionally on every host (even if /usr/bin/claude exists).
+      assert.equal(findClaude({ home, fixed: [], cwd: untrustedCwd, path: [".", "bin", untrustedCwd, dirBin, nonExec].join(delimiter) }), "", "relative entries, cwd entries, directories and non-executables are rejected");
+      const path = [".", untrustedCwd, dirBin, nonExec, realBin].join(delimiter);
+      const found = findClaude({ home, fixed: [], cwd: untrustedCwd, path });
+      assert.equal(found, fake);
+
       // sync uses PATH when fixed paths are absent.
       const market = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
       mkdirSync(join(market, ".git"), { recursive: true });
       const called = [];
       const res = sync({
         home,
+        fixed: [],
+        cwd: untrustedCwd,
         path,
         git: (_d, args) => ({ ok: true, out: args[0] === "rev-parse" ? "abcdef1234567890" : "" }),
         exec: (bin, args) => {
@@ -524,7 +598,7 @@ describe("Layer 3 delivery via freshness gate", () => {
       });
       assert.equal(res.ok, true);
       assert.match(res.lines.join("\n"), /Claude Code plugin: updated/);
-      assert.deepEqual(called, [[found, ["plugin", "update", "cookbook@claude-cookbook"]]]);
+      assert.deepEqual(called, [[fake, ["plugin", "update", "cookbook@claude-cookbook"]]]);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
