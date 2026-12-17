@@ -1,6 +1,6 @@
 {
   "about": "Provider parity of the plugin's hooks (recipes/provider-parity.md, scripts/hook-parity.mjs). Every hook file belongs to one rule; each rule says how it holds for claude, codex and gemini. Levels: hook (the provider's own hook), check (a script, test or Spine gate that runs whoever did the work), instruction (a written rule only: a gap), absent (nothing: a gap). A gap names what would close it; only the owner turns one into an accepted state (ownerApproved: date and words). After changing a hook file look at its three entries again, then `node scripts/hook-parity.mjs --update`.",
-  "maxGaps": 22,
+  "maxGaps": 20,
   "rules": [
     {
       "id": "freshness",
@@ -17,9 +17,8 @@
         "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit)."
       },
       "codex": {
-        "level": "instruction",
-        "how": "Wired, not yet proven: ~/.codex/hooks.json (written by `freshness-setup.mjs install`: UserPromptSubmit note, PreToolUse refusal on Bash and apply_patch) runs only once the hook is trusted in Codex, which `freshness-setup.mjs status` reports and an agent never records without the owner's yes for those exact entries (spine: the owner's yes of 17 December 2026; laptop: not installed yet). Until a real Codex session has shown the refusal: `codex-start-check.mjs` names `freshness.mjs check` as the next step on every yes, and Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR).",
-        "gap": "One real Codex session shows the refusal on a branch that is behind, on a PC where `freshness-setup.mjs status` says trusted and exits 0 (the owner's trust, per PC); then this entry becomes `hook`."
+        "level": "hook",
+        "how": "~/.codex/hooks.json (written by `freshness-setup.mjs install`): UserPromptSubmit note, PreToolUse refusal on Bash (Codex shell `exec_command` included) and apply_patch. Runs only where the owner trusted those exact entries in Codex (`freshness-setup.mjs status` exits 0; spine: owner yes of 17 December 2026; laptop: not installed yet). Proven 17 December 2026 on spine in a real Codex session (gpt-6.3-astra): apply_patch and `git commit` on a branch 3 commits behind were refused by the hook (evidence model-guidance-delivery-2026-12-17/codex-proof.md). Behind it: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
       },
       "gemini": {
         "level": "hook",
@@ -271,9 +270,8 @@
         "how": "Rides hooks/freshness-gate.mjs on UserPromptSubmit (main and delegated sessions) and SubagentStart (in-process subagents) in plugin hooks.json; one logic (`guidance-lib.mjs` `sessionCard`), tracked per own conversation id (`card-<hash>.json`)."
       },
       "codex": {
-        "level": "instruction",
-        "how": "Wired on the existing freshness UserPromptSubmit hook line in ~/.codex/hooks.json (no new Codex hook line, preserving owner /hooks trust), but counted as a gap until one real Codex session proves the freshness hook runs; until then `guidance.mjs card --thread` prints it.",
-        "gap": "One real Codex session shows the freshness/guidance UserPromptSubmit hook running on a PC where `freshness-setup.mjs status` exits 0 (same Codex proof as freshness.codex); then this entry becomes `hook`."
+        "level": "hook",
+        "how": "Rides the existing freshness UserPromptSubmit hook line in ~/.codex/hooks.json (no new Codex hook line, preserving owner /hooks trust); tracked per own session id (`card-<hash>.json`). Proven 17 December 2026 on spine in a real Codex session: the Codex Astra steering card arrived as hook-provenance `hooks.additional_context` ahead of the freshness note (evidence model-guidance-delivery-2026-12-17/codex-proof.md). Where Codex hooks are not trusted (laptop for now), `guidance.mjs card --thread` prints it."
       },
       "gemini": {
         "level": "hook",

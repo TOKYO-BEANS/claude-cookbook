@@ -13,12 +13,15 @@ test("every hook of the plugin says how its rule holds for Claude Code, Codex an
   const { errors, gaps } = audit(manifest, { hookFiles, read, commands });
   assert.deepEqual(errors, []);
   assert.equal(gaps.length, manifest.maxGaps);
-  // The freshness gate is the first rule on a hook of Claude Code and of Gemini. Codex is wired,
-  // but counted as a gap until the owner trusted its hook and a real Codex session showed the
-  // refusal: a hook nobody has seen run is not written down as enforced.
+  // The freshness gate holds on a hook of all three providers. Codex was counted as a gap until the
+  // owner trusted its hook and a real Codex session showed the refusal (17 December 2026, spine):
+  // a hook nobody has seen run is not written down as enforced. The per-model card rides the same
+  // Codex hook line, proven in the same run.
   const fresh = manifest.rules.find((r) => r.id === "freshness");
-  assert.deepEqual(PROVIDERS.map((p) => fresh[p].level), ["hook", "instruction", "hook"]);
-  assert.equal(isGap(fresh.codex), true);
+  assert.deepEqual(PROVIDERS.map((p) => fresh[p].level), ["hook", "hook", "hook"]);
+  assert.equal(isGap(fresh.codex), false);
+  const card = manifest.rules.find((r) => r.id === "model-guidance");
+  assert.deepEqual(PROVIDERS.map((p) => card[p].level), ["hook", "hook", "hook"]);
 });
 
 const read = (f) => Buffer.from(`body of ${f}`);

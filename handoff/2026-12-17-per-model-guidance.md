@@ -108,11 +108,12 @@ Follow-up chat: "Cookbook: deliver per-model guidance cards at session start" (`
 - Action-level evals (`guidance-eval.mjs run`, 4 hardened cases x 2 arms x 3 runs = 24 calls each, 0 errors):
   - Gemini 4 Neon high: baseline 1.0, card 1.0 (all 4 single-turn probes saturated; provisional rules stay provisional, `paths-from-listings` stays promoted).
   - Claude Opus 5.5 high: baseline 1.0, card 1.0 after fixing an over-broad bullet ban in `claude-long-reports` that contradicted `CLAUDE.md` (all 4 saturated; Opus rules stay provisional).
+- Verification of the second follow-up review Change, `chg_bcddedd3cbc0` (landed as `9d9d8ec26ac0`, mirror synced): Spine sandbox on `df1c894`: 1,240 tests, 1,238 pass, 0 fail; `hook-parity.mjs --update` clean at 22 gaps / 36 entries; Atlas Guard built-in analyzers on the 4 changed scripts: 0 findings; release-maintenance verified (`executionId: 2841`).
 - Full Spine sandbox suite (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`) and post-land `release-maintenance` log written to `~/.local/share/claude-cookbook/evidence/model-guidance-delivery-2026-12-17/release.md` (including `freshness-setup.mjs install` on spine to wire `PreInvocation`, `freshness-setup.mjs sync`, and plugin cache check).
 
 ## Outstanding
 
-- **Codex real-run proof & evals:** Codex 5-hour quota was 100% spent until 2026-12-17T18:11:15Z. Clears when a follow-up chat with Codex quota runs 1 real Codex session proving the existing `UserPromptSubmit`/`PreToolUse` freshness+guidance hook runs (turning both `freshness.codex` and `model-guidance.codex` to `hook` and lowering `maxGaps` by 2) and runs `guidance-eval.mjs run --provider codex`.
+- **Codex real-run proof & evals:** closed by the Codex proof entry below (17 December 2026).
 - **Laptop `freshness-setup.mjs install`:** needed once on the laptop to wire Gemini `PreInvocation` alongside `SessionStart`/`PreToolUse`.
 - **Multi-turn eval harness:** single-turn isolated action probes still saturate at 100% baseline for both Gemini 4 Neon high and Claude Opus 5.5 high; real-session failure modes appear under multi-turn context load, so promoting remaining provisional lines needs multi-turn replay or transcript-seeded probes.
 - **Stale Gemini gap wording in `parity.json` (audit low, out of scope):** the 10 unported Claude-only hook rules still carry the old Gemini gap phrase `"once a real T3 session of that provider has shown its hook events run"`, which is now proven; refresh when porting or touching those rules.
@@ -125,3 +126,39 @@ Follow-up chat: "Cookbook: deliver per-model guidance cards at session start" (`
 
 - Action-level eval logs and summaries: `~/.local/share/claude-cookbook/guidance/evals/2026-12-17/gemini-gemini-4-neon-high-161553.{jsonl,summary.json}` and `claude-claude-opus-5-5-high-161554.{jsonl,summary.json}`.
 - Post-land release-maintenance log: `~/.local/share/claude-cookbook/evidence/model-guidance-delivery-2026-12-17/release.md`.
+
+---
+
+# Codex proof of the freshness and guidance hooks, Codex evals (17 December 2026, Claude Opus 5.5 high)
+
+Chat "Cookbook: Codex freshness/guidance hook proof & Codex evals" (`mcp:launch:8b38dc110c3f0d8f3c8d2c9458a723da78104fb874aa5b1a6ad95623a16b5f02`), dispatched by the Gemini chat "Cookbook: deliver per-model guidance cards at session start" (`mcp:5731c8f2-a083-4d13-a0cb-3c4c27008a9b`) once Codex's 5-hour quota reset (`model-budget.mjs`: Codex session 0%, week 31%).
+
+## Owner decisions
+
+- None new. Uses the owner's 17 December 2026 Codex `/hooks` trust of the two existing `~/.codex/hooks.json` lines on spine (chat `mcp:launch:8b27c8dfe6dc5019ab20c4408c36ca727ee629472d8f56c13b20db709c269f2d`); those lines were not touched.
+
+## What changed
+
+- **Codex hooks proven on spine (3 real `codex exec` sessions, gpt-6.3-astra high, gate code `6de6f8578231`, no hook-trust bypass):**
+  - `UserPromptSubmit`: the Codex rollout holds a hook-provenance `hooks.additional_context` message with the "Steering for Codex Astra" card followed by the freshness note ("3 commits BEHIND"); gate state and `card-<hash>.json` were written for that Codex session.
+  - `PreToolUse`: `apply_patch` (add a file) and `git commit --allow-empty` on a branch 3 commits behind were both refused with "Command blocked by PreToolUse hook: Freshness check ..."; HEAD and the worktree stayed unchanged. Codex 0.178 runs shell through `exec`/`tools.exec_command`, and its hook event still matched `Bash`.
+  - How the proof had to run: the old `behind-clone` branch fails `codex-start-check.mjs` (its `CLAUDE.md` predates `68fc07e`), so the proof used two worktrees of that clone (`proof-codex` 3 behind, `proof-codex-current` up to date). Started inside the behind checkout, Astra obeyed the note and never issued the calls (twice, even when told to), so the refusal run started in the up-to-date checkout and was told to change the behind one by path.
+- **Parity (`hooks/parity.json`, `scripts/hook-parity.test.mjs`):** `freshness.codex` and `model-guidance.codex` moved from `instruction` to `hook`; `maxGaps` 22 → 20; the test now pins `freshness` and `model-guidance` to `hook` for all three providers.
+- **Codex evals (`guidance-eval.mjs run --provider codex --runs 3`, 13 cases × 2 arms × 3 runs = 78 calls, 0 errors):** baseline 0.846, card 0.974. `instruction-conflict` 0/3 → 3/3 (baseline followed the shared rule without naming the conflict), so `name-conflicts` was promoted with `promote --apply` (`gpt-astra-high-xhigh.json` version 3). The other 4 Astra rules stay provisional: their cases are saturated at 1.0 (never promoted on saturated cases). `goal-checkpoints` (a Layer 1 contract case) also rose 0.333 → 1; `runnable-check-report` stays 0.667 in both arms.
+
+## Verification
+
+- `hook-parity.mjs --update` clean at 20 gaps; `guidance.mjs check`: clean; `scripts/check.mjs --room` passed (2 drift notes on `gemini-teaming.md` and `photos.md` came from main, not this Change).
+- Spine sandbox on `d7bfc3f`: 1,246 tests, 1,244 pass, 0 fail, 2 skipped. Atlas Guard built-in analyzers on the 3 changed code and data files: 0 findings.
+- Landing and release-maintenance: recorded in `~/.local/share/claude-cookbook/evidence/model-guidance-delivery-2026-12-17/release-codex-proof.md`.
+
+## Outstanding
+
+- **Laptop Codex hooks:** not installed or trusted there; `freshness.codex` and `model-guidance.codex` are proven on spine only. Clears when `freshness-setup.mjs install` runs on the laptop and the owner trusts the two lines in Codex `/hooks` (owner-only step, per PC).
+- **Persistent-mode evals:** `guidance-eval.mjs run --effort persistent` is refused by the eval's model-policy guard (`HIGH_PLUS` has no `persistent`), so `gpt-astra-persistent.json` (`one-objective`, `checkpoint-log`) is unmeasured. Clears when the harness learns how to run Codex in persistent mode.
+- **Stale gap wording in `parity.json`:** besides the Gemini phrase noted above, the Codex gaps that wait for "a real T3 session of that provider has shown its hook events run" are now met for Codex too; refresh when porting those rules.
+
+## Evidence
+
+- `~/.local/share/claude-cookbook/evidence/model-guidance-delivery-2026-12-17/codex-proof.md` (plus raw `codex-proof-*` prompts, events, answers) and the Codex rollouts `~/.codex/sessions/2026/12/17/rollout-2026-12-17T18-22-40-01a2853d-f64c-74c0-806f-ebec81c399d9.jsonl` and `rollout-2026-12-17T18-24-18-01a2853f-757b-75a0-aba3-418c43c0e935.jsonl`.
+- Evals: `~/.local/share/claude-cookbook/guidance/evals/2026-12-17/codex-gpt-6.3-astra-high-182639.{jsonl,summary.json}`.
