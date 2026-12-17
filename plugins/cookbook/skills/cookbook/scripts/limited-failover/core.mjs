@@ -556,7 +556,8 @@ export function planDrainSweep({
     const lastEvent = Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events.at(-1) : null;
     const latestEndMs = parseIsoMs(latest?.completedAt) ?? parseIsoMs(latest?.requestedAt);
     const turnIsOurs = !!latest && (normalizeProvider(latest.providerInstanceId ?? latest.provider) === prov ||
-      (lastEvent?.runId === (latest.runId ?? latest.id) && latestEndMs !== null && nowMs - latestEndMs < OWED_MAX_AGE_MS));
+      (lastEvent?.runId === (latest.runId ?? latest.id) && latestEndMs !== null && nowMs - latestEndMs < OWED_MAX_AGE_MS &&
+        normalizeProvider(lastEvent.toProvider) === prov && !(lastEvent.toModel && fromModel && lastEvent.toModel !== fromModel)));
     const endedOnDrain = turnIsOurs && turnEndedOnDrain(thread, latest, latestRunStats.get(threadId) ?? null, itemsByRun.get(latest.runId ?? latest.id) ?? [], nowMs);
     let kind = endedOnDrain && !snoozed && !thread.pinnedAt ? "continue" : "configure";
     if (kind === "continue") {
@@ -651,13 +652,13 @@ export function planOwedSends({ threads = [], projectsById = new Map(), runsByTh
     const runProv = normalizeProvider(latest.providerInstanceId ?? latest.provider);
     const cur = normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId);
     if (!cur || cur === runProv || pools?.[cur]?.near) continue; // not moved yet, or its pool is low: the reactive planner or the sweep owns it
+    if (!turnEndedOnDrain(t, latest, latestRunStats.get(tid) ?? null, itemsByRun.get(runId) ?? [], nowMs)) continue;
     // Still where the watcher put it: a thread the owner moved again by hand is theirs.
     const curModel = typeof t.modelSelection?.model === "string" ? t.modelSelection.model : t.model ?? null;
     if (normalizeProvider(last.toProvider) !== cur || (last.toModel && curModel && last.toModel !== curModel)) {
       skipped.push({ threadId: tid, runId, code: "owed_send_owner_moved", why: "moved again since the watcher's switch; the owner's choice is left alone" });
       continue;
     }
-    if (!turnEndedOnDrain(t, latest, latestRunStats.get(tid) ?? null, itemsByRun.get(runId) ?? [], nowMs)) continue;
     if ((handled?.sendRetries ?? 0) >= MAX_SEND_RETRIES) {
       skipped.push({ threadId: tid, runId, code: "owed_send_given_up", why: `continuation for this turn failed ${MAX_SEND_RETRIES + 1} times` });
       continue;

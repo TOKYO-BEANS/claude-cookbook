@@ -674,6 +674,15 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
     assert.deepEqual(ours.actions.map((a) => a.kind), ["continue"]);
   });
 
+  test("the sweep does not continue a watcher move the owner changed by hand since (rev_89b3ed5765e6)", () => {
+    const empty = new Map([[TID, { assistantCount: 0, quotaNotice: false, durationMs: 1000 }]]);
+    const args = { repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: { ...budgetFor({}, DEFAULT_MODELS), claudeNear: true }, nowMs: T0 };
+    // Watcher put it on Opus; the owner then picked Fable by hand. The empty turn is no longer the watcher's to continue.
+    const fable = { instanceId: "claudeAgent", model: DEFAULT_MODELS.fable.model, options: [{ id: "effort", value: "high" }] };
+    const ownerPick = core.planTick({ ...args, snapshot: snap({ th: onClaudeThread({ modelSelection: fable }), runs: [completedRun("r1", T0 - 60_000)], stats: empty }), state: movedState() });
+    assert.deepEqual(ownerPick.actions.map((a) => a.kind), ["configure"]);
+  });
+
   test("state saved by the previous watcher (with a pendingSend entry) still gets its continuation once (rev_e344d3cb8586)", async (t) => {
     const dir = tmpState(t);
     mkdirSync(dir, { recursive: true });
