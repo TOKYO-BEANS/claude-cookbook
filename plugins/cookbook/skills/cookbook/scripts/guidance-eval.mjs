@@ -107,6 +107,8 @@ export function saturated(summary) {
 }
 
 // The exact text a verdict was measured on: promotion is refused when it has changed since.
+// The whole card text the run's card arm saw (label, rules, reinforced law titles).
+export const cardTextHash = (profile, laws) => createHash("sha256").update(render(profile, laws)).digest("hex").slice(0, 16);
 // The card a run measured: each rule on it, by id and text hash.
 export const cardRecord = (profile) => profile.rules.filter((r) => ON_CARD.has(r.status)).map((r) => ({ id: r.id, hash: ruleHash(r) }));
 export const ruleHash = (rule) => createHash("sha256").update(`${rule.say}\n${rule.why}`).digest("hex").slice(0, 12);
@@ -291,7 +293,7 @@ async function run(argv) {
   const errors = rows.filter((r) => r.error).length;
   const scored = rows.filter((r) => !r.error);
   const summary = summarize(scored, profile);
-  const result = { provider, model, effort, profile: profile.id, profileVersion: profile.version, card: cardRecord(profile), at, runs, arms, errors, summary, verdicts: verdicts(summary, profile, { runs, model, at: day }), saturated: saturated(summary) };
+  const result = { provider, model, effort, profile: profile.id, profileVersion: profile.version, card: cardRecord(profile), cardText: cardTextHash(profile, laws), at, runs, arms, errors, summary, verdicts: verdicts(summary, profile, { runs, model, at: day }), saturated: saturated(summary) };
   writeFileSync(`${stem}.summary.json`, `${JSON.stringify(result, null, 2)}\n`, { mode: 0o600 });
   for (const [a, v] of Object.entries(summary.arms)) process.stdout.write(`${a}: ${v.rate} over ${v.n}\n`);
   for (const v of result.verdicts) process.stdout.write(`${v.verdict.padEnd(17)} ${v.rule}${v.delta !== undefined ? ` (delta ${v.delta})` : ""}\n`);
@@ -304,7 +306,7 @@ async function run(argv) {
 // Verdicts are recomputed from the run's summary against the profile as it is now, and the run
 // must have measured this profile version and each rule's exact text: an edited line or an old
 // summary file earns nothing.
-export function promotionErrors(profile, result) {
+export function promotionErrors(profile, result, laws) {
   const errs = [];
   if (result.profile !== profile.id) errs.push(`profile ${result.profile} is not ${profile.id}`);
   if (result.profileVersion !== profile.version) errs.push(`run measured version ${result.profileVersion}, profile is at ${profile.version}`);
@@ -318,11 +320,13 @@ export function promotionErrors(profile, result) {
     else if (then.get(c.id) !== c.hash) errs.push(`${c.id}: text changed since the run`);
     for (const id of then.keys()) if (!now.some((c) => c.id === id)) errs.push(`${id}: on the measured card, not on the card now`);
   }
+  if (!result.cardText) errs.push("run did not record its card text");
+  else if (result.cardText !== cardTextHash(profile, laws)) errs.push("card text changed since the run (label, a rule or a reinforced law title)");
   return errs;
 }
 
-export function applyVerdicts(profile, result, rejected) {
-  const errs = promotionErrors(profile, result);
+export function applyVerdicts(profile, result, rejected, laws) {
+  const errs = promotionErrors(profile, result, laws);
   if (errs.length) throw new Error(`promotion refused: ${errs.join("; ")}`);
   const fresh = verdicts(result.summary, profile, { runs: result.runs, model: result.model, at: result.at.slice(0, 10) });
   const rules = [];
@@ -378,7 +382,7 @@ async function main(argv) {
     const profile = JSON.parse(readFileSync(file, "utf8"));
     const rejFile = join(GUIDANCE, "evals", "rejected.json");
     const rej = JSON.parse(readFileSync(rejFile, "utf8"));
-    const next = applyVerdicts(profile, result, rej.rejected);
+    const next = applyVerdicts(profile, result, rej.rejected, loadGuidance(ROOT).laws);
     for (const v of verdicts(result.summary, profile, { runs: result.runs, model: result.model, at: result.at.slice(0, 10) })) process.stdout.write(`${v.verdict.padEnd(17)} ${v.rule}\n`);
     if (argv.includes("--apply")) {
       writeFileSync(file, compactJson(next));

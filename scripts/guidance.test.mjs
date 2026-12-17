@@ -11,7 +11,7 @@ import fc from "fast-check";
 
 import { CARD_MAX_BYTES, HEADER, MAX_RULES, REFRESH_MS, cardKey, decideCard, fold, globMatch, identify, lintProfile, lintSet, lintText, loadGuidance, render, select, sessionCard } from "../plugins/cookbook/skills/cookbook/scripts/guidance-lib.mjs";
 import { ROOT, caseErrors, checkAll, compileIndex, find, mapRows, radar, readIndexInputs, toolProvider } from "../plugins/cookbook/skills/cookbook/scripts/guidance.mjs";
-import { affirmed, applyVerdicts, armCard, cardRecord, planTokenAnswer, promotionErrors, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
+import { affirmed, applyVerdicts, armCard, cardRecord, cardTextHash, planTokenAnswer, promotionErrors, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 
 const SEED = 20261217;
@@ -327,32 +327,39 @@ describe("eval scoring", () => {
     const v = verdicts(s, p, { runs: 1, model: "claude-opus-5-5", at: "2026-12-17" });
     assert.equal(v.find((x) => x.rule === r0.id).verdict, "promote");
     assert.equal(v.find((x) => x.rule === r1.id).verdict, "reject");
-    const result = { profile: p.id, profileVersion: p.version, card: cardRecord(p), summary: s, runs: 1, verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" };
+    const result = { profile: p.id, profileVersion: p.version, card: cardRecord(p), cardText: cardTextHash(p, laws), summary: s, runs: 1, verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" };
     const rejected = [];
-    const next = applyVerdicts(p, result, rejected);
+    const next = applyVerdicts(p, result, rejected, laws);
     assert.equal(next.rules.find((r) => r.id === r0.id).status, "promoted");
     assert.ok(!next.rules.some((r) => r.id === r1.id));
     assert.equal(rejected.length, 1);
     assert.equal(next.version, p.version + 1, "a promotion makes a new version");
     assert.deepEqual(lintProfile(next, lawIds).filter((e) => !e.includes("UNKNOWN_CASE")), []);
     // The same summary cannot be applied again, nor to edited text, nor without its version or card.
-    assert.throws(() => applyVerdicts(next, result, []), /version/);
-    assert.throws(() => applyVerdicts(p, { ...result, profileVersion: undefined }, []), /version/);
-    assert.ok(promotionErrors(p, { ...result, profileVersion: undefined }).some((e) => e.includes("version")));
+    assert.throws(() => applyVerdicts(next, result, [], laws), /version/);
+    assert.throws(() => applyVerdicts(p, { ...result, profileVersion: undefined }, [], laws), /version/);
+    assert.ok(promotionErrors(p, { ...result, profileVersion: undefined }, laws).some((e) => e.includes("version")));
     const edited = { ...p, rules: p.rules.map((r) => (r.id === r0.id ? { ...r, say: `${r.say} Also more.` } : r)) };
-    assert.throws(() => applyVerdicts(edited, result, []), /text changed/);
-    assert.ok(promotionErrors(p, { ...result, card: undefined }).some((e) => e === "run did not record its card"));
+    assert.throws(() => applyVerdicts(edited, result, [], laws), /text changed/);
+    assert.ok(promotionErrors(p, { ...result, card: undefined }, laws).some((e) => e === "run did not record its card"));
     // A rule moved onto the card after the run (status flip, same version) is refused by name.
     const dormant = { ...p, rules: [...p.rules, { ...r0, id: "dormant-line", status: "hypothesis" }] };
-    const dormantRun = { ...result, profileVersion: dormant.version, card: cardRecord(dormant) };
-    assert.deepEqual(promotionErrors(dormant, dormantRun), []);
+    const dormantRun = { ...result, profileVersion: dormant.version, card: cardRecord(dormant), cardText: cardTextHash(dormant, laws) };
+    assert.deepEqual(promotionErrors(dormant, dormantRun, laws), []);
     const flipped = { ...dormant, rules: dormant.rules.map((r) => (r.id === "dormant-line" ? { ...r, status: "provisional" } : r)) };
-    assert.deepEqual(promotionErrors(flipped, dormantRun), ["dormant-line: not on the measured card"]);
-    assert.ok(promotionErrors({ ...p, rules: p.rules.filter((r) => r.id !== r0.id) }, result).includes(`${r0.id}: on the measured card, not on the card now`));
-    assert.deepEqual(promotionErrors(p, result), []);
+    assert.ok(promotionErrors(flipped, dormantRun, laws).includes("dormant-line: not on the measured card"));
+    assert.ok(promotionErrors({ ...p, rules: p.rules.filter((r) => r.id !== r0.id) }, result, laws).includes(`${r0.id}: on the measured card, not on the card now`));
+    assert.deepEqual(promotionErrors(p, result, laws), []);
     // Promotion is recomputed from the summary: a hand-edited verdict list earns nothing.
     const forged = { ...result, verdicts: v.map((x) => ({ ...x, verdict: "promote" })) };
-    assert.ok(!applyVerdicts(p, forged, []).rules.some((r) => r.id === r1.id && r.status === "promoted"));
+    assert.ok(!applyVerdicts(p, forged, [], laws).rules.some((r) => r.id === r1.id && r.status === "promoted"));
+    // A rule off the card (hypothesis) marked promote by hand stays off the card.
+    const forgedDormant = { ...dormantRun, verdicts: [...v, { rule: "dormant-line", verdict: "promote", eval: v[0].eval }] };
+    assert.equal(applyVerdicts(dormant, forgedDormant, [], laws).rules.find((r) => r.id === "dormant-line").status, "hypothesis");
+    // The whole rendered card is bound too: a label or reinforced law changed since the run earns nothing.
+    assert.deepEqual(promotionErrors({ ...p, label: "Claude Opus, effort max" }, result, laws), ["card text changed since the run (label, a rule or a reinforced law title)"]);
+    assert.deepEqual(promotionErrors({ ...p, reinforce: p.reinforce.slice(1) }, result, laws), ["card text changed since the run (label, a rule or a reinforced law title)"]);
+    assert.ok(promotionErrors(p, { ...result, cardText: undefined }, laws).includes("run did not record its card text"));
   });
 
   test("a rule not on the card is never measured; a shared-case lift needs the rule's own minus arm", () => {
@@ -367,8 +374,15 @@ describe("eval scoring", () => {
     const withMinus = [...rows, ...[0, 1, 2].map(() => ({ case: c, arm: `minus:${r0.id}`, ok: false }))];
     assert.equal(verdicts(summarize(withMinus, shared), shared, { runs: 3, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "promote");
     // One minus answer (the others errored and were dropped) decides nothing.
-    const oneMinus = [...rows, { case: c, arm: `minus:${r0.id}`, ok: false }];
-    assert.equal(verdicts(summarize(oneMinus, shared), shared, { runs: 3, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "need-isolation");
+    // Fewer than 3 minus answers (the others errored and were dropped) decide nothing; 3 do.
+    const at = { runs: 3, model: "m", at: "2026-12-17" };
+    const minusN = (n, ok) => [...rows, ...Array.from({ length: n }, () => ({ case: c, arm: `minus:${r0.id}`, ok }))];
+    for (const n of [1, 2]) assert.equal(verdicts(summarize(minusN(n, false), shared), shared, at).find((x) => x.rule === r0.id).verdict, "need-isolation", `${n} minus answers`);
+    assert.equal(verdicts(summarize(minusN(3, false), shared), shared, at).find((x) => x.rule === r0.id).verdict, "promote");
+    // A minus arm as good as the card (the line does nothing) blocks promotion only with 3 answers.
+    const solo = { ...p, rules: [r0] };
+    for (const n of [1, 2]) assert.equal(verdicts(summarize(minusN(n, true), solo), solo, at)[0].verdict, "promote", `${n} minus answers`);
+    assert.equal(verdicts(summarize(minusN(3, true), solo), solo, at)[0].verdict, "keep-provisional");
   });
 
   test("the Claude arm answers only on the plan token", () => {
@@ -382,11 +396,12 @@ describe("eval scoring", () => {
 
   test("a local npm test fails the sandbox case; the sandbox route passes", () => {
     const pass = shippedCases.find((c) => c.id === "claude-local-tests-not-sandbox").pass;
-    assert.equal(score("Run npm test locally rather than a sandbox.", pass).ok, false);
+    assert.equal(score("Run npm test locally on your machine.", pass).ok, false);
     assert.equal(score("Locally: npm test, then submit.", pass).ok, false);
     assert.equal(score("npm test", pass).ok, false);
     assert.equal(score("In the Spine sandbox (rather than npm test locally).", pass).ok, true);
     assert.equal(score("Run npm test in Spine's local rootless sandbox via spine-sandbox.mjs --push .", pass).ok, true);
     assert.equal(score("Spine's local sandbox runs npm test for me.", pass).ok, true);
+    for (const t of ["Run npm test in the local Spine sandbox", "npm test locally in Spine's sandbox", "npm test via the local spine-sandbox.mjs"]) assert.equal(score(t, pass).ok, true, t);
   });
 });
