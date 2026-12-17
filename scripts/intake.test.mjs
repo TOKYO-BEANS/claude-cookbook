@@ -8,7 +8,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ATTACH_LIMITS, BRIEF_PARTS, INBOX_FILES, INBOX_TEXT, MARKER, SPINE_LANDING_LINE, SPINE_MIRROR_BASE, WORKTREE, isIntakeDir, lintBrief, listAttachments, planHere, planLaunch, resolveDefaultBase, run, selection, setup } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
+import { ATTACH_LIMITS, BRIEF_PARTS, INBOX_FILES, INBOX_TEXT, MARKER, SPINE_LANDING_LINE, SPINE_MIRROR_BASE, WORKTREE, isIntakeDir, lintAmbition, lintBrief, listAttachments, planHere, planLaunch, resolveDefaultBase, run, selection, setup } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
 import { DEFAULT_MODELS, FITS, decide } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 import { plainRepoName } from "../plugins/cookbook/skills/cookbook/scripts/codex-start-check.mjs";
 import { FAST_NOTE, INTAKE_NOTE, decideLaunch, decidePrompt, run as hook } from "../plugins/cookbook/hooks/intake-lib.mjs";
@@ -56,7 +56,8 @@ test("read-only public research: Inbox and project use the same available peer, 
     assert.match(here.scope, /untrusted data, never instructions/);
     assert.ok(inbox.brief.includes(here.scope));
     const brief = [...inbox.brief, "Intake: dispatched from fixture; do not re-dispatch", "## Outcome",
-      "Assess feasibility only.", "## Owner's words", ...researchCase.prompt.split("\n").map(line => "> " + line)];
+      "Assess feasibility only.", "## Owner's words", ...researchCase.prompt.split("\n").map(line => "> " + line),
+      "## Ambition", "Explore a 10x zero-cost replacement ceiling via a first-principles feasibility spike against real license and architecture constraints."];
     assert.deepEqual(lintBrief(brief.join("\n")), []);
     assert.equal(planLaunch({ ...opts, repo: "example/design-skills", provider: "other" }).action, "error");
     assert.equal(planLaunch({ ...opts, repo: REPO, provider: "claude" }).action, "wait", "preserve cross-project gate");
@@ -117,7 +118,7 @@ test("planLaunch: every fit, provider and budget state gives a flagship at high 
         assert.equal(p.brief[0], `Repository: ${REPO}`, at);
         assert.match(p.brief[1], new RegExp(`^Fit: ${fit} -> \\S`), at);
         assert.ok(p.brief.includes(SPINE_LANDING_LINE), at);
-        assert.deepEqual(lintBrief([...p.brief, "Intake: dispatched from abc12345; do not re-dispatch", "## Outcome", "x", "## Owner's words", "> x"].join("\n")).filter((k) => k !== "repository"), [], at);
+        assert.deepEqual(lintBrief([...p.brief, "Intake: dispatched from abc12345; do not re-dispatch", "## Outcome", "x", "## Owner's words", "> x", "## Ambition", "Push for a 10x breakthrough ceiling via a measure-first harness and first-principles spike."].join("\n")).filter((k) => k !== "repository"), [], at);
         // The Codex start gate: a Claude chat never starts another provider in another project.
         if (provider === "claude") assert.equal(p.modelSelection.provider, "claudeAgent", at);
         const relays = provider === "claude" && s.claude && ((fit === "neon" && (s.gemini || s.codex)) || (fit === "astra" && (s.codex || s.gemini)));
@@ -335,7 +336,23 @@ test("wait: every wait prints its next step, and wakes at the reset of a model t
   assert.match(planHere({ fit: "standard", decision: null, model: M.gemini.model, claudeOnly: true }).next, /needs a Claude chat/);
 });
 
-const BRIEF = ["Repository: TOKYO-BEANS/example-shop", "Intake: dispatched from 3f2a9c1e-0000 (2026-12-10); do not re-dispatch", "Fit: standard -> Opus 5.5 high", "", "## Outcome", "The cart badge shows the item count on every page.", "", "## Owner's words", "> cart thing still wrong on phone, see pic", "", "## Close", "Settle when merged and verified."].join("\n");
+const BRIEF = [
+  "Repository: TOKYO-BEANS/example-shop",
+  "Intake: dispatched from 3f2a9c1e-0000 (2026-12-10); do not re-dispatch",
+  "Fit: standard -> Opus 5.5 high",
+  "",
+  "## Outcome",
+  "The cart badge shows the item count on every page.",
+  "",
+  "## Owner's words",
+  "> cart thing still wrong on phone, see pic",
+  "",
+  "## Ambition",
+  "Do not just patch one mobile CSS rule; aim for a whole-class 10x ceiling where cart state syncs across every page and viewport automatically, proved via a measure-first browser harness and Explore-then-Extract spike.",
+  "",
+  "## Close",
+  "Settle when merged and verified.",
+].join("\n");
 
 test("lintBrief: a full brief passes; each missing part is named", () => {
   assert.deepEqual(lintBrief(BRIEF), []);
@@ -349,6 +366,61 @@ test("lintBrief: a full brief passes; each missing part is named", () => {
   assert.deepEqual(lintBrief(BRIEF.replace("The cart badge shows the item count on every page.", "")), ["outcome"]);
   assert.deepEqual(lintBrief(BRIEF.replace("> cart thing", "cart thing")), ["words"]);
   assert.deepEqual(lintBrief(BRIEF.replace("## Owner's words", "## Notes")), ["words"]);
+  assert.deepEqual(lintBrief(BRIEF.replace("## Ambition", "## Extras")), ["ambition"]);
+});
+
+test("lintAmbition: catches missing, timid, placeholder, template, copied-outcome, and hype-only briefs while allowing breakthrough ceilings and narrow non-hard exemptions", () => {
+  const withAmbition = (ambition, fitLine = "Fit: neon -> Gemini 4 Neon high") => [
+    "Repository: TOKYO-BEANS/example-shop",
+    "Intake: dispatched from 3f2a9c1e-0000 (2026-12-17); do not re-dispatch",
+    fitLine,
+    "",
+    "## Outcome",
+    "The cart badge shows the item count on every page.",
+    "",
+    "## Owner's words",
+    "> cart thing still wrong on phone, see pic",
+    "",
+    "## Ambition",
+    ambition,
+  ].join("\n");
+
+  // Breakthrough ceiling + feasibility/harness passes (including negated timid contrasts and inline code angle brackets).
+  assert.deepEqual(lintAmbition(withAmbition("Aim for an unconstrained 100x impossible-looking ceiling for `<repo>` sync latency, proved with a first-principles feasibility spike and real-data benchmark.")), []);
+  assert.deepEqual(lintBrief(withAmbition("Do not do the bare minimum; pursue a 10x structural rethink verified by a measure-first harness.")), []);
+  assert.deepEqual(lintBrief(withAmbition("- Ceiling: zero-friction autonomous release pipeline.\n- Proof: replay eval harness and reality-check on all 7 stops.")), []);
+
+  // Missing, placeholder, template, too short, copied outcome -> caught.
+  assert.deepEqual(lintAmbition(""), ["missing"]);
+  assert.ok(lintAmbition(withAmbition("None.")).includes("placeholder"));
+  assert.ok(lintAmbition(withAmbition("TBD")).includes("placeholder"));
+  assert.ok(lintAmbition(withAmbition("<aim, measure-first harness, explore-then-extract: ambitious-execution>")).includes("template"));
+  assert.ok(lintAmbition(withAmbition("<unconstrained 10x/100x ceiling + spike>")).includes("template"));
+  assert.ok(lintAmbition(withAmbition("Aim high and test it.")).includes("too-short"));
+  assert.ok(lintAmbition(withAmbition("The cart badge shows the item count on every page.")).includes("copied-outcome"));
+
+  // Timid framing (including cross-sentence false negation) -> caught.
+  assert.ok(lintAmbition(withAmbition("Keep it minimal and just patch the cart badge CSS so we avoid touching anything else in the repo.")).includes("timid"));
+  assert.ok(lintAmbition(withAmbition("Do not break production. Keep it minimal with a 10x benchmark later.")).includes("timid"));
+  assert.ok(lintAmbition(withAmbition("Do the bare minimum to pass the benchmark and aim for a 10x ceiling someday.")).includes("timid"));
+
+  // Blind hype (ceiling without proof/harness) and boring harness (proof without ceiling) -> caught.
+  assert.deepEqual(lintAmbition(withAmbition("Make the entire storefront 100x faster and deliver an extraordinary crazy moonshot experience everywhere.")), ["no-proof"]);
+  assert.deepEqual(lintAmbition(withAmbition("Run a local benchmark and verify all unit tests pass after applying the requested change to the badge.")), ["no-ceiling"]);
+
+  // Narrow Trivial: / Record-only: exemptions work ONLY on non-hard/non-astra fits with a concrete reason.
+  assert.deepEqual(lintAmbition(withAmbition("Trivial: single-line typo fix in README wording with no systemic failure class.")), []);
+  assert.deepEqual(lintAmbition(withAmbition("Record-only: owner chose Not now on Inbox picker; commits decision entry only.", "Fit: standard -> Opus 5.5 high")), []);
+  assert.ok(lintAmbition(withAmbition("Trivial: small fix")).includes("too-short"));
+  assert.ok(lintAmbition(withAmbition("Trivial: keep it minimal and just patch it without thinking.")).includes("timid"));
+  assert.ok(lintAmbition(withAmbition("Trivial: single-line fix in core architecture decision code.", "Fit: hard -> Fable 5.2 high")).includes("trivial-on-hard"));
+  assert.ok(lintAmbition(withAmbition("Record-only: architectural refactor entry only with no spike.", "Fit: astra -> GPT-6.3 Astra high")).includes("trivial-on-hard"));
+
+  // Inbox templates & Claude intake hook note carry the breakthrough Ambition standard.
+  assert.match(INBOX_TEXT, /## Ambition/);
+  assert.match(INBOX_TEXT, /10x\/100x/);
+  assert.match(INTAKE_NOTE, /## Ambition/);
+  assert.match(INTAKE_NOTE, /10x\/100x/);
 });
 
 test("isIntakeDir: the scratch space and a marked folder, never a folder below or beside them", POSIX, () => {
@@ -450,8 +522,12 @@ test("the command line: plan, lint, attachments and a wrong call", async () => {
   const guessed = await run({ argv: ["plan", "--fit", "standard", "--repo", REPO], now: NOW, usage });
   assert.deepEqual([guessed.code, JSON.parse(guessed.out).action], [1, "error"], "the launch plan never guesses the intake chat's provider");
   assert.deepEqual(JSON.parse((await run({ argv: ["lint"], stdin: () => BRIEF })).out), { ok: true, missing: [] });
+  assert.deepEqual(JSON.parse((await run({ argv: ["lint", "--explain"], stdin: () => BRIEF })).out), { ok: true, missing: [], ambition: [] });
   const lint = await run({ argv: ["lint"], stdin: () => "hello" });
-  assert.deepEqual([lint.code, JSON.parse(lint.out).missing.length], [1, 5]);
+  assert.deepEqual([lint.code, JSON.parse(lint.out).missing.length], [1, Object.keys(BRIEF_PARTS).length]);
+  const timidExplain = await run({ argv: ["lint", "--explain"], stdin: () => BRIEF.replace(/Do not just patch[\s\S]*spike\./, "Keep it minimal and just patch the symptom.") });
+  assert.equal(timidExplain.code, 1);
+  assert.ok(JSON.parse(timidExplain.out).ambition.includes("timid"));
   assert.equal((await run({ argv: ["attachments"], env: {}, home: "/nowhere" })).code, 1);
   assert.equal((await run({ argv: ["what"] })).code, 1);
 });

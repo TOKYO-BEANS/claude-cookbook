@@ -196,11 +196,11 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/ambitious-execution.md": {
-      "compressed_sha": "bf0e6b72c344a206",
-      "bytes": 6681,
-      "est_tokens": 1671,
+      "compressed_sha": "7658a8896dd1d538",
+      "bytes": 7498,
+      "est_tokens": 1875,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/architecture-review.md": {
       "compressed_sha": "96ab08d676430a01",
@@ -462,16 +462,16 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/intake-setup.md": {
-      "compressed_sha": "16df01e021344523",
-      "bytes": 6325,
-      "est_tokens": 1582,
+      "compressed_sha": "2e1ba4f6340b7d2a",
+      "bytes": 6744,
+      "est_tokens": 1686,
       "audited": true,
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/intake.md": {
-      "compressed_sha": "52b21003eca8146e",
-      "bytes": 7973,
-      "est_tokens": 1994,
+      "compressed_sha": "f61c76a394454c8d",
+      "bytes": 7981,
+      "est_tokens": 1996,
       "audited": true,
       "updated_at": "2026-12-17"
     },

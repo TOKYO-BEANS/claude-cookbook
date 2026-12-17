@@ -122,26 +122,26 @@
     },
     {
       "id": "intake",
-      "rule": "A chat in an intake folder dispatches the job to the owning project's chat with a complete brief (repository, intake, fit, outcome, the owner's words) instead of doing it (recipes/intake.md).",
+      "rule": "A chat in an intake folder dispatches the job to the owning project's chat with a complete brief (repository, intake, fit, outcome, the owner's words, and a bold breakthrough Ambition section) instead of doing it (recipes/intake.md, recipes/ambitious-execution.md).",
       "files": [
         "hooks/intake.mjs",
         "hooks/intake-lib.mjs"
       ],
       "claude": {
         "level": "hook",
-        "how": "UserPromptSubmit note; PreToolUse denies create_threads and t3_thread_launch with an incomplete brief."
+        "how": "UserPromptSubmit note; PreToolUse denies create_threads and t3_thread_launch with an incomplete or timid brief (via intake.mjs lintBrief)."
       },
       "codex": {
         "level": "instruction",
-        "how": "recipes/intake.md and `intake.mjs plan`, run by hand.",
+        "how": "recipes/intake.md, AGENTS.md in Inbox, `intake.mjs plan`, and `intake.mjs lint`, run by hand.",
         "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
       },
       "gemini": {
         "level": "instruction",
-        "how": "recipes/intake.md and `intake.mjs plan`, run by hand.",
+        "how": "recipes/intake.md, GEMINI.md in Inbox, `intake.mjs plan`, and `intake.mjs lint`, run by hand.",
         "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
       },
-      "sha256": "fc678ed9de5292370f46ccdb4ab7f772b0545f8260c6227237d6150d44f7dcf0"
+      "sha256": "e654324b7cf9ab3db5bff0d3b6f697e8f71a91dc484f21b8ef8b39fd8266dbfe"
     },
     {
       "id": "owner-questions",

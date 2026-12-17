@@ -298,15 +298,43 @@ function here({ fit, decision, model, claudeOnly = false, noCodex = false }) {
   return { action: "takeover", fit, modelSelection: selection(target), workspaceStrategy: { type: "existing_worktree", worktreePath: "<this chat's checkout>" }, why: `${lead}: t3_thread_launch on this checkout (recipes/model-budget.md, cross-provider takeover), then settle this chat` };
 }
 
-// What a brief written by intake must hold, so the job's chat can stand on it alone and the
-// owner's own words survive the rewrite. Returns what is missing, in fixed words.
+// What a brief written by intake must hold, so the job's chat can stand on it alone, the
+// owner's own words survive the rewrite, and Inbox dispatches push past timid incremental scope
+// into bold breakthrough ceilings paired with Lucid Ambition proof (owner 17 Dec 2026).
+// Returns what is missing, in fixed words (never echoing untrusted brief text).
 export const BRIEF_PARTS = Object.freeze({
   repository: "its first line is `Repository: TOKYO-BEANS/<name>`, and no other line starts with `Repository:`",
   intake: "a line `Intake: dispatched from <this chat's id>; do not re-dispatch`",
   fit: "the `Fit: <standard|hard|neon|astra> -> <model>` line the plan printed",
   outcome: "a `## Outcome` section that says what is done when the job is done",
   words: "a `## Owner's words` section quoting the owner's message as written (lines starting with `> `)",
+  ambition: "a `## Ambition` section naming a bold, seemingly unrealistic breakthrough ceiling (10x/100x or whole-class leap) plus a measure-first harness or first-principles feasibility spike — never timid filler, placeholders, or copied outcome (or `Trivial:` / `Record-only:` with reason on non-hard/astra fits)",
 });
+const AMBITION_MIN_CHARS = 40;
+const TRIVIAL_MIN_CHARS = 20;
+const PLACEHOLDER_RE = /^(?:none|n\/a|na|tbd|todo|same as outcome|see outcome|see above|as above|standard|default|normal|-|\.+)\.?$/i;
+const TRIVIAL_PREFIX_RE = /^(?:trivial|record-only)\s*:\s*(.+)$/i;
+const CEILING_RE = /\b(?:[5-9]x|[1-9]\d{1,3}x|order[- ]of[- ]magnitude|breakthrough|moonshot|unrealistic|impossible|ceiling|unconstrained|step[- ]change|whole[- ]class|from[- ]scratch|structural|rethink|leap|transform|zero[- ]friction|zero[- ]touch|self[- ]healing|autonomous|extraordinary|radical|one[- ]in[- ]all|crazy)\b/i;
+const PROOF_RE = /\b(?:harness|benchmark|eval|measure[- ]first|measure|metric|baseline|spike|explore[- ]then[- ]extract|feasibility|prototype|prove|proof|verify|verification|property[- ]test|replay|reality[- ]check|trade[- ]off|scorecard|lint|gate|telemetry|experiment|extract|(?:first|1st)[- ]principles)\b/i;
+const TIMID_PHRASES = Object.freeze([
+  "minimal patch only",
+  "quick patch only",
+  "small fix only",
+  "just patch",
+  "do the minimum",
+  "keep it minimal",
+  "incremental only",
+  "patch the symptom",
+  "no structural change",
+  "skip ambition",
+  "skip spike",
+  "nothing ambitious",
+  "no moonshot",
+  "play it safe",
+  "bare minimum",
+]);
+const TIMID_RE = new RegExp(`\\b(?:${TIMID_PHRASES.join("|")})\\b`, "gi");
+const NEGATIONS = new Set(["not", "never", "don't", "dont", "avoid", "instead", "beyond", "rather", "no", "reject", "rejecting", "without", "refuse", "stop"]);
 const section = (lines, title) => {
   const at = lines.findIndex((l) => l.trim().toLowerCase() === `## ${title}`);
   if (at < 0) return null;
@@ -314,6 +342,72 @@ const section = (lines, title) => {
   const end = rest.findIndex((l) => /^## /.test(l));
   return (end < 0 ? rest : rest.slice(0, end)).filter((l) => l.trim() !== "");
 };
+function hasTemplatePlaceholder(text) {
+  const stripped = text.replace(/`[^`\n]{0,200}`/g, " ");
+  let start = stripped.indexOf("<");
+  while (start >= 0) {
+    const end = stripped.indexOf(">", start + 1);
+    if (end < 0) break;
+    const inner = stripped.slice(start + 1, end).trim();
+    if (/^(?:todo|tbd|fill|aim|ceiling|placeholder|unconstrained)\b/i.test(inner) || (inner.length >= 10 && /\s/.test(inner))) {
+      return true;
+    }
+    start = stripped.indexOf("<", end + 1);
+  }
+  return false;
+}
+function hasUnnegatedTimid(text) {
+  for (const m of text.matchAll(TIMID_RE)) {
+    const windowStart = Math.max(0, m.index - 40);
+    const clause = text.slice(windowStart, m.index).split(/[.;!?\n]/).at(-1) ?? "";
+    const words = clause.toLowerCase().replace(/[^a-z'\s]/g, " ").trim().split(/\s+/).filter(Boolean).slice(-4);
+    if (!words.some((w) => NEGATIONS.has(w))) return true;
+  }
+  return false;
+}
+const normalizeCompare = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const fitOf = (lines) => {
+  const re = new RegExp(`^Fit: (${FITS.join("|")}) -> \\S`);
+  for (const l of lines) {
+    const m = re.exec(l);
+    if (m) return m[1];
+  }
+  return null;
+};
+// Mechanical check for `## Ambition`: enforces an unconstrained breakthrough ceiling paired with
+// a proof/feasibility path (Lucid Ambition), rejecting timid filler, placeholders, or copied
+// outcomes across Claude, Gemini, and Codex. Returns fixed reason codes ([] when passing).
+export function lintAmbition(text) {
+  if (typeof text !== "string" || !text.trim()) return ["missing"];
+  const lines = text.replace(/\r/g, "").split("\n");
+  const ambLines = section(lines, "ambition");
+  if (!ambLines?.length) return ["missing"];
+  const raw = ambLines.join(" ").replace(/\s+/g, " ").trim();
+  const norm = raw.replace(/^[-*]\s+/, "").trim();
+  const reasons = [];
+  if (hasTemplatePlaceholder(raw)) reasons.push("template");
+  if (PLACEHOLDER_RE.test(norm)) reasons.push("placeholder");
+  const outcomeLines = section(lines, "outcome");
+  if (outcomeLines?.length) {
+    const normOut = normalizeCompare(outcomeLines.join(" "));
+    if (normOut.length >= 12 && normalizeCompare(raw) === normOut) reasons.push("copied-outcome");
+  }
+  const trivial = TRIVIAL_PREFIX_RE.exec(norm);
+  if (trivial) {
+    const fit = fitOf(lines);
+    const why = trivial[1].trim();
+    if (fit === "hard" || fit === "astra") reasons.push("trivial-on-hard");
+    if (why.length < TRIVIAL_MIN_CHARS) reasons.push("too-short");
+    if (PLACEHOLDER_RE.test(why)) reasons.push("placeholder");
+    if (hasUnnegatedTimid(why)) reasons.push("timid");
+    return [...new Set(reasons)];
+  }
+  if (raw.length < AMBITION_MIN_CHARS) reasons.push("too-short");
+  if (hasUnnegatedTimid(raw)) reasons.push("timid");
+  if (!CEILING_RE.test(raw)) reasons.push("no-ceiling");
+  if (!PROOF_RE.test(raw)) reasons.push("no-proof");
+  return [...new Set(reasons)];
+}
 export function lintBrief(text) {
   if (typeof text !== "string" || !text.trim()) return Object.keys(BRIEF_PARTS);
   const lines = text.replace(/\r/g, "").split("\n");
@@ -324,6 +418,7 @@ export function lintBrief(text) {
   if (!lines.some((l) => new RegExp(`^Fit: (${FITS.join("|")}) -> \\S`).test(l))) missing.push("fit");
   if (!section(lines, "outcome")?.length) missing.push("outcome");
   if (!section(lines, "owner's words")?.some((l) => /^> \S/.test(l))) missing.push("words");
+  if (lintAmbition(text).length > 0) missing.push("ambition");
   return missing;
 }
 
@@ -375,7 +470,7 @@ export const INBOX_TEXT = [
   "- Do NOT do the job in this chat, and change no file here.",
   "- Load the `cookbook` skill and read its `recipes/intake.md` now; follow it step by step.",
   "- " + OUTSIDE_NOTE,
-  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; astra for hard own-repo coding, refactors, migrations, visual/web builds, or persistent runs; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini/Codex must not run it — for scripted stack-updates vetting pass `--no-codex` and omit `--claude-only` so non-Claude intake or project chats fail over to Gemini when Claude is spent and never route vetting to Codex; a Claude intake chat still waits because the start gate restricts cross-project peer starts), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project (using the printed `workspaceStrategy`, which prefers `origin/spine-mirror/main` when present, and Spine Change landing via `spine bridge submit --wait` + `spine-mirror/main` rather than GitHub PRs), give the owner its link, settle this chat.",
+  "- In short: find the repository that owns the job, judge its fit (neon default for everyday TOKYO-BEANS/* work; astra for hard own-repo coding, refactors, migrations, visual/web builds, or persistent runs; standard for Claude/ops/security/untrusted or scripted stack-updates vetting; hard for Fable), run the intake script's `plan` (pass `--provider other` from Gemini/Codex or `--provider claude` from Claude, plus `--claude-only` when Gemini/Codex must not run it — for scripted stack-updates vetting pass `--no-codex` and omit `--claude-only` so non-Claude intake or project chats fail over to Gemini when Claude is spent and never route vetting to Codex; a Claude intake chat still waits because the start gate restricts cross-project peer starts), write a breakthrough-forcing `## Ambition` (unconstrained 10x/100x or whole-class seemingly \"unrealistic\" ceiling + first-principles feasibility spike / measure-first harness per `recipes/ambitious-execution.md`, keeping all 7 stops intact), lint the brief with `intake.mjs lint`, forward the attachments, launch the job's chat in the owning project (using the printed `workspaceStrategy`, which prefers `origin/spine-mirror/main` when present, and Spine Change landing via `spine bridge submit --wait` + `spine-mirror/main` rather than GitHub PRs), give the owner its link, settle this chat.",
   "- A question no repository owns is answered here.",
   "",
 ].join("\n");
@@ -446,8 +541,11 @@ export async function run({ argv, env = process.env, now = Date.now(), usage = r
     return { code: list.error ? 1 : 0, out: JSON.stringify(list) };
   }
   if (cmd === "lint") {
-    const missing = lintBrief(stdin());
-    return { code: missing.length ? 1 : 0, out: JSON.stringify({ ok: missing.length === 0, missing: missing.map((k) => BRIEF_PARTS[k]) }) };
+    const text = stdin();
+    const missing = lintBrief(text);
+    const out = { ok: missing.length === 0, missing: missing.map((k) => BRIEF_PARTS[k]) };
+    if (argv.includes("--explain")) out.ambition = lintAmbition(text);
+    return { code: missing.length ? 1 : 0, out: JSON.stringify(out) };
   }
   if (cmd === "setup") {
     const done = setup(argv[1]);

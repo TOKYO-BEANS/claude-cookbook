@@ -19,7 +19,7 @@ export const INTAKE_NOTE = [
   `   Catch up newest first before reading any doc: \`node "${RECENT}" --repo <name>\` (newest handoff entries, chats open or active there, the declared live probe, commits; Claude back after a spent week: \`--all --since <when>\`). Then live state, then older docs.`,
   `   Three checks gate the launch and each stops it once when skipped; run them now, in order: \`node "${BOARD}" look\`; \`t3_thread_list\` with allProjects, settled false, includeSubagents false; the brief through \`node "${INTAKE}" lint\` (stdin).`,
   `2. Judge the fit (neon default for everyday TOKYO-BEANS/* work; astra for hard own-repo coding/refactors/long runs; standard for Claude/ops/security/untrusted; hard for Fable) and run \`node "${INTAKE}" plan --fit <fit> --repo TOKYO-BEANS/<name> --provider claude\` (this hook runs in Claude chats only): it prints the model, the workspace and the brief's first lines.`,
-  `3. Write the brief (the recipe's shape; the owner's words quoted as written), forward the attachments (\`node "${INTAKE}" attachments\`), launch with the printed \`modelSelection\` and \`workspaceStrategy\`.`,
+  `3. Write the brief (the recipe's shape; the owner's words quoted as written; a breakthrough-forcing \`## Ambition\` naming an unconstrained 10x/100x seemingly "unrealistic" ceiling + first-principles feasibility spike / measure-first harness per recipes/ambitious-execution.md, never timid filler — checked by \`intake.mjs lint\` and the launch hook), forward the attachments (\`node "${INTAKE}" attachments\`), launch with the printed \`modelSelection\` and \`workspaceStrategy\`.`,
   "4. Reply with the new chat's link, then settle this chat. A question no repository owns is answered here.",
   OUTSIDE_NOTE,
 ].join("\n");

@@ -23,7 +23,7 @@ import {
   parseWakeTimestampMs,
   selectTeammate,
 } from "../plugins/cookbook/skills/cookbook/scripts/work-queue.mjs";
-import { lintBrief, planHere, planLaunch } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
+import { lintAmbition, lintBrief, planHere, planLaunch } from "../plugins/cookbook/skills/cookbook/scripts/intake.mjs";
 import {
   WINDOW_MS,
   candidates,
@@ -354,13 +354,15 @@ describe("fast-check property invariants", () => {
       }), { seed: 2026121501, numRuns: 1000 });
   });
 
-  test("4. intake: lintBrief exact-prefix safety and planLaunch Gemini-aware fallback", () => {
-    const cov = { validBrief: 0, invalidBrief: 0, launch: 0, wait: 0 };
+  test("4. intake: lintBrief exact-prefix safety, ambition invariants, and planLaunch Gemini-aware fallback", () => {
+    const cov = { validBrief: 0, invalidBrief: 0, timidRejected: 0, hardTrivialRejected: 0, launch: 0, wait: 0 };
 
     fc.assert(
       fc.property(fc.string({ maxLength: 200 }), (junk) => {
         const errs = lintBrief(junk);
+        const ambErrs = lintAmbition(junk);
         assert.ok(Array.isArray(errs));
+        assert.ok(Array.isArray(ambErrs));
         if (errs.length > 0) cov.invalidBrief += 1;
       }),
       { seed: 2026121407, numRuns: 250 },
@@ -369,23 +371,43 @@ describe("fast-check property invariants", () => {
     fc.assert(
       fc.property(
         fc.constantFrom("TOKYO-BEANS/claude-cookbook", "TOKYO-BEANS/example-app"),
-        fc.constantFrom("standard", "hard", "neon"),
-        (repo, fit) => {
+        fc.constantFrom("standard", "hard", "neon", "astra"),
+        fc.constantFrom("10x", "100x", "moonshot", "breakthrough", "whole-class"),
+        fc.constantFrom("measure-first harness", "first-principles feasibility spike", "replay eval benchmark"),
+        (repo, fit, ceiling, proof) => {
+          const modelLabel = fit === "neon" ? "Gemini 4 Neon high" : fit === "astra" ? "GPT-6.3 Astra high" : "Opus 5.5 high";
           const good = [
             `Repository: ${repo}`,
-            "Intake: dispatched from t1 (2026-12-14); do not re-dispatch",
-            `Fit: ${fit} -> ${fit === "neon" ? "Gemini 4 Neon high" : "Opus 5.5 high"}`,
+            "Intake: dispatched from t1 (2026-12-17); do not re-dispatch",
+            `Fit: ${fit} -> ${modelLabel}`,
             "## Outcome",
             "Fix the parser bug and add a test.",
             "## Owner's words",
             "> fix the parser bug",
             "## Attachments",
             "None.",
+            "## Ambition",
+            `Aim for an unconstrained ${ceiling} ceiling via a ${proof} while keeping all 7 stops intact.`,
             "## Close",
             "Merge when green and settle.",
           ].join("\n");
           assert.deepEqual(lintBrief(good), []);
+          assert.deepEqual(lintAmbition(good), []);
           cov.validBrief += 1;
+
+          // Replacing Ambition with timid filler or template placeholder MUST always fail lintBrief.
+          const timid = good.replace(/Aim for an unconstrained[^\n]+/, "Keep it minimal and just patch the symptom without structural changes.");
+          assert.ok(lintBrief(timid).includes("ambition"));
+          assert.ok(lintAmbition(timid).includes("timid"));
+          cov.timidRejected += 1;
+
+          // Hard and Astra fits MUST NEVER accept a Trivial:/Record-only: exemption.
+          if (fit === "hard" || fit === "astra") {
+            const trivialOnHard = good.replace(/Aim for an unconstrained[^\n]+/, "Trivial: single-line edit with no structural impact on the codebase.");
+            assert.ok(lintBrief(trivialOnHard).includes("ambition"));
+            assert.ok(lintAmbition(trivialOnHard).includes("trivial-on-hard"));
+            cov.hardTrivialRejected += 1;
+          }
         },
       ),
       { seed: 2026121408, numRuns: 100 },
