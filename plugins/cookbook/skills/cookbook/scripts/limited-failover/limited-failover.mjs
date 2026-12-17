@@ -127,8 +127,7 @@ function pruneState(state, nowMs) {
   for (const [tid, entry] of Object.entries(state?.threads ?? {})) {
     const events = (Array.isArray(entry?.events) ? entry.events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < STATE_RETENTION_MS);
     const failures = (Array.isArray(entry?.failures) ? entry.failures : []).filter((f) => typeof f?.atMs === "number" && nowMs - f.atMs < STATE_RETENTION_MS).slice(-10);
-    const pendingSend = entry?.pendingSend && typeof entry.pendingSend.atMs === "number" && nowMs - entry.pendingSend.atMs < STATE_RETENTION_MS ? entry.pendingSend : null;
-    if (events.length || failures.length || pendingSend) out.threads[tid] = { events, ...(failures.length ? { failures } : {}), ...(pendingSend ? { pendingSend } : {}) };
+    if (events.length || failures.length) out.threads[tid] = { events, ...(failures.length ? { failures } : {}) };
   }
   for (const [prov, info] of Object.entries(state?.providerLimits ?? {})) {
     const untilMs = parseIsoMs(info?.untilMs);
@@ -449,9 +448,6 @@ export async function main(args, opts = {}) {
     const e = threadEntry(act.threadId);
     e.failures = [...(Array.isArray(e.failures) ? e.failures : []), { atMs: nowMs, kind: act.kind, step, error: String(error ?? "").slice(0, 240) }].slice(-10);
   };
-  if (!cli.dryRun) {
-    for (const s of tick.skipped) if (s.drop && state.threads[s.threadId]) delete state.threads[s.threadId].pendingSend;
-  }
   const { pools } = tick;
   const allActions = tick.actions;
   const allSkipped = tick.skipped;
@@ -492,7 +488,7 @@ export async function main(args, opts = {}) {
           ? act.prompt
           : buildContinuationPrompt({ failedProvider: act.failedProvider, failedModel: act.failedModel, target: chosen, repoSlug: act.scope.repoSlug, resetAt: act.resetAt });
     if (cli.dryRun) {
-      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "would_move" : act.kind === "send" ? "would_resend" : "would_switch", why: act.why, undoCmd: act.undoCmd });
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope?.repoSlug ?? null, from: act.from, to: chosen, status: act.kind === "configure" ? "would_move" : act.kind === "send" ? "would_resend" : "would_switch", why: act.why, undoCmd: act.undoCmd });
       continue;
     }
 
@@ -529,13 +525,10 @@ export async function main(args, opts = {}) {
       e.events = [...(Array.isArray(e.events) ? e.events : []), { atMs: nowMs, runId: act.runId, kind, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model }];
     };
     if (applied.ok && act.kind === "send") {
-      delete threadEntry(act.threadId).pendingSend;
-      if (act.runId) state.handledRuns[act.runId] = { ...(state.handledRuns[act.runId] ?? {}), status: "switched", atMs: nowMs, attempts: prevAttempts + 1 };
+      if (act.runId) state.handledRuns[act.runId] = { ...(state.handledRuns[act.runId] ?? {}), status: "switched", atMs: nowMs };
       writeLog("send");
       results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, to: chosen, status: "resent", why: act.why });
     } else if (applied.ok) {
-      // A sweep continuation that took over a handed-over retry settles it.
-      if (act.kind === "continue" && state.threads[act.threadId]?.pendingSend) delete state.threads[act.threadId].pendingSend;
       if (act.runId && act.kind === "continue") {
         state.handledRuns[act.runId] = { status: "switched", atMs: nowMs, attempts: prevAttempts + 1, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model };
       }
@@ -543,15 +536,17 @@ export async function main(args, opts = {}) {
       writeLog(act.kind);
       results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "moved" : "switched", why: act.why, undoCmd: act.undoCmd });
     } else if (act.kind === "send") {
-      const e = threadEntry(act.threadId);
-      if (e.pendingSend) e.pendingSend = { ...e.pendingSend, attempts: (e.pendingSend.attempts ?? 0) + 1, lastError: String(applied.error ?? "").slice(0, 240) };
+      // Counted per turn; planOwedSends gives up after MAX_SEND_RETRIES.
+      if (act.runId) {
+        const prev = state.handledRuns[act.runId] ?? {};
+        state.handledRuns[act.runId] = { ...prev, status: "error", atMs: nowMs, sendRetries: (prev.sendRetries ?? 0) + 1, error: applied.error };
+      }
       results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "error", step: applied.step, error: applied.error });
     } else if (applied.step === "send") {
-      // The switch took but the continuation did not: record the move (with undo) and retry the send next tick.
+      // The switch took but the continuation did not: record the move (with undo); planOwedSends retries the send.
       if (act.runId) state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, step: "send", error: applied.error };
       addEvent("configure");
       writeLog("configure");
-      threadEntry(act.threadId).pendingSend = { runId: act.runId, prompt, atMs: nowMs, attempts: 1, toProvider: normalizeProvider(chosen.providerInstanceId), target: chosen, lastError: String(applied.error ?? "").slice(0, 240) };
       results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, from: act.from, to: chosen, status: "moved_send_pending", step: applied.step, error: applied.error, undoCmd: act.undoCmd });
     } else {
       if (act.runId && act.kind === "continue") state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, error: applied.error };

@@ -328,8 +328,10 @@ describe("limited-failover watcher", () => {
       ["r1", mkErr("2026-12-17T13:07:44.000Z")],
       ["r1-gem", mkErr("2026-12-17T12:00:00.000Z")],
     ]);
+    // After the switch the thread sits on Gemini, where its new turn failed.
+    const onGemini = { ...threads[0], providerInstanceId: "antigravity", modelSelection: { instanceId: "antigravity", model: "gemini-4-neon", options: [{ id: "thought_level", value: "high" }] } };
     const plan2 = planFailovers({
-      threads: [threads[0]],
+      threads: [onGemini],
       projectsById,
       runsByThread: runsBounce,
       itemsByRun: itemsBounce,
@@ -592,87 +594,76 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
     assert.equal(later.actions[0]?.status, "error", "tries again once the window has passed");
   });
 
-  const pendingState = (over = {}) => ({ ...emptyState(), threads: { [TID]: { events: [], pendingSend: { runId: "r1", prompt: "continue", atMs: T0 - 30_000, attempts: 1, toProvider: "claudeAgent", target: DEFAULT_MODELS.opus, ...over } } } });
+  // The watcher moved TID off Gemini for turn r1 (its last turn, ended on a quota notice); the continuation did not go through.
+  const movedState = (handled = { status: "error", step: "send", attempts: 1 }) => ({
+    ...emptyState(),
+    handledRuns: handled ? { r1: { atMs: T0 - 30_000, ...handled } } : {},
+    threads: { [TID]: { events: [{ atMs: T0 - 30_000, runId: "r1", kind: "configure", fromProvider: "antigravity", toProvider: "claudeAgent", toModel: DEFAULT_MODELS.opus.model }] } },
+  });
   const onClaudeThread = (over = {}) => thread({ providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: DEFAULT_MODELS.opus.model, options: [{ id: "effort", value: "high" }] }, ...over });
+  const notice = new Map([[TID, { assistantCount: 2, quotaNotice: true, durationMs: 600_000 }]]);
+  const drainedBudget = () => budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS);
 
-  test("a pending send is dropped, never sent, when the thread was pinned or snoozed since, or its new pool runs low", () => {
-    const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS);
+  test("owed continuation: sent to the moved thread; never when pinned, snoozed, already sent, or the turn ended normally", () => {
     const runs = [completedRun("r1", T0 - 60_000)];
-    const ok = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs }), budget, state: pendingState(), nowMs: T0 });
-    assert.equal(ok.actions[0]?.kind, "send");
-    for (const th of [onClaudeThread({ pinnedAt: iso(T0 - 1000) }), onClaudeThread({ snoozedUntil: iso(T0 + 3_600_000) })]) {
-      const tick = core.planTick({ snapshot: snap({ th, runs }), budget, state: pendingState(), nowMs: T0 });
-      assert.equal(tick.actions.some((a) => a.kind === "send" || a.kind === "continue"), false, "never messaged");
-      assert.match(tick.skipped.find((s) => s.code === "pending_send_dropped").why, /pinned or snoozed/);
-    }
-    // Claude itself nearly spent now: the retry is handed to the sweep, which moves the thread and still sends the owed continuation.
-    const low = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs }), repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: { ...budgetFor({}, DEFAULT_MODELS), claudeNear: true }, state: pendingState(), nowMs: T0 });
-    assert.match(low.skipped.find((s) => s.code === "pending_send_handover").why, /nearly spent/);
-    assert.equal(low.actions.some((a) => a.kind === "send"), false);
-    assert.equal(low.actions[0]?.source, "sweep");
-    assert.equal(low.actions[0]?.kind, "continue", "the lost turn is still resumed");
-    assert.notEqual(low.actions[0]?.target.providerInstanceId, "claudeAgent");
+    const ok = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs, stats: notice }), budget: drainedBudget(), state: movedState(), nowMs: T0 });
+    assert.deepEqual(ok.actions.map((a) => [a.kind, a.source]), [["send", "owed"]]);
+    assert.equal(ok.actions[0].target.providerInstanceId, "claudeAgent", "sent where the thread is now");
+    const none = (label, args) => assert.equal(core.planTick({ budget: drainedBudget(), nowMs: T0, ...args }).actions.length, 0, label);
+    none("pinned", { snapshot: snap({ th: onClaudeThread({ pinnedAt: iso(T0 - 1000) }), runs, stats: notice }), state: movedState() });
+    none("snoozed", { snapshot: snap({ th: onClaudeThread({ snoozedUntil: iso(T0 + 3_600_000) }), runs, stats: notice }), state: movedState() });
+    none("already sent", { snapshot: snap({ th: onClaudeThread(), runs, stats: notice }), state: movedState({ status: "switched" }) });
+    none("normal end", { snapshot: snap({ th: onClaudeThread(), runs }), state: movedState() });
+    none("owner moved it, not the watcher", { snapshot: snap({ th: onClaudeThread(), runs, stats: notice }), state: emptyState() });
+    none("too old", { snapshot: snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - core.OWED_MAX_AGE_MS - 1)], stats: notice }), state: movedState() });
   });
 
-  test("handed-over retry: kept until the sweep's move with continuation succeeds, then cleared", async (t) => {
-    const dir = tmpState(t);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "state.json"), JSON.stringify(pendingState({ atMs: T0 })));
-    const budget = { ...budgetFor({}, DEFAULT_MODELS), claudeNear: true };
-    const snapshot = snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)] });
-    const readState = () => JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
-    const fail = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + 30_000, apply: () => ({ ok: false, step: "configure", error: "exit 1" }) });
-    assert.equal(fail.actions[0].kind, "continue");
-    assert.ok(readState().threads[TID].pendingSend, "kept while the move has not happened");
-    const sent = [];
-    const ok = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + 60_000, apply: (arg) => (sent.push(arg), { ok: true, step: "sent" }) });
-    assert.equal(ok.actions[0].status, "switched");
-    assert.equal(typeof sent[0].prompt, "string");
-    assert.equal(readState().threads[TID]?.pendingSend, undefined);
+  test("owed continuation on a pool that ran low: the sweep moves the thread and sends it there (rev_b38c820ab80c)", () => {
+    const tick = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: notice }), repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: { ...budgetFor({}, DEFAULT_MODELS), claudeNear: true }, state: movedState(), nowMs: T0 });
+    assert.deepEqual(tick.actions.map((a) => [a.kind, a.source]), [["continue", "sweep"]]);
+    assert.notEqual(tick.actions[0].target.providerInstanceId, "claudeAgent");
   });
 
-  test("a thread waiting on a retried send takes no reactive cap slot from another failed thread", () => {
+  test("a sweep move the continuation cap made configure-only is followed by the owed send next tick (rev_f1cf24ee2659)", () => {
+    // Tick 1: cap of 0 continuations: the sweep only reconfigures.
+    const t1 = core.planTick({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats: notice }), budget: drainedBudget(), state: emptyState(), nowMs: T0, maxPerTick: 0 });
+    assert.deepEqual(t1.actions.map((a) => a.kind), ["configure"]);
+    // The watcher records that move for turn r1; next tick the thread is on Claude and gets its continuation.
+    const t2 = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: notice }), budget: drainedBudget(), state: movedState(null), nowMs: T0 + 30_000 });
+    assert.deepEqual(t2.actions.map((a) => [a.kind, a.source]), [["send", "owed"]]);
+  });
+
+  test("a moved thread whose new turn failed on its new pool is failed over with a continuation (rev_1827d8e8ea56)", () => {
     const quota = [{ type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded" } }];
-    const failedRun = (id, tid) => ({ runId: id, threadId: tid, ordinal: 1, providerInstanceId: "antigravity", status: "failed", requestedAt: iso(T0 - 120_000), completedAt: iso(T0 - 60_000) });
-    const other = thread({ threadId: "mcp:review-fix-2", worktreePath: "/srv/wt-2" });
-    const snapshot = {
-      ...snap({ th: thread(), runs: [failedRun("r1", TID)] }),
-      threads: [thread(), other],
-      runsByThread: new Map([[TID, [failedRun("r1", TID)]], ["mcp:review-fix-2", [failedRun("r2", "mcp:review-fix-2")]]]),
-      itemsByRun: new Map([["r1", quota], ["r2", quota]]),
-    };
-    // TID is still on Gemini with a stale pendingSend (moved): no action for it, and the cap of 1 goes to the other thread.
-    const tick = core.planTick({ snapshot, budget: budgetFor({}, DEFAULT_MODELS), state: pendingState(), nowMs: T0, minAgeMs: 0, maxPerTick: 1 });
-    const reactive = tick.actions.filter((a) => a.source === "reactive");
-    assert.deepEqual(reactive.map((a) => a.threadId), ["mcp:review-fix-2"]);
-    assert.equal(tick.skipped.some((x) => x.code === "tick_cap_reached"), false);
+    const r2 = { runId: "r2", ordinal: 2, providerInstanceId: "claudeAgent", status: "failed", requestedAt: iso(T0 - 120_000), completedAt: iso(T0 - 60_000) };
+    const tick = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 600_000), r2], items: new Map([["r2", quota]]) }), repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: budgetFor({ gemini: "drained" }, DEFAULT_MODELS), state: movedState(), nowMs: T0, minAgeMs: 0 });
+    assert.deepEqual(tick.actions.map((a) => [a.kind, a.source]), [["continue", "reactive"]]);
+    assert.notEqual(tick.actions[0].target.providerInstanceId, "claudeAgent");
   });
 
-  test("a pending thread's own failed quota run still marks its old pool spent", () => {
+  test("a thread already moved off its failed provider gets no second reactive switch; its pool is still marked", () => {
+    const quota = [{ type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded" } }];
     const failed = { runId: "r1", ordinal: 1, providerInstanceId: "antigravity", status: "failed", requestedAt: iso(T0 - 120_000), completedAt: iso(T0 - 60_000) };
-    const quota = [{ type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded" } }];
-    const tick = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [failed], items: new Map([["r1", quota]]) }), budget: budgetFor({}, DEFAULT_MODELS), state: pendingState(), nowMs: T0, minAgeMs: 0 });
+    const tick = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [failed], items: new Map([["r1", quota]]) }), budget: budgetFor({}, DEFAULT_MODELS), state: movedState(), nowMs: T0, minAgeMs: 0 });
     assert.equal(tick.pools.antigravity.drained, true);
-    assert.deepEqual(tick.actions.map((a) => a.kind), ["send"], "only the retried send; no second switch");
+    assert.deepEqual(tick.actions.map((a) => [a.kind, a.source]), [["send", "owed"]], "only the owed send; no second switch");
   });
 
-  test("retried send that fails again counts an attempt; after 3 sends in all it is dropped", async (t) => {
+  test("owed send that keeps failing is given up after 2 retries (3 sends in all)", async (t) => {
     const dir = tmpState(t);
-    const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS);
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "state.json"), JSON.stringify(pendingState({ atMs: T0 })));
+    writeFileSync(join(dir, "state.json"), JSON.stringify(movedState()));
     let sends = 0;
     const apply = (arg) => (assert.equal(arg.skipConfigure, true), sends++, { ok: false, step: "send", error: "t3 thread send failed (exit 1): busy" });
-    const snapshot = snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)] });
+    const snapshot = snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: notice });
     for (let i = 1; i <= 2; i++) {
-      const out = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + i * 30_000, apply });
+      const out = await runMain({ snapshot, budget: drainedBudget(), stateDir: dir, nowMs: T0 + i * 30_000, apply });
       assert.equal(out.actions[0].status, "error");
-      assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).threads[TID].pendingSend.attempts, 1 + i);
+      assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).handledRuns.r1.sendRetries, i);
     }
-    const out = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + 90_000, apply });
+    const out = await runMain({ snapshot, budget: drainedBudget(), stateDir: dir, nowMs: T0 + 90_000, apply });
     assert.equal(out.actions.length, 0);
-    assert.match(out.skipped.find((s) => s.code === "pending_send_dropped").why, /retries used up/);
-    assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).threads[TID]?.pendingSend, undefined);
+    assert.equal(out.skipped.at(0).code, "owed_send_given_up");
     assert.equal(sends, 2);
   });
 
@@ -704,7 +695,6 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
   test("switch took but the continuation send failed: logged with undo, then the send is retried without a second switch", async (t) => {
     const dir = tmpState(t);
     const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS, { gemini: T0 + 48 * 3_600_000 });
-    const stats = new Map([[TID, { assistantCount: 2, quotaNotice: true, durationMs: 600_000 }]]);
     const applied = [];
     let first = true;
     const apply = (arg) => {
@@ -712,25 +702,24 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
       if (first) return (first = false), { ok: false, step: "send", error: "t3 thread send failed (exit 1): busy" };
       return { ok: true, step: "sent" };
     };
-    const out1 = await runMain({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats }), budget, stateDir: dir, nowMs: T0, apply });
+    const out1 = await runMain({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats: notice }), budget, stateDir: dir, nowMs: T0, apply });
     assert.equal(out1.actions[0].status, "moved_send_pending");
     assert.match(out1.actions[0].undoCmd, /t3 thread configure/);
     const log = readFileSync(join(dir, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     assert.equal(log.at(-1).kind, "configure");
     assert.ok(log.at(-1).undoCmd);
     const state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
-    assert.equal(state.threads[TID].pendingSend.runId, "r1");
-    assert.equal(state.threads[TID].events.at(-1).toProvider, "claudeAgent");
+    assert.equal(state.handledRuns.r1.step, "send");
+    assert.deepEqual([state.threads[TID].events.at(-1).runId, state.threads[TID].events.at(-1).toProvider], ["r1", "claudeAgent"]);
     // Next tick: the thread is on Claude now, same last turn: only the send is retried.
-    const onClaude = thread({ providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: DEFAULT_MODELS.opus.model, options: [{ id: "effort", value: "high" }] } });
-    const out2 = await runMain({ snapshot: snap({ th: onClaude, runs: [completedRun("r1", T0 - 60_000)] }), budget, stateDir: dir, nowMs: T0 + 30_000, apply });
+    const snap2 = snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: notice });
+    const out2 = await runMain({ snapshot: snap2, budget, stateDir: dir, nowMs: T0 + 30_000, apply });
     assert.equal(out2.actions[0].status, "resent");
     assert.equal(applied.at(-1).skipConfigure, true);
-    assert.equal(applied.at(-1).prompt, applied[0].prompt);
-    const state2 = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
-    assert.equal(state2.threads[TID].pendingSend, undefined);
+    assert.equal(typeof applied.at(-1).prompt, "string");
+    assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).handledRuns.r1.status, "switched");
     // Nothing more to do on the tick after.
-    const out3 = await runMain({ snapshot: snap({ th: onClaude, runs: [completedRun("r1", T0 - 60_000)] }), budget, stateDir: dir, nowMs: T0 + 60_000, apply });
+    const out3 = await runMain({ snapshot: snap2, budget, stateDir: dir, nowMs: T0 + 60_000, apply });
     assert.equal(out3.actions.length, 0);
     assert.equal(applied.length, 2);
   });

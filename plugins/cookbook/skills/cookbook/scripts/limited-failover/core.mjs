@@ -16,9 +16,10 @@ export const MAX_CONFIGURES_PER_TICK = 20;
 export const EMPTY_RUN_MAX_MS = 60_000;
 // A thread whose sweep move failed this many times in the window is left alone (no retry loop).
 export const MAX_SWEEP_FAILURES_PER_WINDOW = 3;
-// A continuation whose send failed after the switch took is retried this many times, within this long.
-export const MAX_PENDING_SEND_ATTEMPTS = 3;
-export const PENDING_SEND_MAX_AGE_MS = 60 * 60_000;
+// A continuation the watcher owes (its send failed, or its move went configure-only) is retried this many
+// times, while the turn that ended on the spent pool is at most this old.
+export const MAX_SEND_RETRIES = 2;
+export const OWED_MAX_AGE_MS = 30 * 60_000;
 
 export const SAFE_THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{3,199}$/;
 export const SAFE_OPTION_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -326,7 +327,6 @@ export function planFailovers({
   maxPerWindow = MAX_FAILOVERS_PER_WINDOW,
   windowMs = FAILOVER_WINDOW_MS,
   providerCooldownMs = PROVIDER_COOLDOWN_MS,
-  noActionThreadIds = new Set(),
 }) {
   const handledRuns = isObj(state?.handledRuns) ? state.handledRuns : {};
   const threadState = isObj(state?.threads) ? state.threads : {};
@@ -358,14 +358,16 @@ export function planFailovers({
   for (const thread of threads) {
     const threadId = thread.threadId ?? thread.id;
     if (onlyThreadId && threadId !== onlyThreadId) continue;
-    // Threads waiting on a retried send feed pool evidence above but get no second switch (nor a cap slot).
-    if (noActionThreadIds.has(threadId)) continue;
     const runs = runsByThread.get(threadId) ?? [];
     if (!runs.length) continue;
     const latestRun = runs[runs.length - 1];
     const runId = latestRun.runId ?? latestRun.id;
     const failure = detectUsageLimitFailure(thread, latestRun, itemsByRun.get(runId) ?? [], { nowMs, minAgeMs });
     if (!failure) continue;
+    // Already off the failed provider (moved by the watcher, the sweep or the owner): no second switch here;
+    // a continuation the watcher still owes comes from planOwedSends.
+    const currentProv = normalizeProvider(thread.providerInstanceId ?? thread.modelSelection?.instanceId);
+    if (currentProv && currentProv !== failure.failedProvider) continue;
     const untilMs = failure.resetAtMs ?? (failure.completedAtMs ? failure.completedAtMs + providerCooldownMs : nowMs + providerCooldownMs);
     if (failure.poolWide && (!observedProviderLimits[failure.failedProvider] || untilMs > (observedProviderLimits[failure.failedProvider].untilMs ?? 0))) {
       observedProviderLimits[failure.failedProvider] = { untilMs, seenAtMs: nowMs };
@@ -486,7 +488,7 @@ export function planDrainSweep({
   nowMs = Date.now(),
   onlyThreadId = null,
   skipThreadIds = new Set(),
-  resumeThreadIds = new Set(),
+  itemsByRun = new Map(),
   excludedProviders = new Set(),
   sweepProviders = null,
   maxPerWindow = MAX_FAILOVERS_PER_WINDOW,
@@ -549,12 +551,10 @@ export function planDrainSweep({
       skipped.push({ threadId, provider: prov, repoSlug: scope.repoSlug, code: "no_eligible_target", why: `${pool.why ?? prov}; ${pick.why}` });
       continue;
     }
-    const stats = latestRunStats.get(threadId) ?? null;
-    const endedOnDrain =
-      !!latest && latest.status === "completed" && normalizeProvider(latest.providerInstanceId ?? latest.provider) === prov &&
-      (stats?.quotaNotice === true || (stats?.assistantCount === 0 && typeof stats?.durationMs === "number" && stats.durationMs <= EMPTY_RUN_MAX_MS));
-    // A thread whose retried continuation was handed over (its new pool ran low) still owes that turn.
-    let kind = (endedOnDrain || resumeThreadIds.has(threadId)) && !snoozed && !thread.pinnedAt ? "continue" : "configure";
+    // The last turn ended on a spent pool (quota failure, quota notice, or an empty run), on this pool or on
+    // one the thread already left: the move carries a continuation.
+    const endedOnDrain = !!latest && turnEndedOnDrain(thread, latest, latestRunStats.get(threadId) ?? null, itemsByRun.get(latest.runId ?? latest.id) ?? [], nowMs);
+    let kind = endedOnDrain && !snoozed && !thread.pinnedAt ? "continue" : "configure";
     if (kind === "continue") {
       const recent = (Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs && ev.kind !== "configure");
       if (recent.length >= maxPerWindow || continues >= maxContinues) kind = "configure";
@@ -608,57 +608,88 @@ export function quotaNoticeLimits({ threads = [], runsByThread = new Map(), late
   return out;
 }
 
-// Continuations whose send failed after the switch took: retry while nothing else ran on the thread.
-// Dropped (and left to the sweep) when the owner pinned or snoozed the thread since, or its new pool runs low.
-export function planPendingSends({ threads = [], runsByThread = new Map(), state = emptyState(), nowMs = Date.now(), onlyThreadId = null, pools = {} }) {
+// Did this ended turn stop on a spent pool? A quota failure, a quota notice, or an empty run (lost notice).
+export function turnEndedOnDrain(thread, run, stats, items, nowMs = Date.now()) {
+  if (!isObj(run)) return false;
+  if (run.status === "failed") {
+    return !!detectUsageLimitFailure({ ...thread, activeRunId: null, pendingRequestCount: 0, settledAt: null, pinnedAt: null, snoozedUntil: null, parentThreadId: null }, run, items, { nowMs, minAgeMs: 0 });
+  }
+  if (run.status !== "completed") return false;
+  return stats?.quotaNotice === true || (stats?.assistantCount === 0 && typeof stats?.durationMs === "number" && stats.durationMs <= EMPTY_RUN_MAX_MS);
+}
+
+// Continuations the watcher still owes, worked out each tick (no saved queue): the watcher moved this thread
+// for its last turn, that turn ended on a spent pool, the thread now sits on a pool with room, idle, not
+// pinned or snoozed, and no continuation for that turn went through yet. Covers a send that failed after the
+// switch took and a sweep move that the continuation cap turned configure-only.
+export function planOwedSends({ threads = [], projectsById = new Map(), runsByThread = new Map(), itemsByRun = new Map(), latestRunStats = new Map(), repoByCheckout = new Map(), pools = {}, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, maxPerWindow = MAX_FAILOVERS_PER_WINDOW, windowMs = FAILOVER_WINDOW_MS }) {
   const actions = [];
   const skipped = [];
-  const byId = new Map(threads.map((t) => [t.threadId ?? t.id, t]));
-  for (const [tid, entry] of Object.entries(isObj(state?.threads) ? state.threads : {})) {
-    const ps = entry?.pendingSend;
-    if (!isObj(ps) || (onlyThreadId && tid !== onlyThreadId)) continue;
-    const t = byId.get(tid);
-    if (!t) continue;
+  const threadState = isObj(state?.threads) ? state.threads : {};
+  for (const t of threads) {
+    const tid = t.threadId ?? t.id;
+    if (onlyThreadId && tid !== onlyThreadId) continue;
+    const events = Array.isArray(threadState[tid]?.events) ? threadState[tid].events : [];
+    const last = events[events.length - 1];
+    if (!last) continue;
     const rs = runsByThread.get(tid) ?? [];
     const latest = rs[rs.length - 1] ?? null;
-    const stale = typeof ps.atMs !== "number" || nowMs - ps.atMs >= PENDING_SEND_MAX_AGE_MS || (ps.attempts ?? 0) >= MAX_PENDING_SEND_ATTEMPTS;
-    const moved = (latest?.runId ?? latest?.id ?? null) !== (ps.runId ?? null) || normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId) !== ps.toProvider;
+    const runId = latest?.runId ?? latest?.id ?? null;
+    if (!latest || runId === null || last.runId !== runId) continue;
+    const handled = state?.handledRuns?.[runId];
+    if (handled?.status === "switched") continue;
+    if (t.deletedAt || t.archivedAt || t.settledAt || t.parentThreadId) continue;
     const snoozedMs = parseIsoMs(t.snoozedUntil);
-    const held = !!t.pinnedAt || (snoozedMs !== null && snoozedMs > nowMs);
-    const targetLow = pools?.[ps.toProvider]?.near === true;
-    if (stale || moved || held || t.deletedAt || t.archivedAt || t.settledAt) {
-      const why = stale ? "continuation retries used up" : held ? "thread pinned or snoozed since; never messaged" : "thread moved on since the failed send";
-      skipped.push({ threadId: tid, code: "pending_send_dropped", why, drop: true });
+    if (t.pinnedAt || (snoozedMs !== null && snoozedMs > nowMs)) continue;
+    if (t.activeRunId || BUSY_RUN_STATUSES.has(latest.status) || (t.pendingRequestCount ?? 0) > 0) continue;
+    const endMs = parseIsoMs(latest.completedAt) ?? parseIsoMs(latest.requestedAt);
+    if (endMs === null || nowMs - endMs >= OWED_MAX_AGE_MS) continue;
+    const runProv = normalizeProvider(latest.providerInstanceId ?? latest.provider);
+    const cur = normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId);
+    if (!cur || cur === runProv || pools?.[cur]?.near) continue; // not moved yet, or its pool is low: the reactive planner or the sweep owns it
+    if (!turnEndedOnDrain(t, latest, latestRunStats.get(tid) ?? null, itemsByRun.get(runId) ?? [], nowMs)) continue;
+    if ((handled?.sendRetries ?? 0) >= MAX_SEND_RETRIES) {
+      skipped.push({ threadId: tid, runId, code: "owed_send_given_up", why: `continuation for this turn failed ${MAX_SEND_RETRIES + 1} times` });
       continue;
     }
-    if (targetLow) {
-      // Kept until the sweep's move with continuation succeeds (the watcher clears it then).
-      skipped.push({ threadId: tid, code: "pending_send_handover", why: `${ps.toProvider} is nearly spent now; the sweep moves the thread and sends the continuation there`, resume: true });
+    const recent = events.filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs && ev.kind !== "configure");
+    if (recent.length >= maxPerWindow) {
+      skipped.push({ threadId: tid, runId, code: "max_failovers_reached", why: `thread already continued ${recent.length}/${maxPerWindow} times within ${Math.round(windowMs / 3_600_000)}h` });
       continue;
     }
-    if (t.activeRunId || (latest && BUSY_RUN_STATUSES.has(latest.status)) || (t.pendingRequestCount ?? 0) > 0) continue;
-    actions.push({ kind: "send", source: "pending", threadId: tid, title: t.title ?? "", runId: ps.runId ?? null, failedProvider: ps.toProvider, prompt: ps.prompt, target: ps.target, why: "retry the continuation whose send failed after the switch" });
+    const ms = t.modelSelection ?? null;
+    const target = { providerInstanceId: t.providerInstanceId ?? ms?.instanceId ?? cur, model: typeof ms?.model === "string" ? ms.model : t.model ?? null, options: optionsObject(ms) };
+    if (!isAllowedFlagshipTarget(target)) {
+      skipped.push({ threadId: tid, runId, code: "owed_send_not_flagship", why: "current model is not an allowed flagship High+ target" });
+      continue;
+    }
+    const project = projectsById.get(t.projectId) ?? null;
+    const checkoutDir = t.worktreePath || project?.workspaceRoot || null;
+    const repoSlug = parseTokyoBeansRepo(project?.repoSlug) ?? parseTokyoBeansRepo(checkoutDir ? repoByCheckout.get(checkoutDir) : null);
+    actions.push({
+      kind: "send",
+      source: "owed",
+      threadId: tid,
+      title: t.title ?? "",
+      runId,
+      failedProvider: cur,
+      target,
+      prompt: buildContinuationPrompt({ failedProvider: runProv, failedModel: null, target, repoSlug, resetAt: null }),
+      why: "send the continuation still owed for the turn that ended on the spent pool",
+    });
   }
   return { actions, skipped };
 }
 
-// One watcher tick, pure: retries of failed sends, the reactive plan for failed turns, then the proactive drain sweep.
+// One watcher tick, pure: the reactive plan for failed turns, continuations still owed, then the proactive drain sweep.
 export function planTick({ snapshot, repoByCheckout = new Map(), budget, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, minAgeMs = MIN_FAILED_AGE_MS, maxPerTick = MAX_FAILOVERS_PER_TICK, sweepProviders = null }) {
-  // Every thread's failed runs feed pool evidence, pending-send threads included.
-  const withPending = new Set(Object.entries(isObj(state?.threads) ? state.threads : {}).filter(([, e]) => isObj(e?.pendingSend)).map(([tid]) => tid));
-  const plan0 = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick, noActionThreadIds: withPending });
+  const plan = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
   const noticed = quotaNoticeLimits({ ...snapshot, latestRunStats: snapshot.latestRunStats ?? new Map(), nowMs });
-  const observed = { ...plan0.observedProviderLimits };
+  const observed = { ...plan.observedProviderLimits };
   for (const [p, info] of Object.entries(noticed)) if (!observed[p] || info.untilMs > (observed[p].untilMs ?? 0)) observed[p] = info;
   const providerLimits = { ...(isObj(state?.providerLimits) ? state.providerLimits : {}), ...observed };
   const pools = poolPressure(budget, providerLimits, nowMs);
-  const pending = planPendingSends({ ...snapshot, state, nowMs, onlyThreadId, pools });
-  const pendingIds = new Set(pending.actions.map((a) => a.threadId));
-  // A thread waiting on its retried send gets no second switch from the reactive planner.
-  const plan = {
-    actions: plan0.actions.filter((a) => !pendingIds.has(a.threadId)),
-    skipped: plan0.skipped.filter((a) => !pendingIds.has(a.threadId)),
-  };
+  const owed = planOwedSends({ ...snapshot, latestRunStats: snapshot.latestRunStats ?? new Map(), repoByCheckout, pools, state, nowMs, onlyThreadId });
   const sweep = planDrainSweep({
     ...snapshot,
     latestRunStats: snapshot.latestRunStats ?? new Map(),
@@ -668,15 +699,14 @@ export function planTick({ snapshot, repoByCheckout = new Map(), budget, state =
     state,
     nowMs,
     onlyThreadId,
-    skipThreadIds: new Set([...plan.actions, ...plan.skipped, ...pending.actions].map((a) => a.threadId)),
-    resumeThreadIds: new Set(pending.skipped.filter((x) => x.resume).map((x) => x.threadId)),
+    skipThreadIds: new Set([...plan.actions, ...plan.skipped, ...owed.actions].map((a) => a.threadId)),
     excludedProviders: new Set(Object.keys(observed)),
     sweepProviders,
     maxContinues: maxPerTick,
   });
   return {
-    actions: [...pending.actions, ...plan.actions.map((a) => ({ ...a, kind: "continue", source: "reactive" })), ...sweep.actions.map((a) => ({ ...a, source: "sweep" }))],
-    skipped: [...pending.skipped, ...plan.skipped, ...sweep.skipped],
+    actions: [...owed.actions, ...plan.actions.map((a) => ({ ...a, kind: "continue", source: "reactive" })), ...sweep.actions.map((a) => ({ ...a, source: "sweep" }))],
+    skipped: [...owed.skipped, ...plan.skipped, ...sweep.skipped],
     observedProviderLimits: observed,
     providerLimits,
     pools,
