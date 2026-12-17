@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REFUSE_CODE as COMMIT_REFUSES } from "../plugins/cookbook/hooks/freshness-commit.mjs";
-import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, customLine, dispatcherText, installCommitHook, ourClone, ourClones, report } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
+import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, dispatcherText, installCommitHook, ourClone, ourClones, report } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitBin } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
 import { gitFolders } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
 
@@ -134,13 +134,14 @@ function world() {
   const hookText = (file) => (TRAMP && lstatSync(file).isSymbolicLink() ? readFileSync(join(dirname(file), "prior-hook.sh"), "utf8") : readFileSync(file, "utf8"));
   // A program a setting or a script names: started by a shell where files cannot be executed.
   const cmd = (file) => (TRAMP ? `sh ${file}` : file);
-  const land = (file, text, at = src) => {
+  // `keep`: the mirror keeps its last fetch (two minutes), so it does not see this landing yet.
+  const land = (file, text, at = src, { keep = false } = {}) => {
     writeFileSync(join(at, file), text);
     git(at, "add", "-A");
     git(at, "commit", "-q", "-m", `land ${file}`);
     // The mirror fetches again at the next check (a fetch is kept two minutes otherwise).
     const stamp = join(home, ".local", "share", "claude-cookbook", "freshness", "fetched", NAME);
-    if (existsSync(stamp)) utimesSync(stamp, new Date(0), new Date(0));
+    if (!keep && existsSync(stamp)) utimesSync(stamp, new Date(0), new Date(0));
     return git(at, "rev-parse", "HEAD");
   };
   for (const [name, dir] of [[NAME, src], ["claude-cookbook", join(root, "src", "claude-cookbook")]]) {
@@ -325,6 +326,35 @@ test("merging what landed: a clean merge, a conflict resolved, and a new landing
   }
 });
 
+test("merging a landing newer than the mirror's copy passes (the merge holds the copy's head); merging an own branch while behind does not", { ...REAL, timeout: 90_000 }, () => {
+  const w = world();
+  try {
+    const a = w.clone(join(w.root, "a"));
+    writeFileSync(join(a, "mine.md"), "m\n");
+    w.git(a, "add", "-A");
+    assert.equal(w.run(a, ["commit", "-q", "-m", "mine0"]).status, 0, "control: current, committed");
+    // An own side branch, made while current.
+    w.git(a, "switch", "-q", "-c", "side");
+    writeFileSync(join(a, "side.md"), "s\n");
+    w.git(a, "add", "-A");
+    assert.equal(w.run(a, ["commit", "-q", "-m", "side"]).status, 0, "control: current, committed");
+    w.git(a, "switch", "-q", "t3/job");
+    w.land("one.md", "1\n");
+    // The check fetches the mirror (it now holds one.md) and refuses.
+    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"])));
+    // Merging the own side branch while behind is no merge of what landed: refused.
+    assert.ok(refused(w.run(a, ["merge", "-q", "--no-ff", "--no-edit", "side"])));
+    w.run(a, ["merge", "--abort"]);
+    // A newer landing the mirror's copy does not hold yet (its fetch is kept two minutes).
+    w.land("two.md", "2\n", undefined, { keep: true });
+    const r = w.merge(a);
+    assert.equal(r.status, 0, `merge of the newer landing: ${r.stderr}`);
+    assert.equal(w.run(a, ["rev-parse", "-q", "--verify", "HEAD^2"]).status, 0, "a merge commit was made");
+  } finally {
+    w.done();
+  }
+});
+
 test("a hook that was there keeps running after the check, in order, with its own failure; install is idempotent and never deletes one", { ...REAL, timeout: 60_000 }, () => {
   const w = world();
   try {
@@ -477,30 +507,25 @@ test("a crash or a missing script never blocks a commit, and says NOT KNOWN or N
   }
 });
 
-test("an owner's own hook (core.hooksPath, husky) with the check line: wired, refuses only when behind, also as its last line under sh -e", { ...REAL, timeout: 60_000 }, () => {
+test("an owner's own hooks folder (core.hooksPath, husky) is never claimed as checked, whatever its hook holds; nothing is written there", { ...REAL, timeout: 60_000 }, () => {
   const w = world();
   try {
     const a = w.clone(join(w.root, "a"), { install: false });
     const git = gitFolders(a);
     const opts = { home: w.home, node: process.execPath, script: SCRIPT };
+    assert.equal(installCommitHook(git, { ...opts, write: false }).state, "missing", "control: the default folder");
     mkdirSync(join(a, "own-hooks"));
     w.git(a, "config", "core.hooksPath", "own-hooks");
     const file = join(a, "own-hooks", "prepare-commit-msg");
-    const mine = join(w.root, "mine-ran");
-    writeFileSync(file, `#!/bin/sh -e\necho mine >> '${mine}'\n`);
-    chmodSync(file, 0o755);
-    assert.deepEqual([installCommitHook(git, opts).state, installCommitHook(git, opts).file], ["custom", join(a, "own-hooks")], "without the line: reported");
-    writeFileSync(file, `#!/bin/sh -e\necho mine >> '${mine}'\n${customLine({ node: process.execPath, script: SCRIPT })}\n`);
-    assert.equal(installCommitHook(git, opts).state, "wired", "with the line: wired");
-    const ok = w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"]);
-    assert.equal(ok.status, 0, `current: the line as the last line lets the commit pass: ${ok.stderr}`);
-    assert.equal(readFileSync(mine, "utf8"), "mine\n", "the owner's hook ran");
-    w.land("one.md", "1\n");
-    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "y"])), "behind: refused");
-    // A crash of the check never blocks, under sh -e too.
-    writeFileSync(file, `#!/bin/sh -e\n${customLine({ node: process.execPath, script: join(w.root, "crash.mjs") })}\n`);
-    writeFileSync(join(w.root, "crash.mjs"), "process.exit(1);\n");
-    assert.equal(w.run(a, ["commit", "-q", "--allow-empty", "-m", "z"]).status, 0, "a crash of the check: the commit passes");
+    // Hooks that mention the check every way a reading could be fooled: a working call, a
+    // commented one, one after exit 0, one in a hook that is not executable.
+    const call = `${process.execPath} ${SCRIPT} "$@"`;
+    for (const [text, mode] of [[`#!/bin/sh\n${call}\n`, 0o755], [`#!/bin/sh\n# ${call}\n`, 0o755], [`#!/bin/sh\nexit 0\n${call}\n`, 0o755], [`#!/bin/sh\n${call}\n`, 0o644]]) {
+      writeFileSync(file, text);
+      chmodSync(file, mode);
+      assert.deepEqual([installCommitHook(git, opts).state, installCommitHook(git, opts).file], ["custom", join(a, "own-hooks")], text);
+      assert.equal(readFileSync(file, "utf8"), text, "the owner's hook is never written");
+    }
   } finally {
     w.done();
   }
@@ -526,11 +551,11 @@ test("install and status report every clone's state and exit 1 on any gap; 0 onl
     assert.deepEqual([r.code, /git commit check: wired \(written\)/.test(r.lines.join("\n"))], [0, true], r.lines.join("\n"));
     r = await run("status");
     assert.equal(r.code, 0, `all in place: ${r.lines.join("\n")}`);
-    // core.hooksPath without the line.
+    // core.hooksPath: a gap.
     w.git(a, "config", "core.hooksPath", "own-hooks");
     r = await run("status");
     assert.equal(r.code, 1);
-    assert.match(r.lines.join("\n"), /git commit check: custom[\s\S]*add this line[\s\S]*rc=0; env -u NODE_OPTIONS/);
+    assert.match(r.lines.join("\n"), /git commit check: custom[\s\S]*not installed there[\s\S]*Spine's submit check/);
     w.git(a, "config", "--unset", "core.hooksPath");
     // A second earlier hook.
     const hooks = join(a, ".git", "hooks");

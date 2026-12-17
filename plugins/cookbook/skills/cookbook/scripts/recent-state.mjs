@@ -19,7 +19,7 @@
 // It prints at most 3,800 bytes, under context-mode's 4,096-byte cut, and writes the whole report to
 // ~/.local/share/claude-cookbook/recent/; read that file with Read and offset/limit (never cut).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { accessSync, existsSync, constants as fsConstants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -164,9 +164,40 @@ export function gitInvocation(args, env = process.env, { offline = false } = {})
   const extra = offline ? { GIT_NO_LAZY_FETCH: "1" } : {};
   return { argv: [...SAFE_GIT, ...args], env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", ...extra } };
 }
+// Git by an absolute path from the system's own folders, never the caller's PATH (a commit hook
+// gets git's, with the checkout's environment around it); null when none is there, and then
+// nothing is measured ("not known"). Linux and macOS only: on other systems nothing is found.
+const GIT_PATHS = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
+export function gitBin(paths = GIT_PATHS) {
+  for (const p of paths) {
+    try {
+      accessSync(p, fsConstants.X_OK);
+      return p;
+    } catch {
+      // not here
+    }
+  }
+  return null;
+}
+
+// The one environment git gets wherever it writes or reads the shared mirror: the user's home and
+// login, the ssh agent and gh's folder (credentials only: a server is still checked against
+// known_hosts and the system's certificates) and a fixed PATH; nothing else of the caller's. Not
+// kept, as each can point the fetch at another server or certificate and so write a false
+// landed head that other chats then read: git's own variables, XDG_CONFIG_HOME (a second user
+// config), proxy and certificate variables (a fetch behind a proxy is then "not known").
+const KEEP_ENV = ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR"];
+export function cleanEnv(env = process.env) {
+  const out = { PATH: "/usr/local/bin:/usr/bin:/bin" };
+  for (const k of KEEP_ENV) if (typeof env[k] === "string") out[k] = env[k];
+  return out;
+}
+
 function realGit(cwd, args, opts = {}, timeout = 120_000) {
-  const { argv, env } = gitInvocation(args, process.env, opts);
-  const r = spawnSync("git", argv, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, env });
+  const bin = gitBin();
+  if (!bin) return { ok: false, out: "" };
+  const { argv, env } = gitInvocation(args, cleanEnv(), opts);
+  const r = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, env });
   return { ok: r.status === 0, out: str(r.stdout) };
 }
 

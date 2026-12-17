@@ -288,12 +288,12 @@ export function dispatcherText({ node = nodeBin(), script = commitScript() } = {
 // settings (the clone's, the user's and the system's, `includeIf` judged for this repository),
 // from "/" with a clean environment and this home: reading settings runs nothing. { dir } for the
 // default folder; { custom } when core.hooksPath names another (resolved against the checkout's
-// top, as git does), which is never written here: a tool that owns that folder (husky) rewrites it
-// and finds its scripts by its own file names, so the clone is reported with the line to add
-// instead; { error } when git cannot read the settings.
+// top, as git does), which is never written here (a tool that owns that folder, husky, rewrites
+// it); { error } when git cannot read the settings or no git is in the system's folders.
 export function hooksFolder(git, { home = homedir(), bin = gitBin() } = {}) {
-  const env = { ...cleanEnv(), HOME: home };
-  if (home !== homedir() || !env.XDG_CONFIG_HOME) env.XDG_CONFIG_HOME = join(home, ".config");
+  if (!bin) return { error: "no git in the system's folders" };
+  // The user's second config folder too (it may set core.hooksPath): reading settings runs nothing.
+  const env = { ...cleanEnv(), HOME: home, XDG_CONFIG_HOME: home === homedir() && process.env.XDG_CONFIG_HOME ? process.env.XDG_CONFIG_HOME : join(home, ".config") };
   const r = spawnSync(bin, ["--git-dir", git.own, "config", "--get", "core.hooksPath"], { cwd: "/", encoding: "utf8", timeout: 10_000, env });
   const v = String(r.stdout ?? "").trim();
   if (r.status === 1 && !v) return { dir: join(git.shared, "hooks") };
@@ -331,20 +331,16 @@ const lstatOrNull = (p) => {
 };
 
 // One clone's dispatcher: { provider: "git", file, top, state, wrote } with state "wired",
-// "missing" (not there yet; `write` false), "custom" (core.hooksPath without the check line;
-// `file` then names the folder), "conflict" (a hook of someone else is there and an earlier one is
+// "missing" (not there yet; `write` false), "custom" (core.hooksPath names another folder: the
+// check is not there and is never claimed there, since no reading of someone else's hook can show
+// that it runs the check; `file` then names the folder), "conflict" (a hook of someone else is there and an earlier one is
 // already kept aside: never moved over it, the owner merges the two) or "unreadable". Idempotent; a
 // hook of anyone else is moved aside to run after the check, never deleted.
 export function installCommitHook(git, { home = homedir(), write = true, node, script } = {}) {
   const where = hooksFolder(git, { home });
   const check = { node: node ?? nodeBin(), script: script ?? commitScript(home) };
   if (where.error) return { provider: "git", file: git.shared, top: git.top, state: "unreadable", wrote: false };
-  if (where.custom) {
-    // The owner's own hook in that folder, with the check line in it, counts as wired.
-    const there = hookFile(join(where.custom, HOOK));
-    const has = typeof there?.text === "string" && there.exec && there.text.includes(customLine(check));
-    return { provider: "git", file: where.custom, top: git.top, state: has ? "wired" : "custom", wrote: false };
-  }
+  if (where.custom) return { provider: "git", file: where.custom, top: git.top, state: "custom", wrote: false };
   const file = join(where.dir, HOOK);
   const prior = `${file}${PRIOR_SUFFIX}`;
   const want = dispatcherText(check);
@@ -398,15 +394,12 @@ export function ourClones({ home = homedir(), roots = null } = {}) {
   return [...seen.values()];
 }
 
-// The line to add by hand to a clone whose hooks folder another tool owns (core.hooksPath).
-// The line an owner adds to a hook of their own (core.hooksPath, husky): last line or not, under
-// `sh -e` or not, it fails the hook only on the check's refusal; a crash of the check never blocks.
-export const customLine = ({ node = nodeBin(), script = commitScript() } = {}) =>
-  `rc=0; env -u NODE_OPTIONS -u NODE_PATH ${quote(node)} ${quote(script)} "$@" || rc=$?; if [ "$rc" -eq ${REFUSE_CODE} ]; then exit 1; fi`;
 
 function runGit(cwd, args, timeout = 60_000) {
+  const bin = gitBin();
+  if (!bin) return { ok: false, out: "" };
   const { argv, env } = gitInvocation(args, cleanEnv());
-  const r = spawnSync(gitBin(), argv, { cwd, encoding: "utf8", timeout, env });
+  const r = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, env });
   return { ok: r.status === 0, out: String(r.stdout ?? "").trim() };
 }
 
@@ -550,7 +543,7 @@ export async function report({ cmd = "status", home = homedir(), clones = null, 
   const commits = (clones ?? ourClones({ home })).map((git) => installCommitHook(git, { home, write }));
   for (const r of commits) {
     lines.push(`git commit check: ${r.state}${r.wrote ? " (written)" : ""} ${r.top} (${r.file})`);
-    if (r.state === "custom") lines.push(`  core.hooksPath is set there, so it is not written: add this line to that folder's ${HOOK} (anywhere, also as its last line), then run status again: ${customLine({ script: commitScript(home) })}`);
+    if (r.state === "custom") lines.push("  core.hooksPath (husky or the like) names that folder, so the commit check is not installed there and commits there are not measured; Spine's submit check still refuses a stale branch. A gap until the clone uses git's own hooks folder (recipes/freshness-commit.md).");
     if (r.state === "conflict") lines.push(`  a hook of someone else is there and an earlier one is already kept as ${r.file}${PRIOR_SUFFIX}: merge the two into ${r.file}${PRIOR_SUFFIX} by hand, remove ${r.file}, then run install again.`);
     if (r.state === "unreadable") lines.push("  its hooks folder or its settings could not be read or written: look at it by hand, then run status again.");
   }

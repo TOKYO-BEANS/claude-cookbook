@@ -11,13 +11,15 @@
 // read as a file, the landed head comes from this script's own mirror (recent-state.mjs), and the
 // commits between them are counted in that mirror with the checkout's object files lent to it.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants as fsConstants, mkdirSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
 import { gitFolders, gitFoldersOfGitDir, gitText, headCommit, mergeHeads } from "./lib/git-folders.mjs";
-import { ensureMirror, gitInvocation, originOf, run as recentState } from "./recent-state.mjs";
+import { cleanEnv, ensureMirror, gitBin, gitInvocation, originOf, run as recentState } from "./recent-state.mjs";
+
+export { cleanEnv, gitBin };
 
 export const COOKBOOK = "claude-cookbook";
 export const FETCH_TTL_MS = 2 * 60_000; // a mirror fetched this lately is not fetched again
@@ -52,44 +54,14 @@ function checkoutOf(git) {
   return { top: git.top, objects: join(git.shared, "objects"), name: origin.name, ssh: origin.ssh, head: head?.sha ?? "", branch: head?.branch ?? "", merging: mergeHeads(git) };
 }
 
-// Git by an absolute path from the system's own folders: the caller's PATH (a commit hook gets
-// git's, with the checkout's environment around it) never picks the program. "git" when none is
-// there.
-const GIT_PATHS = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
-export function gitBin(paths = GIT_PATHS) {
-  for (const p of paths) {
-    try {
-      accessSync(p, fsConstants.X_OK);
-      return p;
-    } catch {
-      // not here
-    }
-  }
-  return "git";
-}
-
-// The environment git gets here: a short list of the caller's variables, never the rest. A commit
-// hook runs with git's own variables for the checkout (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS
-// from `git -c`, ...); none of them may steer the mirror. Kept: who and where the user is, the
-// network's proxy and certificate settings (a fetch behind a proxy must still measure), and on
-// Windows the variables git cannot start without (with the caller's PATH there: no fixed folder).
-const KEEP_ENV = [
-  "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR",
-  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR",
-  "SystemRoot", "SYSTEMROOT", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "TEMP", "TMP", "COMSPEC", "ComSpec",
-];
-export function cleanEnv(env = process.env, platform = process.platform) {
-  const out = { PATH: platform === "win32" ? String(env.PATH ?? env.Path ?? "") : "/usr/local/bin:/usr/bin:/bin" };
-  for (const k of KEEP_ENV) if (typeof env[k] === "string") out[k] = env[k];
-  return out;
-}
-
 // Git in the script's own mirror only. `objects` lends it a checkout's object files (data, never
 // settings), so a commit the checkout made can be counted without running git there.
 function realGit(cwd, args, { offline = false, objects = "" } = {}, timeout = 20_000) {
+  const bin = gitBin();
+  if (!bin) return { ok: false, out: "" }; // no git where the system keeps it: not known
   const { argv, env } = gitInvocation(args, cleanEnv(), { offline });
   if (objects) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
-  const r = spawnSync(gitBin(), argv, { cwd, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, env });
+  const r = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, env });
   return { ok: r.status === 0, out: str(r.stdout) };
 }
 
@@ -151,8 +123,10 @@ export function measure({ checkout, home = homedir(), now = Date.now(), git = re
   if (m.error) return { name: checkout.name, error: m.error };
   const count = counter(git, m.dir, checkout.objects);
   const behind = count(checkout.head, m.tip);
-  // A commit that landed: nothing in it that the landed head does not hold.
-  const merging = behind !== null && behind > 0 && (checkout.merging ?? []).some((sha) => count(m.tip, sha) === 0 && count(checkout.head, sha) > 0);
+  // A merge of what landed: its commit holds nothing the landed head does not, or it holds the
+  // landed head itself (a landing newer than this mirror's copy: the merge commit is then up to
+  // date). Either way it brings in something HEAD lacks.
+  const merging = behind !== null && behind > 0 && (checkout.merging ?? []).some((sha) => (count(m.tip, sha) === 0 || count(sha, m.tip) === 0) && count(checkout.head, sha) > 0);
   return { name: checkout.name, ref: m.ref, tip: m.tip, behind, ahead: count(m.tip, checkout.head), stale: m.stale, merging };
 }
 
