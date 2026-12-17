@@ -325,10 +325,11 @@ export async function run({ argv, now = Date.now(), home = homedir(), git = real
     const rows = [];
     for (const [n, list] of byName) {
       const project = list[0].project || n;
-      if (!exists(join(list[0].root, ".git"))) continue; // a folder that is no repository (the Inbox)
       const origin = originOf(list[0].root, { readFile });
       if (!origin || origin.name.toLowerCase() !== n.toLowerCase()) {
-        rows.push({ name: project, error: `not read: its origin is not github.com/TOKYO-BEANS/${n}` });
+        // Named, never dropped: a project that vanished would read as "nothing happened".
+        const why = exists(join(list[0].root, ".git")) ? `its .git/config names no single github.com/TOKYO-BEANS/${n} origin` : "no git checkout there";
+        rows.push({ name: project, error: `not read: ${why}` });
         continue;
       }
       const m = ensureMirror({ name: n, home, fetch, ssh: origin.ssh, git, exists, mkdir, source });

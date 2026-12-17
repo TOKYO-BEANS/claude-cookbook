@@ -222,7 +222,7 @@ test("--all: one line per project in the window, from projects under ~/work only
   const { code, out } = await run({ argv: ["--all", "--since", "2026-12-15T00:00:00Z", "--no-fetch"], now: NOW, home: "/home/u", git, chats: withDocs, readFile, exists: () => true, mkdir: () => {}, write: () => {} });
   assert.equal(code, 0);
   assert.match(out, /- busy: 1 commits \(Spine 1\), chats active 2 \(Gemini 1, Codex 1\), 1 open/);
-  assert.match(out, /- docs: not read: its origin is not github\.com\/TOKYO-BEANS\/docs/, "an error row renders instead of crashing");
+  assert.match(out, /- docs: not read: its \.git\/config names no single github\.com\/TOKYO-BEANS\/docs origin/, "an error row renders instead of crashing");
   assert.doesNotMatch(out, /quiet|odd/);
   assert.ok(calls.every((c) => c.startsWith(MIRRORS)), "no git in project folders");
   assert.ok(Buffer.byteLength(out) <= PRINT_LIMIT);
@@ -296,4 +296,28 @@ test("a file the mirror could not read is reported as unread, never as absent", 
   assert.doesNotMatch(out, /none declared/);
   assert.ok(offlineSeen.length > 0 && offlineSeen.every(Boolean), "--no-fetch reads without lazy fetches");
   assert.equal(gitInvocation(["show"], {}, { offline: true }).env.GIT_NO_LAZY_FETCH, "1");
+});
+
+test("--repo refuses a checkout with a foreign origin before any git runs; an ssh origin gets an ssh mirror; --all names a project without a checkout", async () => {
+  const { git, calls } = fakeGit();
+  const foreign = await run({
+    argv: ["--repo", "docs"], now: NOW, home: "/home/u", git, chats: async () => [],
+    exists: (p) => p === "/home/u/work/docs/.git", readFile: () => '[remote "origin"]\n\turl = https://github.com/someone-else/docs.git\n', mkdir: () => {}, write: () => {},
+  });
+  assert.equal(foreign.code, 1);
+  assert.match(foreign.out, /no single github\.com\/TOKYO-BEANS\/docs origin/);
+  assert.equal(calls.length, 0, "no git ran");
+  const ssh = fakeGit();
+  const r = await run({
+    argv: ["--repo", "x"], now: NOW, home: "/home/u", git: ssh.git, chats: async () => [],
+    exists: (p) => p === "/home/u/work/x/.git", readFile: () => '[remote "origin"]\n\turl = git@github.com:TOKYO-BEANS/x.git\n', mkdir: () => {}, write: () => {},
+  });
+  assert.equal(r.code, 0);
+  assert.equal(ssh.calls[0].a, `clone -q --bare --filter=blob:none --no-tags git@github.com:TOKYO-BEANS/x.git ${MIRRORS}/x.git`);
+  const gone = await run({
+    argv: ["--all", "--no-fetch"], now: NOW, home: "/home/u", git: fakeGit().git, readFile: () => { throw new Error("ENOENT"); },
+    chats: async () => [{ id: "a", title: "t", updated: "2026-12-17T10:00:00Z", root: "/home/u/work/moved", project: "moved", open: true, provider: "Gemini" }],
+    exists: () => false, mkdir: () => {}, write: () => {},
+  });
+  assert.match(gone.out, /- moved: not read: no git checkout there/, "a project is named, never silently dropped");
 });
