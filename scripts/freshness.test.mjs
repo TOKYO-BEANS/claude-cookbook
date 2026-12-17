@@ -1170,3 +1170,31 @@ test("the plain form holds against what stands before it: HOME, git's repository
   // An option of git's with a value of its own does not hide the commit behind it.
   assert.deepEqual(t("git -C /wt commit -m a; git --attr-source HEAD commit -m b").dirs, ["/wt", "/main"]);
 });
+
+// Review of chg_1ca85f8b045f, 17 December 2026.
+test("text the shell itself runs (eval, source, .) and git's variables set by a builtin: unreadable, and the folder the command is run from is measured", () => {
+  const t = (command) => shellTargets(command, "/main", "/H");
+  // eval: what its text names is measured, and nothing counts as read.
+  assert.deepEqual([t('eval "cd /b"; git commit -m x').guessed, t('eval "cd /b"; git commit -m x').dirs], [true, ["/b", "/main"]]);
+  const hidden = t('eval "export GIT_DIR=/x/.git"; git -C /tmp commit');
+  assert.deepEqual([hidden.guessed, hidden.dirs], [true, ["/tmp", "/x", "/main"]], "it looks like the plain form and is not");
+  assert.deepEqual([t("eval cd /b \\; git commit").guessed, t("eval cd /b \\; git commit").dirs.includes("/main")], [true, true]);
+  // A file read into the shell.
+  for (const command of ["source ./env.sh && git -C /wt commit", ". ./env.sh; git -C /wt commit", "if true; then source env.sh; fi; git -C /wt commit", "X=1 . ./env.sh; git -C /wt commit", "{ . env.sh; }; git -C /wt commit", "command source env.sh; git -C /wt commit"]) {
+    assert.deepEqual([t(command).guessed, t(command).dirs], [true, ["/wt", "/main"]], command);
+  }
+  // git's repository variables set by a builtin.
+  for (const command of ["read GIT_DIR < f; export GIT_DIR; git -C /tmp commit", "mapfile -t GIT_DIR < f; git -C /tmp commit", "typeset -x GIT_DIR; git -C /tmp commit", "declare -x GIT_WORK_TREE; git -C /tmp commit"]) {
+    assert.deepEqual([t(command).guessed, t(command).dirs], [true, ["/tmp", "/main"]], command);
+  }
+  assert.deepEqual(t("declare -x GIT_DIR=/x/.git; git -C /tmp commit").dirs, ["/tmp", "/x"], "set with its value in the text: that folder is measured");
+  // The same words where no shell runs them change nothing.
+  for (const command of ['git -C /wt commit -m "eval and source are read, and . too"', "ls source && git -C /wt commit", "grep -r source . ; git -C /wt commit", 'bash -c "cd /b" ; git -C /wt commit']) {
+    assert.deepEqual([t(command).guessed, t(command).dirs], [false, ["/wt"]], command);
+  }
+  // Past the depth that is read, a submit counts like a commit: the two passes cannot disagree.
+  const deep = `bash -c "bash -c 'bash -c \\"bash -c 'x y; spine bridge submit'\\"'"`;
+  assert.ok(t(deep).dirs.includes("/main"));
+  assert.ok(t(`spine bridge submit --repo-dir /wt && ${deep}`).dirs.includes("/main"), "a plain submit beside it does not leave the folder out");
+  assert.deepEqual(t("spine bridge submit --repo-dir /wt").dirs, ["/wt"]);
+});

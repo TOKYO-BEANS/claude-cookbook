@@ -74,6 +74,11 @@ const besideGit = (d) => (basename(d) === ".git" ? dirname(d) : d);
 const GIT_ENV = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR)=(.*)$/s;
 const GIT_ENV_NAME = /GIT_(?:DIR|WORK_TREE|COMMON_DIR)/;
 const SEPARATOR = /^[;&|()\n]$/;
+// The word before a command's first word: a separator, a keyword, a prefix command, an assignment.
+const STARTS_COMMAND = /^(?:[;&|()\n{!]|then|do|else|elif|time|command|builtin|exec|[A-Za-z_][A-Za-z0-9_]*=.*)$/s;
+// Past three levels of quotes a text is no longer read: one that may commit or submit counts as
+// a commit in a folder that cannot be read.
+const DEEP = /\b(?:commit|submit)\b/;
 const UNREADABLE = /[$`]/;
 // A folder that can be read from the text: letters, digits and the plain signs a path is written
 // with. Anything else (a variable, a command's output, a pattern: * ? [ ] { } ~) may stand for
@@ -101,9 +106,9 @@ const MAX_FOLDERS = 48; // folders one command may name before it counts as unre
 // out.dirs: { d, root } in the order written; root: later relative folders may start from it
 // (cd, pushd, env -C, git -C). out.submits: the submits found word by word.
 // A quoted word with a space in it is read as a command of its own (bash -c "cd /r && git
-// commit"), three levels deep; deeper, a "commit" in it counts as a commit in a folder that
-// cannot be read. What such a word names counts only when it commits or submits itself: a
-// commit message that mentions a folder names none.
+// commit"), three levels deep; deeper, a "commit" or "submit" in it counts as a commit in a
+// folder that cannot be read. What such a word names counts only when it commits or submits
+// itself, or stands after eval: a commit message that mentions a folder names none.
 function scan(command, depth, out) {
   // A backtick is set apart as a word of its own, so a command inside backticks starts with its
   // own first word (`git commit`), and a folder given in backticks is one that cannot be read.
@@ -124,9 +129,12 @@ function scan(command, depth, out) {
     out.dirs.push({ d: "$", root: false });
     return out;
   };
+  // runs: the command this word is in hands its words to the shell it runs in (eval), so what a
+  // quoted text names counts even when the text does not commit itself (eval "cd /r"; git commit).
+  let runs = false;
   const within = (text) => {
     const o = scan(text, depth + 1, fresh());
-    if (!o.commit && !o.submits) return;
+    if (!runs && !o.commit && !o.submits) return;
     out.commit ||= o.commit;
     out.here ||= o.here;
     out.submits += o.submits;
@@ -138,7 +146,7 @@ function scan(command, depth, out) {
     const inner = quoted(words[i]);
     if (inner !== null && /\s/.test(inner)) {
       if (depth < 3) within(inner);
-      else if (/\bcommit\b/.test(inner)) blindCommit();
+      else if (DEEP.test(inner)) blindCommit();
       continue;
     }
     // Quotes that do not simply wrap the word (an escaped quote inside, or quoted parts glued
@@ -147,10 +155,22 @@ function scan(command, depth, out) {
     if (inner === null && /["'\\]/.test(words[i]) && /\s/.test(words[i])) {
       // $'a\nb': \n and \t stand for a line's end and a tab, so they are taken out whole.
       if (depth < 3) within(words[i].replace(/\\[nrt]/g, "\n").replace(/["'\\]/g, " "));
-      else if (/\bcommit\b/.test(words[i])) blindCommit();
+      else if (DEEP.test(words[i])) blindCommit();
     }
     const w = inner ?? words[i];
-    if (SEPARATOR.test(w)) continue;
+    if (SEPARATOR.test(w)) {
+      runs = false;
+      continue;
+    }
+    // Text the shell itself runs: eval (anywhere as a word), and a file read into the shell
+    // (source, "." where a command starts). What it does to the shell's folder or to git's
+    // variables cannot be read, so the command counts as one whose folder cannot be read.
+    if (w === "eval" || ((w === "source" || w === ".") && (i === 0 || STARTS_COMMAND.test(words[i - 1])))) {
+      runs = w === "eval";
+      out.here = true;
+      out.dirs.push({ d: "$", root: false });
+      continue;
+    }
     if (w === "--repo-dir") {
       if (i + 1 < words.length && !SEPARATOR.test(words[i + 1])) out.dirs.push({ d: folder(words[i + 1]), root: false });
       continue;
