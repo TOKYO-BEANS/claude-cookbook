@@ -46,7 +46,7 @@ const DOUBLE_QUOTED = /^"(?:[^"\\]|\\[\s\S])*"$/;
 const GIT_PATH = /[\\/]git(?:\.exe)?$/;
 const ENV_PATH = /[\\/]env$/;
 // git's own options whose value is the next word when written without "=".
-const VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"]);
+const VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"]);
 // What one pair of quotes around a whole word holds, else null.
 const quoted = (w) => {
   if (w.length < 2) return null;
@@ -58,30 +58,52 @@ const bare = (w) =>
     .replace(/^(["'])([^"']*)\1$/, "$2")
     .replace(/\\([\s\S])/g, "$1")
     .replace(/["']/g, "");
+// A folder as written in a word: what it stands for when the text holds that plainly (no quotes,
+// one pair of quotes around the whole word, or spaces escaped one by one), else "$" for a folder
+// that cannot be read. Quotes are never dropped from inside a word: "/r/Bob's repo" is not
+// "/r/Bobs repo". An empty word ("") is the folder the command is in.
+const folder = (w) => {
+  const q = quoted(w);
+  const t = q ?? (/["'`]/.test(str(w)) ? null : str(w).replace(/\\ /g, " "));
+  return t === null || t.includes("\\") ? "$" : t === "" ? "." : t;
+};
 // The checkout a --git-dir names: the folder its ".git" is in.
 const besideGit = (d) => (basename(d) === ".git" ? dirname(d) : d);
 
 // git's environment variables that say which repository a command works in.
 const GIT_ENV = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR)=(.*)$/s;
+const GIT_ENV_NAME = /GIT_(?:DIR|WORK_TREE|COMMON_DIR)/;
 const SEPARATOR = /^[;&|()\n]$/;
 const UNREADABLE = /[$`]/;
+// A folder that can be read from the text: letters, digits and the plain signs a path is written
+// with. Anything else (a variable, a command's output, a pattern: * ? [ ] { } ~) may stand for
+// another folder once the shell has had it, so the folder then counts as one that cannot be read.
+const READABLE = /^[\p{L}\p{N}_.\/@+,:=% -]+$/u;
+const HOME_START = /^(?:~|\$HOME|\$\{HOME\})(?=$|\/)/;
+// A folder that needs nothing else to be known: readable, and written from the root. Not "~":
+// what that stands for is the shell's HOME at that moment (HOME=/x; git -C ~ commit).
+const exact = (d) => d.startsWith("/") && READABLE.test(d);
+const SPINE_PATH = /(?:^|[\\/])spine(?:\.mjs)?$/;
 const ENV_PLAIN = new Set(["-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "--"]);
 const MAX_FOLDERS = 48; // folders one command may name before it counts as unreadable
 
-// One pass over a command: does it commit, and which folders could it commit in?
+// One pass over a command: does it commit or submit, and which folders does it name?
 //
-// The text is used to ADD folders to measure, never to leave the chat's own folder out, with one
-// exception: a commit that selects its repository itself (git -C, --git-dir, or GIT_DIR= in front
-// of that command). Any other commit lands in "the folder the shell is in", and that cannot be
-// told from text (cd, pushd, popd, cd -, a cd in the background or inside brackets), so out.here
-// is set and the caller measures the folder the command is run from beside every folder named.
-// (17 December 2026: four reviews in a row found another way to make a cleverer reader name the
-// wrong folder. This one does not try to follow the shell.)
+// The text is used to ADD folders to measure. The folder the command is run from is left out in
+// one case only, which needs no reading of the shell at all: every commit is written
+// `git -C <folder> … commit` and every submit has `--repo-dir <folder>` in its own command, the
+// folder plain and written from the root ("/…"). Anything else sets out.here: a commit in "the folder the
+// shell is in", a relative -C, --git-dir, GIT_DIR=, a folder in quotes within quotes, a part that
+// cannot be read. (17 December 2026: six reviews and audits in a row found another way to make a
+// cleverer rule name the wrong folder: cd and popd, git's environment, env's options, quotes
+// inside a word, a GIT_DIR= in front of a command in backticks.)
 //
-// out.dirs: { d, root, shell } in the order written; root: later relative folders may start from
-// it (cd, pushd, env -C, git -C); shell: it moves the shell itself (not git -C). --work-tree and GIT_WORK_TREE are measured but select no repository.
-// A quoted word is read as a command of its own (bash -c "cd /r && git commit"), three levels
-// deep; deeper, a "commit" in it counts as a commit in a folder that cannot be read.
+// out.dirs: { d, root } in the order written; root: later relative folders may start from it
+// (cd, pushd, env -C, git -C). out.submits: the submits found word by word.
+// A quoted word with a space in it is read as a command of its own (bash -c "cd /r && git
+// commit"), three levels deep; deeper, a "commit" in it counts as a commit in a folder that
+// cannot be read. What such a word names counts only when it commits or submits itself: a
+// commit message that mentions a folder names none.
 function scan(command, depth, out) {
   // A backtick is set apart as a word of its own, so a command inside backticks starts with its
   // own first word (`git commit`), and a folder given in backticks is one that cannot be read.
@@ -102,13 +124,20 @@ function scan(command, depth, out) {
     out.dirs.push({ d: "$", root: false });
     return out;
   };
-  let env = false; // GIT_DIR= is written in front of the command this word is in
+  const within = (text) => {
+    const o = scan(text, depth + 1, fresh());
+    if (!o.commit && !o.submits) return;
+    out.commit ||= o.commit;
+    out.here ||= o.here;
+    out.submits += o.submits;
+    out.dirs.push(...o.dirs);
+  };
   for (let i = 0; i < words.length; i += 1) {
     // A quoted word with a space in it is a command of its own; one without is a plain word
     // in quotes ("/usr/bin/git" commit).
     const inner = quoted(words[i]);
     if (inner !== null && /\s/.test(inner)) {
-      if (depth < 3) scan(inner, depth + 1, out);
+      if (depth < 3) within(inner);
       else if (/\bcommit\b/.test(inner)) blindCommit();
       continue;
     }
@@ -117,24 +146,33 @@ function scan(command, depth, out) {
     // and backslash taken as a space. That can only add a commit or a folder, never hide one.
     if (inner === null && /["'\\]/.test(words[i]) && /\s/.test(words[i])) {
       // $'a\nb': \n and \t stand for a line's end and a tab, so they are taken out whole.
-      if (depth < 3) scan(words[i].replace(/\\[nrt]/g, "\n").replace(/["'\\]/g, " "), depth + 1, out);
+      if (depth < 3) within(words[i].replace(/\\[nrt]/g, "\n").replace(/["'\\]/g, " "));
       else if (/\bcommit\b/.test(words[i])) blindCommit();
     }
     const w = inner ?? words[i];
-    if (SEPARATOR.test(w)) {
-      env = false;
-      continue;
-    }
+    if (SEPARATOR.test(w)) continue;
     if (w === "--repo-dir") {
-      if (i + 1 < words.length && !SEPARATOR.test(words[i + 1])) out.dirs.push({ d: bare(words[i + 1]), root: false });
+      if (i + 1 < words.length && !SEPARATOR.test(words[i + 1])) out.dirs.push({ d: folder(words[i + 1]), root: false });
       continue;
     }
-    // cd and pushd: the folder is the first word after their own options (cd -P /r, cd -- /r).
-    // A lone "-" (cd -) names none.
+    // cd and pushd: the folder is the first word after their own options (cd -P /r), and any
+    // word after "--" (cd -- -build). A bare cd goes home. "cd -" goes to the folder before, which
+    // may be one from before this command: a folder that cannot be read.
     if (w === "cd" || w === "pushd") {
       let k = i + 1;
-      while (k < words.length && !SEPARATOR.test(words[k]) && words[k].startsWith("-") && words[k] !== "-") k += 1;
-      if (k < words.length && !SEPARATOR.test(words[k]) && words[k] !== "-") out.dirs.push({ d: bare(words[k]), root: true, shell: true });
+      while (k < words.length && !SEPARATOR.test(words[k]) && words[k].startsWith("-") && words[k] !== "-" && words[k] !== "--") k += 1;
+      if (words[k] === "--") k += 1;
+      const at = k < words.length && !SEPARATOR.test(words[k]) ? words[k] : null;
+      if (at === "-" || (w === "pushd" && at !== null && /^[+-]\d+$/.test(at))) out.dirs.push({ d: "$", root: false });
+      else if (at !== null) out.dirs.push({ d: folder(at), root: true });
+      else if (w === "cd") out.dirs.push({ d: "~", root: true });
+      // A bare pushd and pushd +N / -N go to a folder of the stack, like popd below.
+      else out.dirs.push({ d: "$", root: false });
+      continue;
+    }
+    // popd goes to a folder of the stack, which may be one from before this command.
+    if (w === "popd") {
+      out.dirs.push({ d: "$", root: false });
       continue;
     }
     // GNU env: -C / --chdir names a folder; -u takes a value; the options known to take none are
@@ -145,30 +183,46 @@ function scan(command, depth, out) {
         const o = words[k];
         const value = k + 1 < words.length && !SEPARATOR.test(words[k + 1]) ? words[k + 1] : null;
         if (o === "-C" || o === "--chdir") {
-          out.dirs.push({ d: value === null ? "$" : bare(value), root: true, shell: true });
+          out.dirs.push({ d: value === null ? "$" : folder(value), root: true });
           k += 1;
-        } else if (o.startsWith("--chdir=")) out.dirs.push({ d: bare(o.slice("--chdir=".length)), root: true, shell: true });
-        else if (o.startsWith("-C")) out.dirs.push({ d: bare(o.slice(2)), root: true, shell: true });
+        } else if (o.startsWith("--chdir=")) out.dirs.push({ d: folder(o.slice("--chdir=".length)), root: true });
+        else if (o.startsWith("-C")) out.dirs.push({ d: folder(o.slice(2)), root: true });
         else if (o === "-u" || o === "--unset") k += 1;
         else if (!ENV_PLAIN.has(o) && !o.startsWith("--unset=")) out.dirs.push({ d: "$", root: false });
       }
       continue;
     }
     if (w.startsWith("--repo-dir=")) {
-      out.dirs.push({ d: bare(w.slice("--repo-dir=".length)), root: false });
+      out.dirs.push({ d: folder(words[i].slice("--repo-dir=".length)), root: false });
       continue;
     }
-    const set = GIT_ENV.exec(w);
+    // git's environment: the folder is measured, and selects nothing (whether it still holds at
+    // a commit cannot be told: exported earlier, or in front of a command in backticks).
+    const set = GIT_ENV.exec(words[i]);
     if (set) {
-      out.dirs.push({ d: set[1] === "GIT_WORK_TREE" ? bare(set[2]) : besideGit(bare(set[2])), root: false });
-      // Only GIT_DIR in front of the command itself selects that command's repository. Exported,
-      // it may or may not still hold at a later commit, so that commit is measured here as well.
-      if (set[1] === "GIT_DIR" && !(i > 0 && words[i - 1] === "export")) env = true;
+      out.dirs.push({ d: set[1] === "GIT_WORK_TREE" ? folder(set[2]) : besideGit(folder(set[2])), root: false });
+      continue;
+    }
+    // The same variables named in any other way (export GIT_DIR, unset, +=, printf -v): where git
+    // then works cannot be read from the text.
+    if (GIT_ENV_NAME.test(words[i])) out.dirs.push({ d: "$", root: false });
+    // A submit (spine bridge submit): its checkout is the --repo-dir of that same command, written
+    // as a word of its own (not inside a quoted title), else the folder the shell is in. Another
+    // command's --repo-dir on the line says nothing about it.
+    if (w === "bridge" && i > 0 && i + 1 < words.length && bare(words[i + 1]) === "submit" && SPINE_PATH.test(bare(words[i - 1]))) {
+      out.submits += 1;
+      let named = false;
+      for (let k = i + 2; k < words.length && !SEPARATOR.test(words[k]) && words[k] !== "`"; k += 1) {
+        const o = words[k];
+        const value = o === "--repo-dir" ? (k + 1 < words.length && !SEPARATOR.test(words[k + 1]) ? folder(words[k + 1]) : "$") : o.startsWith("--repo-dir=") ? folder(o.slice("--repo-dir=".length)) : null;
+        if (value !== null) named = exact(value);
+      }
+      if (!named) out.here = true;
       continue;
     }
     if (w !== "git" && !GIT_PATH.test(w)) continue;
     const own = [];
-    let selects = false; // -C or --git-dir: this git command names its repository itself
+    let selects = false; // -C <a plain folder from the root>: where this git command works needs nothing else
     // blind: a part of this git command cannot be read (a variable, a command's output). An
     // unquoted $(...) is split into words of its own, so past it an option's value cannot be told
     // from the subcommand: the walk goes on to the command's end looking for "commit", and a
@@ -188,17 +242,17 @@ function scan(command, depth, out) {
       if (UNREADABLE.test(o)) blind = true;
       if (o === "-C" || o === "--work-tree" || o === "--git-dir") {
         if (j + 1 < words.length && !SEPARATOR.test(words[j + 1])) {
-          own.push({ d: o === "--git-dir" ? besideGit(bare(words[j + 1])) : bare(words[j + 1]), root: o === "-C" });
-          if (o !== "--work-tree") selects = true;
+          const d = folder(words[j + 1]);
+          own.push({ d: o === "--git-dir" ? besideGit(d) : d, root: o === "-C" });
+          if (o === "-C" && exact(d)) selects = true;
           if (UNREADABLE.test(words[j + 1])) blind = true;
           j += 2;
         } else j += 1;
       } else if (o.startsWith("--git-dir=")) {
-        own.push({ d: besideGit(bare(o.slice("--git-dir=".length))), root: false });
-        selects = true;
+        own.push({ d: besideGit(folder(o.slice("--git-dir=".length))), root: false });
         j += 1;
       } else if (o.startsWith("--work-tree=")) {
-        own.push({ d: bare(o.slice("--work-tree=".length)), root: false });
+        own.push({ d: folder(o.slice("--work-tree=".length)), root: false });
         j += 1;
       } else if (VALUE_OPTIONS.has(o)) j += j + 1 < words.length && !SEPARATOR.test(words[j + 1]) ? 2 : 1;
       else if (o.startsWith("-")) j += 1;
@@ -208,32 +262,32 @@ function scan(command, depth, out) {
     if (j < words.length && bare(words[j]) === "commit") {
       out.commit = true;
       out.dirs.push(...own, ...(blind ? [{ d: "$", root: false }] : []));
-      if (blind || !(selects || env)) out.here = true;
+      if (blind || !selects) out.here = true;
     }
   }
   return out;
 }
 
-const fresh = () => ({ commit: false, here: false, dirs: [] });
+const fresh = () => ({ commit: false, here: false, submits: 0, dirs: [] });
 export const commits = (command) => scan(command, 0, fresh()).commit;
 const SUBMIT = /spine(?:\.mjs)?["']?\s+bridge\s+submit(?:\s|$)/;
-const HOME_START = /^(?:~|\$HOME|\$\{HOME\})(?=$|\/)/;
 
 // A shell command that commits or submits: { submit, dirs, guessed, base, tooMany }. null for
 // any other. dirs: every folder the command names, and `base` (the folder it is run from)
-// unless every commit selects its repository itself; a submit always measures `base`, whatever
-// --repo-dir stands in the command (which command a --repo-dir belongs to is not worked out). A
-// relative folder is read from the folder the command is run from and from every folder a cd,
-// pushd or -C named before it: which of them holds cannot be told, so all are measured. "~" and
-// $HOME at a folder's start are the hook's user's home. A folder that cannot be read from the
-// text (another variable, a command's output, a pattern) sets `guessed`: `base` is measured,
+// unless every commit has a plain `-C <folder written from the root>` and every submit has such
+// a --repo-dir in its own command (whatever else they name is measured as well). A relative folder is read from the folder the command is run from and from every
+// folder a cd, pushd or -C named before it: which of them holds cannot be told, so all are
+// measured. "~" and $HOME at a folder's start are the hook's user's home. A folder that cannot
+// be read from the text (anything but letters, digits and plain path signs: another variable, a
+// command's output, a pattern) sets `guessed`: `base` is measured,
 // and decide() refuses the call when `base` is not one of our repositories, because nothing
 // could then be measured. More folders than MAX_FOLDERS sets `tooMany`: decide() refuses the
 // call, because measuring only some of them would let the rest through.
 export function shellTargets(command, cwd, home = homedir()) {
   const c = str(command);
   const found = scan(c, 0, fresh());
-  const submit = SUBMIT.test(c);
+  // A submit either pass finds: the pattern over the whole text, or the words one by one.
+  const submit = SUBMIT.test(c) || found.submits > 0;
   if (!found.commit && !submit) return null;
   const base = str(cwd);
   const tooMany = { submit, dirs: base ? [base] : [], guessed: true, base, tooMany: true };
@@ -241,33 +295,23 @@ export function shellTargets(command, cwd, home = homedir()) {
   const read = new Set();
   let guessed = false;
   const named = [];
-  for (const { d, root, shell } of found.dirs) {
+  for (const { d, root } of found.dirs) {
     if (!d) continue;
     const n = d.replace(HOME_START, () => home);
-    if (/[$`~*?{}]/.test(n)) guessed = true;
-    else named.push({ n, root, shell: shell === true });
+    if (READABLE.test(n)) named.push({ n, root });
+    else guessed = true;
   }
-  const start = base || "/";
-  const addRoot = (a) => {
-    read.add(a);
-    if (!roots.includes(a)) roots.push(a);
-  };
-  // The folders a relative one may start from. A cd is read both ways it can go: from where the
-  // cds before it lead (cd a && cd b), and from the folder the command is run from (the cd before
-  // it was in brackets, or failed). git -C moves no shell: a relative one is read from every
-  // folder so far.
-  let cur = start;
-  for (const { n, root, shell } of named) {
+  // The folders a relative one may start from: the folder the command is run from, and every
+  // folder a cd, pushd, env -C or git -C names, a relative one read from EVERY folder before it.
+  // Which of them the shell is in when it gets there cannot be told from text (a cd in brackets,
+  // one that failed, popd, cd -), so the set holds them all; it doubles with each relative one,
+  // and past MAX_FOLDERS the command is refused whole.
+  for (const { n, root } of named) {
     if (!root) continue;
-    if (isAbsolute(n)) {
-      addRoot(n);
-      if (shell) cur = n;
-    } else if (shell) {
-      const next = resolve(cur, n);
-      addRoot(next);
-      addRoot(resolve(start, n));
-      cur = next;
-    } else for (const r of [...roots]) addRoot(resolve(r, n));
+    for (const a of isAbsolute(n) ? [n] : roots.map((r) => resolve(r, n))) {
+      read.add(a);
+      if (!roots.includes(a)) roots.push(a);
+    }
     if (roots.length > MAX_FOLDERS) return tooMany;
   }
   // Every other folder named, a relative one from each of those: a folder written before the cd
@@ -277,7 +321,9 @@ export function shellTargets(command, cwd, home = homedir()) {
     for (const a of isAbsolute(n) ? [n] : roots.map((r) => resolve(r, n))) read.add(a);
     if (read.size > MAX_FOLDERS) return tooMany;
   }
-  const needsBase = guessed || found.here || submit || read.size === 0;
+  // A submit the word-by-word pass did not find (odd spacing or quoting) is taken as one run in
+  // the shell's folder.
+  const needsBase = guessed || found.here || (submit && found.submits === 0) || read.size === 0;
   const dirs = [...read];
   if (needsBase && base && !dirs.includes(base)) dirs.push(base);
   return { submit, dirs, guessed, base, tooMany: false };
