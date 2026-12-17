@@ -251,7 +251,7 @@ export function decideHandoff({ input, env = {}, now, state = {} }) {
 
 const LAUNCH_REASON = [
   "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before a new chat starts, see whether a chat or Spine Change already has this job.",
-  "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and links (`titleContains` narrows it).",
+  "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and links. A list narrowed by `titleContains` or cut by `limit` helps you search, but only the whole list counts as this step.",
   "2. Check active Spine Changes (`spine.nofix.dev` / board claims) in the job's repository.",
   boardLook,
   "If one has the job, start no second chat: send that chat what you know with `t3_thread_send`. If one only edits the same files or areas, name it in the new chat's brief and say which stay out.",

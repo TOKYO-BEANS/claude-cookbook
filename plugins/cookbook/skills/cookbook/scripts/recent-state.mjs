@@ -331,7 +331,11 @@ const flag = (argv, name) => {
   return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined;
 };
 
-export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, source = SOURCE, readFile = (f) => readFileSync(f, "utf8") }) {
+// `refsFresh` (in-process only, from freshness.mjs): the caller fetched this repository's
+// mirror itself a moment ago, so the branch tips are not fetched a second time; files are still
+// read online (a blobless mirror fetches each new file on first read), unlike --no-fetch (why,
+// 17 December 2026, duplicate-work audit #7: one catch-up fetched the same mirror twice).
+export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, source = SOURCE, readFile = (f) => readFileSync(f, "utf8"), refsFresh = false }) {
   const sinceMs = sinceFrom({ days: flag(argv, "--days"), since: flag(argv, "--since"), now });
   const fetch = !argv.includes("--no-fetch");
   const outDir = join(home, ".local", "share", "claude-cookbook", "recent");
@@ -386,9 +390,10 @@ export async function run({ argv, now = Date.now(), home = homedir(), git = real
     const checkout = [join(home, "work", n), join(home, "Desktop", n)].find((d) => exists(join(d, ".git")));
     const origin = checkout ? originOf(checkout, { readFile }) : null;
     if (checkout && (!origin || origin.name.toLowerCase() !== n.toLowerCase())) return { code: 1, out: `${n}: not read, the checkout ${checkout} has no single github.com/TOKYO-BEANS/${n} origin.` };
-    const m = ensureMirror({ name: n, home, fetch, ssh: Boolean(origin?.ssh), git, exists, mkdir, source });
+    const skipTips = fetch && refsFresh === true && exists(join(home, ".local", "share", "claude-cookbook", "recent", "mirrors", `${n}.git`));
+    const m = ensureMirror({ name: n, home, fetch: fetch && !skipTips, ssh: Boolean(origin?.ssh), git, exists, mkdir, source });
     if (m.error) return { code: 1, out: `${n}: not read, ${m.error}.` };
-    const s = repoState({ dir: m.dir, name: n, sinceMs, fetched: m.fetched, offline: !fetch, git });
+    const s = repoState({ dir: m.dir, name: n, sinceMs, fetched: m.fetched || skipTips, offline: !fetch, git });
     try {
       s.chats = (await chats(home))
         .filter((c) => projectName(c.root, home) === n && (c.open || Date.parse(c.updated) >= sinceMs))

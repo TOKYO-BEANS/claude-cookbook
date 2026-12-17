@@ -122,6 +122,8 @@ test("end to end: board look then claim, read through the hooks' own store, lets
     hookRun({ input: { ...list, tool_input: { allProjects: false, settled: false } }, env, now: NOW - 19 * MIN, io: hookIo });
     hookRun({ input: { ...list, tool_input: { allProjects: true, settled: true } }, env, now: NOW - 19 * MIN, io: hookIo });
     hookRun({ input: { ...list, agent_id: "sub-1" }, env, now: NOW - 19 * MIN, io: hookIo });
+    hookRun({ input: { ...list, tool_input: { allProjects: true, settled: false, titleContains: "Cookbook" } }, env, now: NOW - 19 * MIN, io: hookIo });
+    hookRun({ input: list, env: { T3CODE_THREAD_ID: "thread:delegated-task:x" }, now: NOW - 19 * MIN, io: hookIo });
     assert.equal(store.readState(SESSION).threadListAt, undefined);
     hookRun({ input: list, env, now: NOW - 19 * MIN, io: hookIo });
     // The stop above already passes for 4 h by its own note; take that note away so only the

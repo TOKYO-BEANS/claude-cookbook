@@ -228,7 +228,10 @@ export async function check({ path, checkout: given = null, home = homedir(), no
   let recentText = "";
   if (checkout && catchUp) {
     try {
-      const r = await recent({ argv: ["--repo", checkout.name], now, home, git, ...(source ? { source } : {}), ...(chats ? { chats } : {}) });
+      // The mirror was fetched by measure() just now, or inside FETCH_TTL_MS: recent-state then
+      // reads it without fetching its tips again. A failed or skipped fetch (stale) and it fetches.
+      const refsFresh = Boolean(m && !m.error && !m.stale);
+      const r = await recent({ argv: ["--repo", checkout.name], now, home, git, ...(source ? { source } : {}), ...(chats ? { chats } : {}), ...(refsFresh ? { refsFresh } : {}) });
       recentText = r.code === 0 ? r.out : "";
     } catch {
       recentText = "";
