@@ -1510,7 +1510,10 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
       const git = (_d, args) => {
         calls.push(args.join(" "));
         // HEAD is the clone's commit; the fetched origin/spine-mirror/main is always the landed one.
-        if (args[0] === "rev-parse") return { ok: true, out: args.at(-1) === "HEAD" ? head : LANDED };
+        if (args.join(" ") === "rev-parse HEAD") return { ok: true, out: head };
+        if (args.join(" ") === "rev-parse --verify -q refs/remotes/origin/spine-mirror/main^{commit}") return { ok: true, out: LANDED };
+        if (args[0] === "rev-parse") return { ok: false, out: "" };
+        if (args.join(" ") === "config --get remote.origin.url") return { ok: true, out: "https://github.com/TOKYO-BEANS/claude-cookbook.git" };
         if (args[0] === "merge") {
           if (!ffAgain && head === OLD) return { ok: false, out: "" };
           head = LANDED;

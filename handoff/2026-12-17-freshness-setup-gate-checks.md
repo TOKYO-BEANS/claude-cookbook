@@ -32,6 +32,17 @@
 - Spine sandbox log of the passing run, and this Change's proof page on Spine.
 - Release log: `~/.local/share/claude-cookbook/evidence/freshness-setup-gate-checks-2026-12-17/`.
 
+## Review follow-up (second Change)
+
+chg_7ca9b7dfe8dc landed with 3 medium and 2 low AI review findings. All 5 are fixed in the follow-up Change:
+
+- rev_b9397e2b47ca (medium, security): only the marketplace record was checked against the repo, never the clone's own origin, which is the one Codex and Gemini run the gate from. New `originProblems` requires `remote.origin.url` to be github.com/TOKYO-BEANS/claude-cookbook. It is part of `cloneProblems`, so it also runs on a PC without Claude Code, and `sync` refuses before any fetch. A token kept in the URL is masked in the line.
+- rev_4a6b7d2562e1 (medium, tests): the fake gits answered the landed SHA for any ref. A shared strict fake (`strictGit` in `scripts/guidance.test.mjs`) answers only `rev-parse HEAD`, the exact `refs/remotes/origin/spine-mirror/main^{commit}` read and the origin URL, and fails any other ref. It also asserts the exact fetch refspec and the fast-forward target. The `scripts/freshness.test.mjs` fixture is strict the same way.
+- rev_c73efcf350e3 (medium, tests): new cases for an unreadable landed ref (both fail and each names why) and for no Cookbook clone at all (both print the same line). Origin cases are added too: another repo, another host on a PC without Claude, and a URL with a token.
+- rev_f0883fc22dc7 (low): the hand-fix that `sync` prints, and step 2 of `recipes/plugin-version.md`, now fetch with the explicit refspec, so the ref `status` reads is updated even in a clone re-cloned from `main`.
+- rev_2164f2faa389 (low): the record is compared case-insensitively, and a `git`/`url` source is read for its github.com repo (`githubRepo`). Passing controls cover a lowercase repo, a URL-form record and an ssh origin.
+- Real `status` on the Spine server with the follow-up code: no clone, record, origin or install finding. The commit check is now "missing" only in `/home/agent/work/madmatch`; the commit-check chat installed the other two meanwhile.
+
 ## Notes carried from chg_3aa4c53f2ea5 review (low)
 
 - rev_604fa88492cf: a PC whose only Cookbook install is project-scoped fails the installed-commit check, because `claude plugin update` updates the user-scope install only. Handled by wording: the "no installed commit" line now says to install it at user scope (`claude plugin install cookbook@claude-cookbook --scope user`). No such PC is known.

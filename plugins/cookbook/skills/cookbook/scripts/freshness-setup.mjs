@@ -462,6 +462,8 @@ export function sync({ home = userHome(), path = process.env.PATH ?? "", fixed =
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return { ok: false, lines: [noClone(dir)] };
   const fail = (lines) => ({ ok: false, lines });
+  const origin = originProblems(git, dir);
+  if (origin.length) return fail(origin);
   const before = headOf(git, dir);
   let landed = fetchLanded(git, dir);
   if (!landed) return fail([`Cookbook clone: the fetch of origin ${LANDED_REF} failed; still at the old commit.`]);
@@ -496,7 +498,7 @@ export function sync({ home = userHome(), path = process.env.PATH ?? "", fixed =
   if (now !== landed) {
     const again = fetchLanded(git, dir);
     if (!again || !git(dir, ["merge", "-q", "--ff-only", again]).ok) {
-      lines.push(`Cookbook clone: the plugin update moved it to ${String(now).slice(0, 12)} and it could not be brought back, so the Codex and Gemini hooks may have no gate to run. Fix it by hand: \`git -C ${quote(dir)} fetch origin ${LANDED_REF} && git -C ${quote(dir)} merge --ff-only FETCH_HEAD\`, then \`freshness-setup.mjs status\`.`);
+      lines.push(`Cookbook clone: the plugin update moved it to ${String(now).slice(0, 12)} and it could not be brought back, so the Codex and Gemini hooks may have no gate to run. Fix it by hand: ${HAND_FIX(dir)}, then \`freshness-setup.mjs status\`.`);
       return fail(lines);
     }
     landed = again;
@@ -538,6 +540,30 @@ const restoreScripts = (git, dir) => {
   for (const rel of SCRIPTS) if (!existsSync(join(dir, rel))) git(dir, ["checkout", "HEAD", "--", rel]);
 };
 
+// The fix by hand that also updates MIRROR_REF, whatever fetch refspec the clone has.
+const HAND_FIX = (dir) => `\`git -C ${quote(dir)} fetch origin +refs/heads/${LANDED_REF}:${MIRROR_REF} && git -C ${quote(dir)} merge --ff-only ${MIRROR_REF}\``;
+
+// "owner/repo" of a GitHub repo as written in a record or a git remote URL, lowercased (GitHub
+// names are case-insensitive); "" when it is not a github.com repo.
+export function githubRepo(value) {
+  let v = String(value ?? "").trim();
+  if (!v) return "";
+  v = v.replace(/^git@github\.com:/i, "github.com/").replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").replace(/^[^@/]+@/, "");
+  if (/^github\.com[:/]/i.test(v)) v = v.slice("github.com/".length);
+  else if (/^[^/:]+\.[^/:]+[/:]/.test(v) || v.includes(":")) return ""; // another host
+  v = v.replace(/\/+$/, "").replace(/\.git$/i, "");
+  return /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(v) ? v.toLowerCase() : "";
+}
+
+// The clone's origin must be our repo: Codex and Gemini run the gate from it as a trusted hook.
+function originProblems(git, dir) {
+  const r = git(dir, ["config", "--get", "remote.origin.url"]);
+  const url = r.ok ? r.out : "";
+  if (githubRepo(url) === EXPECTED_REPO.toLowerCase()) return [];
+  const shown = url.replace(/\/\/[^@/]*@/, "//***@"); // never print a token kept in the URL
+  return [`Cookbook clone: its origin is ${url ? `"${shown}"` : "not set"}, not github.com/${EXPECTED_REPO}, so nothing is fetched from it and its gate is not ours. Point it back: \`git -C ${quote(dir)} remote set-url origin https://github.com/${EXPECTED_REPO}.git\`, then run \`freshness-setup.mjs sync\`.`];
+}
+
 const noClone = (dir) => `Cookbook clone: none at ${dir}, so the Codex and Gemini hooks have no gate to run: add the marketplace (\`claude plugin marketplace add ${EXPECTED_REPO}@${LANDED_REF}\`), then run \`freshness-setup.mjs sync\`.`;
 const gateGone = (home) => `gate: the script ${gateScript(home)} is not in the Cookbook clone, so the Codex and Gemini hooks start nothing: \`git -C ${quote(marketplace(home))} checkout HEAD -- ${SCRIPTS[0]}\` or run \`freshness-setup.mjs sync\`.`;
 const commitGone = (home) => `git commit check: the script ${commitScript(home)} is not in the Cookbook clone yet: run \`freshness-setup.mjs sync\`.`;
@@ -547,7 +573,7 @@ const commitGone = (home) => `git commit check: the script ${commitScript(home)}
 export function cloneProblems({ home = userHome(), git = runGit, mirror = "" } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return [noClone(dir)];
-  const out = [];
+  const out = originProblems(git, dir);
   const head = headOf(git, dir);
   if (!mirror) out.push(`Cookbook clone: the landed head is unknown here (no ${MIRROR_REF} in it): run \`freshness-setup.mjs sync\`.`);
   else if (head !== mirror) out.push(`Cookbook clone: at ${head ? head.slice(0, 12) : "no commit"}, not the landed ${mirror.slice(0, 12)} (origin/${LANDED_REF}); local commits there, or a fast-forward that did not finish. Codex and Gemini read this clone, so it must sit exactly at the landed head: look at \`git -C ${quote(dir)} log --oneline ${MIRROR_REF}...HEAD\`, move any work elsewhere, then run \`freshness-setup.mjs sync\`.`);
@@ -560,7 +586,7 @@ export function cloneProblems({ home = userHome(), git = runGit, mirror = "" } =
 export function recordProblems(home = userHome()) {
   const { repo, ref } = marketplaceRecord(home);
   const wrong = [];
-  if (repo !== EXPECTED_REPO) wrong.push(`names ${repo ? `"${repo}"` : "no repo"}, not "${EXPECTED_REPO}"`);
+  if (githubRepo(repo) !== EXPECTED_REPO.toLowerCase()) wrong.push(`names ${repo ? `"${repo}"` : "no repo"}, not "${EXPECTED_REPO}"`);
   if (ref !== LANDED_REF) wrong.push(`follows ${ref ? `"${ref}"` : "GitHub's default branch, the frozen main"}, not "${LANDED_REF}"`);
   if (!wrong.length) return [];
   return [`Claude Code plugin: its marketplace record (${KNOWN}, "claude-cookbook") ${wrong.join(" and ")}, so an update would install another copy and reset this clone. ${PIN_HOW}`];
@@ -597,7 +623,9 @@ export function landedProblems({ home = userHome(), git = runGit, mirror = "", c
 export function marketplaceRecord(home = userHome()) {
   const r = readJson(join(home, ".claude", "plugins", "known_marketplaces.json"));
   const source = r.value?.["claude-cookbook"]?.source;
-  return { repo: typeof source?.repo === "string" ? source.repo : "", ref: typeof source?.ref === "string" ? source.ref : "" };
+  // A github source names owner/repo; a git or url source names a URL (read for its github.com repo).
+  const repo = typeof source?.repo === "string" ? source.repo : typeof source?.url === "string" ? source.url : "";
+  return { repo, ref: typeof source?.ref === "string" ? source.ref : "" };
 }
 
 // The ref Claude Code's marketplace record for the Cookbook follows ("" when none or unreadable).

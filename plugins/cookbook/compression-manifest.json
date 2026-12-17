@@ -609,9 +609,9 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/plugin-version.md": {
-      "compressed_sha": "852b09217465bf87",
-      "bytes": 3300,
-      "est_tokens": 825,
+      "compressed_sha": "01eb1db17b2dccd0",
+      "bytes": 3546,
+      "est_tokens": 887,
       "audited": true,
       "updated_at": "2026-12-17"
     },
