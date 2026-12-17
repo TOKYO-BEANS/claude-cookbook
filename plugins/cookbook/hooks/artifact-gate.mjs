@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // PreToolUse hook of the Cookbook plugin: the artifact gate (artifact-gate-lib.mjs,
 // recipes/owner-replies.md). Runs only on claude.ai artifact publishes and Claude Docs batches;
-// reads the session transcript for the owner's own words and, for publish_files, the local page
+// reads the session transcript for the owner's "Publish as artifact" dialog pick and, for publish_files, the local page
 // files it names. Writes nothing; fails open on any internal error.
 import { readFileSync } from "node:fs";
 import { safeReadRegularFileNoFollow } from "../skills/cookbook/scripts/lib/atomic-io.mjs";
-import { decide, MATCHER_RE, ownerStance, ownerTexts } from "./artifact-gate-lib.mjs";
+import { decide, MATCHER_RE, ownerApproved } from "./artifact-gate-lib.mjs";
 
 const MAX_PAGE_BYTES = 2_000_000;
 
@@ -30,8 +30,7 @@ try {
     } catch {
       transcript = "";
     }
-    const stance = ownerStance(ownerTexts(transcript));
-    out = decide({ tool, input: input.tool_input ?? {}, stance, readFile: readSmall });
+    out = decide({ tool, input: input.tool_input ?? {}, approved: ownerApproved(transcript), readFile: readSmall });
   }
 } catch {
   out = null;

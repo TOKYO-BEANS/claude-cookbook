@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { decide, headings, MATCHER_RE, ownerStance, ownerTexts, pageText, stanceOf } from "../plugins/cookbook/hooks/artifact-gate-lib.mjs";
+import { decide, headings, MATCHER_RE, OPTION, ownerApproved, pageText } from "../plugins/cookbook/hooks/artifact-gate-lib.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/artifact-gate.mjs", import.meta.url));
 const HOOKS_JSON = new URL("../plugins/cookbook/hooks/hooks.json", import.meta.url);
@@ -34,41 +34,16 @@ test("hooks.json runs the gate on the same tools", () => {
   assert.ok(!re.test("mcp__claude-artifacts__read_artifact"));
 });
 
-test("the owner's stance: asks, refuses, last word wins", () => {
-  assert.equal(stanceOf("make me an artifact of the roadmap"), "yes");
-  assert.equal(stanceOf("put it in a Claude doc"), "yes");
-  assert.equal(stanceOf("see https://claude.ai/artifact/123"), null);
-  assert.equal(stanceOf("update https://claude.ai/artifact/123 with the new numbers"), "yes");
-  assert.equal(stanceOf("first dont make it an artifact think it actually is in the rules other providers cant read it?"), "no");
-  assert.equal(stanceOf("don't put this in an artifact"), "no");
-  assert.equal(stanceOf("no artifacts please"), "no");
-  assert.equal(stanceOf("write it up in the repo"), null);
-  assert.equal(stanceOf("other providers can't read artifacts"), "no");
-  assert.equal(stanceOf("check the CI artifacts"), null);
-  assert.equal(stanceOf("the artifact gate is wrong"), null);
-  assert.equal(stanceOf("it shouldn't be an artifact"), "no");
-  assert.equal(stanceOf("what is an artifact?"), null);
-  assert.equal(ownerStance(["make an artifact", "the artifact gate is wrong"]), "yes");
-  assert.equal(stanceOf("<system-reminder>Artifact = owner's phone view</system-reminder> write the plan"), null);
-  assert.equal(ownerStance(["make an artifact", "fine", "dont use an artifact"]), "no");
-  assert.equal(ownerStance(["dont use an artifact", "ok now do make it an artifact"]), "yes");
-  assert.equal(ownerStance(["dont use an artifact", "thanks"]), "no");
-});
-
-test("owner texts: own prompts, mid-turn messages and dialog answers; never relayed briefs or sidechains", () => {
-  const jsonl = [
-    relayed("Owner asked for an artifact of the plan"),
-    prompt("hello"),
-    line({ type: "user", isSidechain: true, message: { content: "make an artifact" } }),
-    line({ type: "user", isMeta: true, message: { content: "make an artifact" } }),
-    answer("first dont make it an artifact"),
-    queued("later"),
-    line({ type: "assistant", message: { content: [{ type: "text", text: "I'll make an artifact" }] } }),
-    "not json",
-  ].join("\n");
-  assert.deepEqual(ownerTexts(jsonl), ["hello", "first dont make it an artifact", "later"]);
-  assert.equal(ownerStance(ownerTexts(jsonl)), "no");
-  assert.equal(ownerStance(ownerTexts(relayed("make an artifact"))), null);
+test("only the owner's exact dialog pick approves; words in prompts never do", () => {
+  assert.equal(OPTION, "Publish as artifact");
+  assert.equal(ownerApproved(answer("Publish as artifact")), true);
+  assert.equal(ownerApproved(answer("publish as artifact ")), true);
+  assert.equal(ownerApproved(answer("Repo doc + Spine link, Publish as artifact")), true);
+  assert.equal(ownerApproved(answer("Keep it in the repo")), false);
+  assert.equal(ownerApproved(answer("don’t publish as artifact")), false);
+  assert.equal(ownerApproved([prompt("make the roadmap an artifact"), queued("put it in a Claude doc"), relayed("Publish as artifact")].join("\n")), false);
+  assert.equal(ownerApproved(line({ type: "user", isSidechain: true, toolUseResult: { answers: { "Q?": "Publish as artifact" } } })), false);
+  assert.equal(ownerApproved("not json\n" + answer("Publish as artifact")), true);
 });
 
 test("page text: titles and headings per tool", () => {
@@ -81,23 +56,25 @@ test("page text: titles and headings per tool", () => {
 });
 
 test("decide: decision material refused, visual work and owner asks pass", () => {
-  assert.ok(denied(decide({ tool: PUB, input: { title: "Spine: build-vs-buy audit & roadmap", content: page("Spine") }, stance: null })));
-  assert.ok(denied(decide({ tool: PUB, input: { title: "Spine", content: page("Spine", "Next steps") }, stance: null })));
-  assert.ok(denied(decide({ tool: "mcp__claude_ai_Claude_Docs__batch", input: { container: { kind: "project", create: { name: "Release plan" } } }, stance: null })));
-  assert.equal(decide({ tool: PUB, input: { title: "Landing page mockup", content: page("Landing page mockup", "Hero") }, stance: null }), null);
-  assert.equal(decide({ tool: PUB, input: { title: "Snake game", content: page("Snake") }, stance: null }), null);
-  assert.equal(decide({ tool: PUB, input: { title: "Homepage design options", content: page("Homepage design options", "Option A") }, stance: null }), null);
-  assert.ok(denied(decide({ tool: PUB, input: { title: "Design system audit", content: page("Design system audit") }, stance: null })));
-  assert.ok(denied(decide({ tool: PUB, input: { title: "Roadmap preview", content: page("Roadmap") }, stance: null })));
-  assert.equal(decide({ tool: PUB, input: { title: "Q1 roadmap", content: page("Q1 roadmap") }, stance: "yes" }), null);
-  assert.equal(decide({ tool: PUB, input: { title: "Landing page mockup", content: page("Mockup") }, stance: "no" }), null);
-  assert.ok(denied(decide({ tool: PUB, input: { title: "Weekly notes", content: page("Weekly notes") }, stance: "no" })));
-  const no = decide({ tool: PUB, input: { title: "Spine", content: page("Spine") }, stance: "no" });
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Spine: build-vs-buy audit & roadmap", content: page("Spine") }, approved: false })));
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Spine", content: page("Spine", "Next steps") }, approved: false })));
+  assert.ok(denied(decide({ tool: "mcp__claude_ai_Claude_Docs__batch", input: { container: { kind: "project", create: { name: "Release plan" } } }, approved: false })));
+  assert.equal(decide({ tool: PUB, input: { title: "Landing page mockup", content: page("Landing page mockup", "Hero") }, approved: false }), null);
+  assert.equal(decide({ tool: PUB, input: { title: "Snake game", content: page("Snake") }, approved: false }), null);
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Tip calculator", content: page("Tip calculator") }, approved: false })));
+  assert.equal(decide({ tool: PUB, input: { title: "Tip calculator", content: page("Tip calculator") }, approved: true }), null);
+  assert.equal(decide({ tool: PUB, input: { title: "Homepage design options", content: page("Homepage design options", "Option A") }, approved: false }), null);
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Design system audit", content: page("Design system audit") }, approved: false })));
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Roadmap preview", content: page("Roadmap") }, approved: false })));
+  assert.equal(decide({ tool: PUB, input: { title: "Q1 roadmap", content: page("Q1 roadmap") }, approved: true }), null);
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Dashboard preview", content: page("Dashboard preview", "Q1 roadmap") }, approved: false })));
+  const no = decide({ tool: PUB, input: { title: "Spine", content: page("Spine", "Decisions") }, approved: false });
   assert.ok(denied(no));
+  assert.match(no.hookSpecificOutput.permissionDecisionReason, /Publish as artifact/);
   assert.match(no.hookSpecificOutput.permissionDecisionReason, /spine\.nofix\.dev/);
   assert.match(no.hookSpecificOutput.permissionDecisionReason, /other providers cant read it/);
-  assert.equal(decide({ tool: "Write", input: { content: "plan" }, stance: "no" }), null);
-  assert.equal(decide({ tool: "mcp__claude_ai_Claude_Docs__batch", input: { container: { kind: "project", id: "x" } }, stance: "no" }), null);
+  assert.equal(decide({ tool: "Write", input: { content: "plan" }, approved: false }), null);
+  assert.equal(decide({ tool: "mcp__claude_ai_Claude_Docs__batch", input: { container: { kind: "project", id: "x" } }, approved: false }), null);
 });
 
 function runHook(input) {
@@ -114,6 +91,8 @@ test("the hook end to end: transcript decides, bad input fails open", () => {
     const call = { tool_name: PUB, transcript_path: tp, tool_input: { title: "Platform roadmap", content: page("Platform roadmap") } };
     assert.ok(denied(runHook(call)));
     writeFileSync(tp, [prompt("audit the platform and make the roadmap an artifact")].join("\n"));
+    assert.ok(denied(runHook(call)));
+    writeFileSync(tp, [prompt("audit the platform"), answer("Publish as artifact")].join("\n"));
     assert.equal(runHook(call), null);
     const html = join(dir, "index.html");
     writeFileSync(html, page("Audit findings"));

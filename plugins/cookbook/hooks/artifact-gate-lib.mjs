@@ -2,88 +2,41 @@
 // Owner, 17 Dec 2026, Spine roadmap chat: "first dont make it an artifact think it actually is in
 // the rules other providers cant read it?" Gemini and Codex cannot open claude.ai artifacts or
 // Claude Docs, so a plan, roadmap, audit or decision page there is a record only Claude can read.
-// PreToolUse refuses a publish of such a page unless the owner, in their own words in this chat,
-// asked for an artifact (or a Claude doc). Visual work (designs, previews, games) passes. Pure
-// functions; artifact-gate.mjs wires in the transcript and the files. Fails open.
+// PreToolUse refuses every new page unless the owner picked the dialog option "Publish as artifact"
+// in this chat; without that pick only visual work (a design, preview or game by its title) passes,
+// and only when neither its title nor its headings name core owner material. No guessing from free text: two review rounds
+// showed every word-based reading of "the owner asked" misfires (curly apostrophes, "Spine
+// Change", "build artifacts"). Pure functions; artifact-gate.mjs wires in the transcript and the
+// files. Fails open.
 
 export const MATCHER_RE = /^mcp__.*(?:claude[-_]artifacts__(?:publish_version|publish_files|edit_version|create_from_type)|Claude_Docs__batch)$/;
-
-// A mention of the thing itself; "claude doc" and a claude.ai artifact link count as asking.
-const MENTION_RE = /\b(?:artifacts?|claude[\s-]+docs?)\b|claude\.ai\/(?:artifact|public)/gi;
-// A negation shortly before a mention: "dont make it an artifact", "no artifact", "can't be an artifact".
-const NEGATION_RE = /(?:\b(?:no|not|never|without|stop|avoid|instead\s+of|rather\s+than|skip)\b|\b(?:do|does|did|ca|can|could|wo|would|should|is|are|was|were)(?:n'?t|\s+not)\b|\bdont\b|\bcannot\b)[^.!?\n]{0,30}$/i;
-// A request shortly before a mention: only "make it an artifact", "put it in a Claude doc", "update
-// claude.ai/artifact/…" count as asking; "other providers can't read artifacts", "the CI artifacts"
-// or "the artifact gate" do not.
-const REQUEST_RE = /\b(?:make|create|publish|build|put|turn|write|use|want|give|send|share|show|prefer|update|fix|change|edit|do)\b[^.!?\n]{0,40}$/i;
-// Owner material by its title or headings: plans, roadmaps, audits, decisions, reports.
-const MATERIAL_RE = /\b(?:road\s?maps?|plans?|planning|audits?|decisions?|decide|build[\s-]+(?:vs\.?|versus|or)[\s-]+buy|proposals?|strateg(?:y|ies)|recommendations?|reports?|findings|handoffs?|lessons|next\s+steps|priorit(?:y|ies|ise|ize)|options|trade[\s-]?offs?|reviews?|retro(?:spective)?s?)\b/i;
 
 // Visual work by its title: passes unless the title also names core owner material.
 const VISUAL_RE = /\b(?:mock-?ups?|prototypes?|wireframes?|designs?|ui|ux|previews?|landing|homepage|hero|screens?|games?|logos?|icons?|illustrations?)\b/i;
 const CORE_RE = /\b(?:road\s?maps?|plans?|audits?|decisions?|build[\s-]+(?:vs\.?|versus|or)[\s-]+buy|reports?|handoffs?|lessons|findings|strateg(?:y|ies)|proposals?)\b/i;
 
-const RELAYED = "sent this message, not the user"; // T3 Code's line on a message another chat sent
+// The one owner signal that lets owner material through: this exact dialog option, picked.
+export const OPTION = "Publish as artifact";
 
-const stripReminders = (s) => String(s ?? "").replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, " ");
-
-const textOf = (content) => {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  return content.filter((x) => x?.type === "text").map((x) => String(x.text ?? "")).join("\n");
-};
-
-// "yes", "no" or null: the owner's last word in one text on making an artifact. A mention that
-// neither asks nor refuses leaves the stance as it was.
-export function stanceOf(text) {
-  const s = stripReminders(text);
-  let stance = null;
-  for (const m of s.matchAll(MENTION_RE)) {
-    const before = s.slice(Math.max(0, m.index - 60), m.index);
-    if (NEGATION_RE.test(before)) stance = "no";
-    else if (REQUEST_RE.test(before)) stance = "yes";
-  }
-  return stance;
-}
-
-// The owner's own texts in a JSONL transcript, oldest first: prompts the owner typed (not ones
-// another chat relayed), messages typed mid-turn, and answers to question dialogs.
-export function ownerTexts(jsonl) {
-  const out = [];
+// True when the owner picked OPTION in a question dialog of this chat (not a subagent's).
+export function ownerApproved(jsonl) {
+  const want = OPTION.toLowerCase();
   for (const line of String(jsonl ?? "").split("\n")) {
-    if (!line || !(line.includes('"user"') || line.includes('"queued_command"'))) continue;
+    if (!line || !line.includes('"answers"')) continue;
     let o;
     try {
       o = JSON.parse(line);
     } catch {
       continue;
     }
-    if (o.isSidechain || o.isMeta || o.isCompactSummary) continue;
-    if (o.type === "attachment" && o.attachment?.type === "queued_command" && o.attachment.commandMode !== "task-notification") {
-      const p = o.attachment.prompt;
-      const t = typeof p === "string" ? p : textOf(p);
-      if (t && !t.includes(RELAYED)) out.push(t);
-      continue;
-    }
-    if (o.type !== "user") continue;
+    if (o.type !== "user" || o.isSidechain) continue;
     const answers = o.toolUseResult?.answers;
-    if (answers && typeof answers === "object") {
-      out.push(Object.values(answers).map(String).join("\n"));
-      const notes = o.toolUseResult?.annotations;
-      if (notes && typeof notes === "object") out.push(Object.values(notes).map((n) => String(n?.notes ?? "")).join("\n"));
-      continue;
+    if (!answers || typeof answers !== "object") continue;
+    for (const a of Object.values(answers)) {
+      if (String(a).split(/\s*,\s*/).some((x) => x.trim().toLowerCase() === want)) return true;
     }
-    const t = textOf(o.message?.content);
-    if (t && !t.includes(RELAYED)) out.push(t);
   }
-  return out;
-}
-
-// The owner's standing word in the chat: the last text that mentions artifacts decides.
-export function ownerStance(texts) {
-  let stance = null;
-  for (const t of texts) stance = stanceOf(t) ?? stance;
-  return stance;
+  return false;
 }
 
 // Title and headings of an HTML or Markdown page.
@@ -116,22 +69,21 @@ export function pageText(tool, input = {}, { readFile = () => "" } = {}) {
 }
 
 export const REASON = [
-  "Artifact gate (the Cookbook, recipes/owner-replies.md): no claude.ai artifact or Claude doc for a plan, roadmap, audit, report or decision.",
+  "Artifact gate (the Cookbook, recipes/owner-replies.md): no claude.ai artifact or Claude doc for a plan, roadmap, audit, report, decision or any other page that is not visual work.",
   'Owner, 17 Dec 2026: "first dont make it an artifact think it actually is in the rules other providers cant read it?" Gemini and Codex cannot open artifacts.',
   "Instead: write it as a doc or handoff entry in the owning repo, land it in a Spine Change, and give the owner the Change page link on spine.nofix.dev. Put each open decision in a question dialog that stands on its own.",
-  "Visual work (a design, preview or game) passes; an artifact passes when the owner asks for one in their own words in this chat.",
+  `Visual work (a design, preview or game, by its title) passes when neither its title nor its headings name owner material. If the owner wants this page as an artifact anyway, ask them in a question dialog with the option "${OPTION}"; their pick lets every page through for the rest of this chat.`,
 ].join("\n");
 
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 
 // null (let it run) or a PreToolUse refusal.
-export function decide({ tool, input, stance, readFile }) {
+export function decide({ tool, input, approved, readFile }) {
   if (!MATCHER_RE.test(String(tool ?? ""))) return null;
-  if (stance === "yes") return null;
+  if (approved) return null;
   const text = pageText(tool, input ?? {}, { readFile });
   if (text === null) return null;
   const title = String(input?.title ?? input?.container?.create?.name ?? "");
-  if (VISUAL_RE.test(title) && !CORE_RE.test(title)) return null;
-  if (stance === "no") return deny(`${REASON}\nThis chat's owner said no artifact.`);
-  return MATERIAL_RE.test(text) ? deny(REASON) : null;
+  if (VISUAL_RE.test(title) && !CORE_RE.test(text)) return null;
+  return deny(REASON);
 }

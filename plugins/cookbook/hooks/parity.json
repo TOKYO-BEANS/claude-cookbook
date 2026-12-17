@@ -239,14 +239,14 @@
     },
     {
       "id": "artifact-gate",
-      "rule": "No claude.ai artifact or Claude doc for owner plans, roadmaps, audits, reports or decisions unless the owner asks for one in their own words: Gemini and Codex cannot read them; the record is the owning repo doc or handoff plus the Spine Change link (owner 17 Dec 2026; recipes/owner-replies.md).",
+      "rule": "No claude.ai artifact or Claude doc for owner plans, roadmaps, audits, reports or decisions unless the owner picks \"Publish as artifact\" in a question dialog: Gemini and Codex cannot read them; the record is the owning repo doc or handoff plus the Spine Change link (owner 17 Dec 2026; recipes/owner-replies.md).",
       "files": [
         "hooks/artifact-gate.mjs",
         "hooks/artifact-gate-lib.mjs"
       ],
       "claude": {
         "level": "hook",
-        "how": "plugin hooks.json: PreToolUse refusal on claude-artifacts publish_version, publish_files, edit_version, create_from_type and Claude Docs batch create, when the page title or headings name owner material and the owner did not ask for an artifact in this chat."
+        "how": "plugin hooks.json: PreToolUse refusal on claude-artifacts publish_version, publish_files, edit_version, create_from_type and Claude Docs batch create, when the page title or headings name owner material and the owner did not pick the dialog option \"Publish as artifact\" in this chat."
       },
       "codex": {
         "level": "instruction",
@@ -258,7 +258,7 @@
         "how": "No claude.ai artifact or Claude Docs tool is wired into Gemini; Antigravity keeps its own plan and walkthrough artifacts in its brain folder, which other providers do not read. The rule in recipes/owner-replies.md and decision-records.md, read through GEMINI.md, says owner material goes into the owning repo.",
         "gap": "Port the gate into the Antigravity hooks file (`freshness-setup.mjs install`) as a check that owner plans and decisions land in a repo file, once a real T3 session of Gemini has shown its hook events run."
       },
-      "sha256": "4c3e464ef8cb5e989a0512cdf54c0ba48ec3b65cecf10065874d4cba2c44c268"
+      "sha256": "4f62abc533b2bd0cb6dbeb158244f7974774c5917ad5c9744464e1a143d88f18"
     }
   ]
 }
