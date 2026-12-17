@@ -789,3 +789,15 @@ test("cleanTranscript keeps a __proto__ key as a key of the copy, masked, and ne
   assert.deepEqual(out.constructor, { prototype: "kept" });
   assert.equal({}.note, undefined, "Object.prototype is untouched");
 });
+
+test("the digest counts a settle that names the chat's own thread (from currentThreadId), not one naming another thread", () => {
+  const own = "mcp:launch:own";
+  const settle = (threadId) => ({ type: "assistant", message: { id: `m${Math.random()}`, content: [{ type: "tool_use", id: `t${Math.random()}`, name: "mcp__t3-code__t3_thread_organize", input: { action: "settle", threadId } }] } });
+  const listed = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "x", content: [{ type: "text", text: `{"projectId":null,"currentThreadId":"${own}","threads":[]}` }] }] } };
+  const prompt = (text) => ({ type: "user", message: { role: "user", content: text } });
+  const queued = { type: "attachment", attachment: { type: "queued_command", prompt: "late", commandMode: "prompt" } };
+  const mine = sessionSignals([prompt("a"), listed, settle(own), queued], { provider: "claude", project: "p", session: "own-id" });
+  assert.deepEqual(mine.cancelledSettles, [{ message: "late" }]);
+  const sweep = sessionSignals([prompt("a"), listed, settle("mcp:other"), queued], { provider: "claude", project: "p", session: "sweep" });
+  assert.equal(sweep.cancelledSettles, undefined);
+});

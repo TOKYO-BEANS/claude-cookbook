@@ -2,21 +2,24 @@
 // What changed lately in a repository, newest first, so a chat catches up before it reads older docs.
 // See recipes/catch-up.md; recipes/model-budget.md points there for a provider back after a spent week.
 //
-//   node recent-state.mjs --repo <owner/name | name | path> [--days 7 | --since <ISO>] [--no-fetch] [--probe]
+//   node recent-state.mjs --repo <owner/name | name | path> [--days 7 | --since <ISO>] [--no-fetch]
 //   node recent-state.mjs --all [--days 7 | --since <ISO>] [--no-fetch]
 //
 // One repo: the newest handoff entries (handoff/*.md and HANDOFF.md, by the date in the file name, else
 // the last commit), the commits on origin/spine-mirror/main (else origin/main) with who made them (the
 // Co-Authored-By trailer names Claude, Gemini or Codex), the chats on that project that are still
 // open in T3 Code, and the live probe the repo declares (a line "Live probe: `<command>`" in its
-// CLAUDE.md or AGENTS.md). --probe runs that command (30 s). --all: one line per project with work in
-// the window: "what happened while you were out".
+// CLAUDE.md or AGENTS.md), printed only: this script never runs a repo's command. --all: one line per
+// project with work in the window: "what happened while you were out".
+// Git runs only in a checkout under ~/work or ~/Desktop whose origin is github.com/TOKYO-BEANS/* and
+// whose local .git/config holds only allowlisted keys (a planted core.sshCommand, fsmonitor, hook path,
+// credential helper or alias would run on the host); any other checkout is reported, not read.
 // It prints at most 3,800 bytes, under context-mode's 4,096-byte cut, and writes the whole report to
 // ~/.local/share/claude-cookbook/recent/; read that file with Read and offset/limit (never cut).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PRINT_LIMIT = 3800;
@@ -112,8 +115,7 @@ export function renderRepo(s) {
   for (const c of s.chats) out.push(`- ${c.updated.slice(0, 16)} [${c.provider ?? "?"}${c.open ? ", open" : ", settled"}] ${oneLine(c.title, 70)} (${c.id})`);
   out.push("", "## Live probe");
   if (!s.probe) out.push("- none declared (add a line \"Live probe: `<command>`\" to the repo's CLAUDE.md)");
-  else if (s.probeResult) out.push(`- \`${s.probe}\` exit ${s.probeResult.code}:`, ...s.probeResult.lines.map((l) => `  ${oneLine(l, 160)}`));
-  else out.push(`- declared: \`${s.probe}\` (run it now, or pass --probe)`);
+  else out.push(`- declared, not run by this script: \`${oneLine(s.probe, 200)}\` (read it; run it yourself only if it is a read-only check such as dig or curl -sI)`);
   out.push("", `## Commits on ${s.ref} (${s.commits.length}${s.moreCommits ? "+" : ""}), newest first`);
   if (!s.commits.length) out.push("- none in the window");
   for (const c of s.commits) out.push(`- ${c.date} ${c.hash} [${c.who}] ${oneLine(c.subject, 100)}`);
@@ -126,6 +128,10 @@ export function renderAll(rows, sinceIso) {
   for (const r of rows) {
     const who = Object.entries(r.who).map(([k, v]) => `${k} ${v}`).join(", ");
     const by = Object.entries(r.chatsBy ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
+    if (r.error) {
+      out.push(`- ${r.name}: ${r.error}`);
+      continue;
+    }
     out.push(`- ${r.name}: ${r.commits} commits${who ? ` (${who})` : ""}, chats active ${r.active ?? 0}${by ? ` (${by})` : ""}, ${r.open} open${r.newest ? `, newest handoff ${r.newest}` : ""}`);
   }
   out.push("", "Per repository: node recent-state.mjs --repo <name>");
@@ -147,8 +153,10 @@ export function clipForPrint(text, file, limit = PRINT_LIMIT) {
 }
 
 // ---------- the I/O around it (injectable for tests) ----------
+const SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never"];
 function realGit(cwd, args, timeout = 30_000) {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024 });
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" };
+  const r = spawnSync("git", [...SAFE_GIT, ...args], { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, env });
   return { ok: r.status === 0, out: str(r.stdout) };
 }
 
@@ -181,16 +189,40 @@ async function realChats(repoDir, home) {
   }
 }
 
+// Only a project checkout: <home>/work/<name> or <home>/Desktop/<name>, never any other path.
 export function repoDirFor(repo, { home = homedir(), exists = existsSync } = {}) {
   const r = str(repo).trim();
   if (!r) return null;
-  if (isAbsolute(r)) return r;
+  const roots = [join(home, "work"), join(home, "Desktop")];
+  if (isAbsolute(r)) {
+    const d = resolve(r);
+    return roots.includes(dirname(d)) && exists(join(d, ".git")) ? d : null;
+  }
   const name = r.includes("/") ? r.split("/").pop() : r;
-  for (const d of [join(home, "work", name), join(home, "Desktop", name)]) if (exists(join(d, ".git"))) return d;
+  if (!/^[A-Za-z0-9._-]+$/.test(name) || name === "." || name === "..") return null;
+  for (const root of roots) if (exists(join(root, name, ".git"))) return join(root, name);
   return null;
 }
 
+// Local .git/config keys a project checkout may hold; anything else (core.sshCommand, core.fsmonitor,
+// core.hooksPath, credential.*, alias.*, include*, url.*, filter.*, remote.*.uploadpack ...) means the
+// checkout is not read. branch.* keys are plain data (T3 Code writes branch.<b>.t3-merge-base and
+// gh-merge-base in every checkout) and git never runs them.
+const SAFE_KEYS = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)|remote\.origin\.(url|fetch)|branch\..+|extensions\.(worktreeconfig|objectformat)|gc\.auto|fetch\.prune|pull\.(rebase|ff)|user\.(name|email)|init\.defaultbranch)$/i;
+const ORIGIN = /^(https:\/\/github\.com\/|git@github\.com:)TOKYO-BEANS\/[A-Za-z0-9._-]+?(\.git)?$/;
+
+export function trustProblem(dir, { git = realGit } = {}) {
+  const url = git(dir, ["config", "--local", "--get", "remote.origin.url"]).out.trim();
+  if (!ORIGIN.test(url)) return "origin is not github.com/TOKYO-BEANS/*";
+  const keys = git(dir, ["config", "--local", "--list", "--name-only"]).out.split("\n").map((k) => k.trim()).filter(Boolean);
+  const bad = [...new Set(keys.filter((k) => !SAFE_KEYS.test(k)))];
+  return bad.length ? `local git config has unexpected keys (${bad.slice(0, 3).join(", ")})` : null;
+}
+
 export function repoState({ dir, sinceMs, fetch = true, git = realGit }) {
+  const sinceIso0 = new Date(sinceMs).toISOString();
+  const problem = trustProblem(dir, { git });
+  if (problem) return { name: basename(dir), since: sinceIso0, ref: "-", fetched: false, commits: [], moreCommits: false, handoffs: [], topEntry: null, newestElsewhere: null, probe: null, untrusted: problem };
   const fetched = fetch ? git(dir, ["fetch", "-q", "origin"]).ok : false;
   const ref = REFS.find((r) => git(dir, ["rev-parse", "-q", "--verify", `${r}^{commit}`]).ok) ?? "HEAD";
   const sinceIso = new Date(sinceMs).toISOString();
@@ -220,18 +252,12 @@ export function repoState({ dir, sinceMs, fetch = true, git = realGit }) {
   return { name: basename(dir), since: sinceIso, ref, fetched, commits: all.slice(0, 30), moreCommits: all.length > 30, handoffs: picked, topEntry, newestElsewhere, probe: probeFrom(docs) };
 }
 
-function runProbe(dir, cmd) {
-  const r = spawnSync("bash", ["-c", cmd], { cwd: dir, encoding: "utf8", timeout: 30_000 });
-  const lines = `${str(r.stdout)}${str(r.stderr)}`.split("\n").filter(Boolean).slice(-15);
-  return { code: r.status ?? "timeout", lines };
-}
-
 const flag = (argv, name) => {
   const at = argv.indexOf(name);
   return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined;
 };
 
-export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, probe = runProbe }) {
+export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync }) {
   const sinceMs = sinceFrom({ days: flag(argv, "--days"), since: flag(argv, "--since"), now });
   const fetch = !argv.includes("--no-fetch");
   const outDir = join(home, ".local", "share", "claude-cookbook", "recent");
@@ -240,17 +266,23 @@ export async function run({ argv, now = Date.now(), home = homedir(), git = real
   let name;
   if (argv.includes("--all")) {
     name = "all";
-    let threads = [];
+    let threads;
     try {
       threads = await chats(null, home);
-    } catch {
-      threads = [];
+    } catch (e) {
+      const why = oneLine(e?.message ?? e, 120);
+      const msg = `# What happened: NOT KNOWN\n\n- T3 Code's chat database could not be read (${why}), so the project list is unknown. This is not "nothing happened". Check each repo with --repo <name>.`;
+      return { code: 1, out: msg };
     }
     const roots = [...new Map(threads.map((t) => [resolve(t.root), t.project])).entries()];
     const rows = [];
     for (const [root, project] of roots) {
       if (!exists(join(root, ".git"))) continue;
       const s = repoState({ dir: root, sinceMs, fetch, git });
+      if (s.untrusted) {
+        rows.push({ name: project || s.name, commits: 0, who: {}, open: 0, active: 0, chatsBy: {}, newest: null, error: `not read: ${s.untrusted}` });
+        continue;
+      }
       const open = threads.filter((t) => resolve(t.root) === root && t.open).length;
       const active = threads.filter((t) => resolve(t.root) === root && Date.parse(t.updated) >= sinceMs);
       if (!s.commits.length && !open && !active.length) continue;
@@ -264,15 +296,15 @@ export async function run({ argv, now = Date.now(), home = homedir(), git = real
     text = renderAll(rows, new Date(sinceMs).toISOString());
   } else {
     const dir = repoDirFor(flag(argv, "--repo"), { home, exists });
-    if (!dir) return { code: 2, out: "Usage: recent-state.mjs --repo <owner/name | name | path> | --all [--days N | --since ISO] [--no-fetch] [--probe]\n(no local checkout found under ~/work or ~/Desktop)" };
+    if (!dir) return { code: 2, out: "Usage: recent-state.mjs --repo <owner/name | name | path> | --all [--days N | --since ISO] [--no-fetch]\n(no project checkout found at ~/work/<name> or ~/Desktop/<name>)" };
     const s = repoState({ dir, sinceMs, fetch, git });
+    if (s.untrusted) return { code: 1, out: `${s.name}: not read, ${s.untrusted}. Check the checkout by hand before trusting it.` };
     try {
       s.chats = (await chats(dir, home)).filter((c) => c.open || Date.parse(c.updated) >= sinceMs).sort((a, b) => b.updated.localeCompare(a.updated)).slice(0, 10);
     } catch (e) {
       s.chats = [];
       s.chatsError = oneLine(e?.message ?? e, 80);
     }
-    if (s.probe && argv.includes("--probe")) s.probeResult = probe(dir, s.probe);
     name = s.name;
     text = renderRepo(s);
   }

@@ -132,6 +132,20 @@ function isClosingToolCall(tc) {
   return candidates.some((v) => typeof v === "string" && CLOSING_TOOL_RE.test(v.trim()));
 }
 
+const CURRENT_THREAD = /\\?"currentThreadId\\?"\s*:\s*\\?"([^"\\]+)\\?"/;
+/** The session's own T3 thread id, from the first T3 tool result that reports currentThreadId. */
+export function ownThreadOf(records) {
+  for (const r of records) {
+    if (r?.type !== "user" || r.isSidechain || !Array.isArray(r.message?.content)) continue;
+    for (const b of r.message.content) {
+      if (b?.type !== "tool_result") continue;
+      const m = CURRENT_THREAD.exec(typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? ""));
+      if (m) return m[1];
+    }
+  }
+  return undefined;
+}
+
 /** Signals of one session's records: { provider, project, session, start, errors, owner, replies, directives, unsettledAntigravity, cancelledSettles }. */
 export function sessionSignals(records, { provider = "", project = "", session = "" } = {}) {
   const tools = new Map();
@@ -149,6 +163,9 @@ export function sessionSignals(records, { provider = "", project = "", session =
   const out = { provider, project, session, start: null, errors: [], owner: [], replies: [], directives: [] };
   // Claude turns whose settle a later message cancelled (same rule as the owner-questions Stop hook).
   const cancelledSettles = [];
+  // The chat's own T3 thread id, so a settle that names it counts like one that omits it. T3 tool
+  // results (t3_thread_list and others) report it as currentThreadId. Unknown: only id-less settles count.
+  const ownThreadId = ownThreadOf(records);
   let seq = 0;
   let turnAt = { settleAt: 0, messageAt: 0, askAt: 0 };
   let turnMessage = "";
@@ -280,7 +297,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
           if (b?.type !== "tool_use") continue;
           tools.set(b.id, b.name);
           if (r.isSidechain) continue;
-          if (isSettleCall({ name: b.name, input: b.input ?? {} }, undefined)) turnAt.settleAt = ++seq;
+          if (isSettleCall({ name: b.name, input: b.input ?? {} }, ownThreadId)) turnAt.settleAt = ++seq;
           if (b.name === "AskUserQuestion") turnAt.askAt = ++seq;
         }
       }

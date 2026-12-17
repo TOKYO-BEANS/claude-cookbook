@@ -15,6 +15,7 @@ import {
   repoDirFor,
   run,
   sinceFrom,
+  trustProblem,
   whoMade,
 } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
 
@@ -115,6 +116,8 @@ test("run() on one repository, with fake git and T3 database", async () => {
   const files = {};
   const git = (_dir, args) => {
     const a = args.join(" ");
+    if (a === "config --local --get remote.origin.url") return { ok: true, out: "https://github.com/TOKYO-BEANS/WeCare-Wix.git\n" };
+    if (a === "config --local --list --name-only") return { ok: true, out: "core.repositoryformatversion\nremote.origin.url\nremote.origin.fetch\nbranch.main.remote\nbranch.main.merge\n" };
     if (a.startsWith("fetch")) return { ok: true, out: "" };
     if (a.startsWith("rev-parse")) return { ok: a.includes("origin/spine-mirror/main"), out: "" };
     if (a.startsWith("log --since")) return { ok: true, out: "\x1eabc1234\x1f2026-12-16\x1fSpine\x1f\x1f\n\nhandoff/2026-12-16-cutover.md\n" };
@@ -129,23 +132,89 @@ test("run() on one repository, with fake git and T3 database", async () => {
     { id: "mcp:a", title: "Open one", updated: "2026-12-17T10:00:00Z", root: "/home/u/work/WeCare-Wix", open: true, provider: "Gemini" },
     { id: "mcp:b", title: "Old settled", updated: "2026-11-01T10:00:00Z", root: "/home/u/work/WeCare-Wix", open: false, provider: "Claude" },
   ];
-  let probed = null;
   const { code, out } = await run({
     argv: ["--repo", "TOKYO-BEANS/WeCare-Wix", "--days", "7", "--probe"], now: NOW, home: "/home/u", git, chats,
     exists: (p) => p === "/home/u/work/WeCare-Wix/.git", mkdir: () => {}, write: (f, t) => { files[f] = t; },
-    probe: (dir, cmd) => { probed = { dir, cmd }; return { code: 0, lines: ["ns1.example.net."] }; },
   });
   assert.equal(code, 0);
-  assert.deepEqual(probed, { dir: "/home/u/work/WeCare-Wix", cmd: "dig +short NS example.com" });
+  assert.match(out, /declared, not run by this script: `dig \+short NS example\.com`/, "a repo's command is printed, never run");
   assert.match(out, /2026-12-16 handoff\/2026-12-16-cutover\.md: Cutover to Cloudflare/);
   assert.match(out, /older than 2026-12-16: read the newer files first/);
   assert.match(out, /\[Gemini, open\] Open one/);
   assert.doesNotMatch(out, /Old settled/);
-  assert.match(out, /exit 0:\n {2}ns1\.example\.net\./);
   assert.match(out, /abc1234 \[Spine\] \(no message\) handoff\/2026-12-16-cutover\.md/);
   assert.equal(Object.keys(files).length, 1);
   assert.match(Object.keys(files)[0], /^\/home\/u\/\.local\/share\/claude-cookbook\/recent\/WeCare-Wix-2026-12-17-12-00\.md$/);
   const missing = await run({ argv: ["--repo", "nope"], now: NOW, home: "/home/u", exists: () => false });
   assert.equal(missing.code, 2);
-  assert.equal(repoDirFor("/abs/path"), "/abs/path");
+  const home = { home: "/home/u", exists: (p) => p.endsWith("/.git") };
+  assert.equal(repoDirFor("/home/u/work/x", home), "/home/u/work/x");
+  assert.equal(repoDirFor("/etc", home), null, "no path outside ~/work and ~/Desktop");
+  assert.equal(repoDirFor("/home/u/work/x/../../.ssh", home), null);
+  assert.equal(repoDirFor("TOKYO-BEANS/..", home), null);
+  assert.equal(repoDirFor("TOKYO-BEANS/x", home), "/home/u/work/x");
+});
+
+const fakeGit = ({ url = "https://github.com/TOKYO-BEANS/r.git", keys = "remote.origin.url\nremote.origin.fetch\n", commits = "" } = {}) => {
+  const calls = [];
+  const git = (_dir, args) => {
+    const a = args.join(" ");
+    calls.push(a);
+    if (a === "config --local --get remote.origin.url") return { ok: true, out: `${url}\n` };
+    if (a === "config --local --list --name-only") return { ok: true, out: keys };
+    if (a.startsWith("rev-parse")) return { ok: a.includes("spine-mirror"), out: "" };
+    if (a.startsWith("log --since")) return { ok: true, out: commits };
+    return { ok: true, out: "" };
+  };
+  return { git, calls };
+};
+
+test("a checkout with a foreign origin or a planted git config key is reported, and no other git runs in it", async () => {
+  for (const [opts, why] of [
+    [{ url: "https://github.com/someone-else/r.git" }, /origin is not github\.com\/TOKYO-BEANS/],
+    [{ url: "ext::sh -c touch% /tmp/x" }, /origin is not/],
+    [{ keys: "remote.origin.url\ncore.sshcommand\n" }, /unexpected keys \(core\.sshcommand\)/],
+    [{ keys: "remote.origin.url\ncore.fsmonitor\n" }, /core\.fsmonitor/],
+    [{ keys: "remote.origin.url\ncredential.helper\nalias.log\n" }, /credential\.helper, alias\.log/],
+  ]) {
+    assert.match(trustProblem("/home/u/work/r", { git: fakeGit(opts).git }), why);
+    const { git, calls } = fakeGit(opts);
+    const { code, out } = await run({ argv: ["--repo", "r"], now: NOW, home: "/home/u", git, chats: async () => [], exists: () => true, mkdir: () => {}, write: () => {} });
+    assert.equal(code, 1);
+    assert.match(out, /not read/);
+    assert.ok(calls.length > 0 && calls.every((c) => c.startsWith("config --local")), `only config reads ran: ${calls}`);
+  }
+  assert.equal(trustProblem("/home/u/work/r", { git: fakeGit().git }), null, "a clean checkout passes");
+});
+
+test("--all: one line per project in the window, untrusted ones named, and a database error is never 'nothing happened'", async () => {
+  const chats = async () => [
+    { id: "a", title: "x", updated: "2026-12-16T10:00:00Z", root: "/home/u/work/busy", project: "busy", open: true, provider: "Gemini" },
+    { id: "b", title: "y", updated: "2026-12-16T11:00:00Z", root: "/home/u/work/busy", project: "busy", open: false, provider: "Codex" },
+    { id: "c", title: "z", updated: "2026-10-01T10:00:00Z", root: "/home/u/work/quiet", project: "quiet", open: false, provider: "Claude" },
+    { id: "d", title: "w", updated: "2026-12-16T10:00:00Z", root: "/home/u/work/odd", project: "odd", open: true, provider: "Claude" },
+  ];
+  const git = (dir, args) => {
+    const a = args.join(" ");
+    if (a === "config --local --get remote.origin.url") return { ok: true, out: dir.endsWith("odd") ? "https://evil.example/r.git" : "https://github.com/TOKYO-BEANS/r.git" };
+    if (a === "config --local --list --name-only") return { ok: true, out: "remote.origin.url\n" };
+    if (a.startsWith("rev-parse")) return { ok: a.includes("spine-mirror"), out: "" };
+    if (a.startsWith("log --since")) return { ok: true, out: dir.endsWith("busy") ? "\x1eabc\x1f2026-12-16\x1fSpine\x1f\x1f\n\nsrc/a.js\n" : "" };
+    return { ok: true, out: "" };
+  };
+  const { code, out } = await run({ argv: ["--all", "--since", "2026-12-15T00:00:00Z", "--no-fetch"], now: NOW, home: "/home/u", git, chats, exists: () => true, mkdir: () => {}, write: () => {} });
+  assert.equal(code, 0);
+  assert.match(out, /- busy: 1 commits \(Spine 1\), chats active 2 \(Gemini 1, Codex 1\), 1 open/);
+  assert.match(out, /- odd: not read: origin is not github\.com\/TOKYO-BEANS/);
+  assert.doesNotMatch(out, /quiet/, "a project with nothing in the window is left out");
+  assert.ok(Buffer.byteLength(out) <= PRINT_LIMIT);
+  const broken = await run({ argv: ["--all"], now: NOW, home: "/home/u", git, chats: async () => { throw new Error("database is locked"); }, exists: () => true, mkdir: () => {}, write: () => {} });
+  assert.equal(broken.code, 1);
+  assert.match(broken.out, /NOT KNOWN[\s\S]*database is locked[\s\S]*not "nothing happened"/);
+});
+
+test("T3 Code's branch merge-base keys are plain data and do not make a checkout untrusted", () => {
+  const keys = "core.repositoryformatversion\nremote.origin.url\nremote.origin.fetch\nbranch.t3/fix-x.t3-merge-base\nbranch.t3/fix-x.t3-merge-base-ref\nbranch.docs/a.b.gh-merge-base\n";
+  const git = (_d, args) => ({ ok: true, out: args.includes("--get") ? "https://github.com/TOKYO-BEANS/r.git" : keys });
+  assert.equal(trustProblem("/home/u/work/r", { git }), null);
 });
