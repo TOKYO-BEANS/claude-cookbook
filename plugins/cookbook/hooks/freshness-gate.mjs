@@ -29,14 +29,23 @@ const quietly = (step) => {
   }
 };
 
+// The commit check in the clone a folder is in, when that clone is one of ours: its row
+// (freshness-setup.mjs installCommitHook), or null.
+const commitHook = async (cwd, home) => {
+  const { installCommitHook, ourClone } = await import("../skills/cookbook/scripts/freshness-setup.mjs");
+  const git = ourClone(cwd);
+  return git ? installCommitHook(git, { home }) : null;
+};
+
 const startSync = (root) => spawn(process.execPath, [join(root, "skills", "cookbook", "scripts", "freshness-setup.mjs"), "sync"], { detached: true, stdio: "ignore" }).unref();
 
 // One hook call: what the provider's hook prints (an object), or null for nothing.
-// `deps` replaces the measuring, card lookup and background sync in tests: { check, checkoutAt, startSync, sessionCard }.
+// `deps` replaces the measuring, card lookup, commit-check install and background sync in tests:
+// { check, checkoutAt, startSync, sessionCard, commitHook }.
 export async function gate({ input, provider = "claude", home = homedir(), now = Date.now(), delegate = false, threadId = "", loadedRoot = resolve(dirname(SELF), ".."), deps = null }) {
-  const { START_BUDGET_MS, TOOL_BUDGET_MS, decide, normalize, ownSessionOf, render } = await import("./freshness-gate-lib.mjs");
+  const { PROMPT_MS, START_BUDGET_MS, TOOL_BUDGET_MS, decide, normalize, ownSessionOf, render } = await import("./freshness-gate-lib.mjs");
   const { safeReadRegularFileNoFollow, writeFileAtomic } = await import("../skills/cookbook/scripts/lib/atomic-io.mjs");
-  const d = deps ?? { ...(await import("../skills/cookbook/scripts/freshness.mjs")), startSync };
+  const d = deps ?? { ...(await import("../skills/cookbook/scripts/freshness.mjs")), startSync, commitHook };
   const norm = normalize(input, provider);
   if (!norm.kind || !norm.session) return null;
   const dir = join(home, ".local", "share", "claude-cookbook", "freshness", "state");
@@ -99,7 +108,26 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
       card = null;
     }
   }
-  const context = [card?.text, r.context].filter(Boolean).join("\n\n");
+  // The commit check inside git, put into this chat's clone if it is not there yet (a new clone,
+  // one made since the last install): nobody has to remember it. A clone where it cannot be put is
+  // said, never left silent: to the chat itself (never a subagent), at most once per PROMPT_MS, like
+  // the branch note.
+  let gap = "";
+  let rState = r.state;
+  if (norm.kind === "start" && !norm.sub) {
+    try {
+      const row = d.commitHook ? await d.commitHook(norm.cwd, home) : null;
+      if (row && row.state !== "wired") gap = `Freshness check (the Cookbook, recipes/freshness.md): the commit check (git hook) is NOT in this clone (${row.state}, ${row.file}), so a commit here is not measured. Run \`node ${join(loadedRoot, "skills", "cookbook", "scripts", "freshness-setup.mjs")} install\`${row.state === "custom" ? " and add the line it prints to that hooks folder" : ""}.`;
+    } catch {
+      gap = "Freshness check (the Cookbook, recipes/freshness.md): whether the commit check (git hook) is in this clone could not be checked, so a commit here may not be measured. Run `freshness-setup.mjs status`.";
+    }
+    if (gap) {
+      const at = Number(rState?.commitGapAt);
+      if (Number.isFinite(at) && now - at >= 0 && now - at < PROMPT_MS) gap = "";
+      else rState = { ...rState, commitGapAt: now };
+    }
+  }
+  const context = [card?.text, r.context, gap].filter(Boolean).join("\n\n");
   // The answer first. Everything after this line only keeps notes: none of it may lose a refusal.
   const out = render(provider, provider === "gemini" ? String(input?.hookEventName ?? "") : String(input?.hook_event_name ?? ""), { deny: r.deny, context });
   if (oldCookbook) {
@@ -119,12 +147,12 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
       d.startSync(loadedRoot);
     });
   }
-  const wroteState = r.state !== state;
+  const wroteState = rState !== state;
   const wroteCard = Boolean(card && card.state !== cardState && cardFile);
   if (wroteState) {
     quietly(() => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
-      writeFileAtomic(file, `${JSON.stringify(r.state)}\n`, 0o600);
+      writeFileAtomic(file, `${JSON.stringify(rState)}\n`, 0o600);
     });
   }
   if (wroteCard) {

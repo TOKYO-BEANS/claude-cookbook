@@ -13,7 +13,7 @@ import { join, resolve as resolvePath } from "node:path";
 import { PASS_MS, PROMPT_MS, PROVIDERS, RETRY_MS, START_BUDGET_MS, TOOL_BUDGET_MS, commits, decide, normalize, patchFiles, render, plainChain, shellTargets } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
 import { bounded, check, checkoutAt, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
-import { GEMINI_HOOK, codexGateKeys, codexTrust, gateCommand, install, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
+import { GEMINI_HOOK, codexGateKeys, codexTrust, gateCommand, install, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitFolders, headCommit } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
 
 const NOW = Date.parse("2026-12-17T12:00:00Z");
@@ -1424,4 +1424,80 @@ test("property, against real bash: where the reader leaves the chat's own folder
     }),
     { numRuns: 4000 },
   );
+});
+
+test("a pass holds only while HEAD stays where it was measured: a branch switch in the same folder is measured again", async () => {
+  let calls = 0;
+  let verdict = "current";
+  const check = async () => {
+    calls += 1;
+    return { verdict, cookbookStale: false, text: verdict === "behind" ? "Branch of x: 2 commits BEHIND" : "up to date" };
+  };
+  const locateAt = (head) => () => ({ name: "x", top: "/r", head });
+  const told = { repos: { x: { toldAt: NOW - 1 } }, cookbookAt: NOW - 1 };
+  const edit = { kind: "tool", session: "s", cwd: "/r", sub: false, paths: ["/r/a.md"], submit: false };
+  const first = await decide({ norm: edit, now: NOW, state: told, locate: locateAt("a".repeat(40)), check });
+  assert.deepEqual([first.deny, calls, first.state.repos.x.tops["/r"].head], ["", 1, "a".repeat(40)]);
+  const same = await decide({ norm: edit, now: NOW + 1000, state: first.state, locate: locateAt("a".repeat(40)), check });
+  assert.deepEqual([same.deny, calls], ["", 1], "same HEAD: the pass holds");
+  verdict = "behind";
+  const switched = await decide({ norm: edit, now: NOW + 2000, state: same.state, locate: locateAt("b".repeat(40)), check });
+  assert.equal(calls, 2, "another HEAD is measured again");
+  assert.match(switched.deny, /2 commits BEHIND/);
+});
+
+test("a chat's messages put the commit check into its clone, and say so when they cannot (1x per 30 min, never to a subagent)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-hookgap-"));
+  try {
+    const input = { hook_event_name: "UserPromptSubmit", session_id: "gap", cwd: "/r" };
+    const base = { checkoutAt: () => null, check: async () => ({ verdict: "outside", cookbookStale: false, text: "" }), startSync: () => {}, sessionCard: async () => null };
+    const asked = [];
+    const wired = await gate({ input, provider: "claude", home, now: NOW, deps: { ...base, commitHook: async (cwd) => (asked.push(cwd), { state: "wired", file: "/r/.git/hooks/prepare-commit-msg" }) } });
+    assert.deepEqual([wired, asked], [null, ["/r"]], "installed (or already there): nothing to say");
+    const gap = await gate({ input: { ...input, session_id: "gap2" }, provider: "claude", home, now: NOW, deps: { ...base, commitHook: async () => ({ state: "custom", file: ".husky/_" }) } });
+    assert.match(gap.hookSpecificOutput.additionalContext, /commit check \(git hook\) is NOT in this clone \(custom, \.husky\/_\)[\s\S]*freshness-setup\.mjs install[\s\S]*add the line it prints/);
+    // Said to the chat at most once per 30 minutes, never to a subagent.
+    const custom = { ...base, commitHook: async () => ({ state: "custom", file: ".husky/_" }) };
+    const said = (o) => /commit check \(git hook\) is NOT/.test(o?.hookSpecificOutput?.additionalContext ?? "");
+    assert.equal(said(await gate({ input: { ...input, session_id: "gap2" }, provider: "claude", home, now: NOW + 60_000, deps: custom })), false, "same chat, a minute later: quiet");
+    assert.equal(said(await gate({ input: { ...input, session_id: "gap2" }, provider: "claude", home, now: NOW + 31 * 60_000, deps: custom })), true, "control: 31 minutes later it is said again");
+    assert.equal(said(await gate({ input: { hook_event_name: "SubagentStart", session_id: "gap3", agent_id: "x", cwd: "/r" }, provider: "claude", home, now: NOW, deps: custom })), false, "a subagent is never told");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("sync brings the Cookbook clone back to the landed head when Claude's plugin update cloned it again from GitHub main (laptop, 17 December 2026)", () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-sync-"));
+  try {
+    mkdirSync(join(home, ".claude", "plugins", "marketplaces", "claude-cookbook", ".git"), { recursive: true });
+    const LANDED = "a".repeat(40);
+    const OLD = "0ca1201" + "0".repeat(33);
+    const run = (reclone, { ffAgain = true } = {}) => {
+      let head = LANDED;
+      const calls = [];
+      const git = (_d, args) => {
+        calls.push(args.join(" "));
+        if (args[0] === "rev-parse") return { ok: true, out: head };
+        if (args[0] === "merge") {
+          if (!ffAgain && head === OLD) return { ok: false, out: "" };
+          head = LANDED;
+        }
+        return { ok: true, out: "" };
+      };
+      const res = sync({ home, git, claude: () => ((head = reclone ? OLD : head), { ok: true }) });
+      return { res, calls, head };
+    };
+    const control = run(false);
+    assert.equal(control.res.ok, true);
+    assert.equal(control.calls.filter((c) => c.startsWith("merge")).length, 1, "control: no reclone, one fast-forward");
+    const recloned = run(true);
+    assert.deepEqual([recloned.res.ok, recloned.head], [true, LANDED]);
+    assert.match(recloned.res.lines.join("\n"), /plugin update reset it to 0ca1201[0-9a-f]*; brought back to a{12}/);
+    const stuck = run(true, { ffAgain: false });
+    assert.equal(stuck.res.ok, false);
+    assert.match(stuck.res.lines.join("\n"), /could not be brought back[\s\S]*Fix it by hand/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

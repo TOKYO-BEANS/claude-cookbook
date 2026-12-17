@@ -7,17 +7,20 @@
 //                                      and Gemini (~/.gemini/config/hooks.json, linked into the
 //                                      folder T3 Code starts Antigravity with); Claude Code gets
 //                                      it from the plugin's own hooks.json
-//   node freshness-setup.mjs status    say per provider whether the gate is wired, and whether
-//                                      Codex has the owner's trust for it; exit 1 if not
+//                                      and put the commit check (a prepare-commit-msg dispatcher)
+//                                      into every clone of ours on this PC
+//   node freshness-setup.mjs status    say per provider and per clone whether the gate is wired,
+//                                      and whether Codex has the owner's trust for it; exit 1 if not
 //
 // `install` keeps every hook that is not this gate's and writes nothing when nothing changes.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
-import { marketplace } from "./freshness.mjs";
+import { checkoutAt, cleanEnv, gitBin, marketplace } from "./freshness.mjs";
+import { gitFolders } from "./lib/git-folders.mjs";
 import { gitInvocation } from "./recent-state.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
@@ -243,9 +246,167 @@ export function askCodexHooks({ home = homedir(), bin = "codex", timeoutMs = 20_
   });
 }
 
+// The commit check inside git (recipes/freshness.md): a small prepare-commit-msg dispatcher in the
+// hooks folder of each of OUR clones (origin TOKYO-BEANS/*; never a third-party clone). git runs it
+// for every commit, `--no-verify` included, from whatever spelling or program made it, and hands it
+// a file in the git folder the commit lands in. Worktrees share their clone's hooks folder. A hook
+// already there is kept and run after the check, unchanged, under the name below.
+export const DISPATCH_MARK = "cookbook-freshness-dispatcher";
+export const PRIOR_SUFFIX = ".before-cookbook";
+export const REFUSE_CODE = 10; // freshness-commit.mjs's "refused"; any other failure of it never blocks
+const HOOK = "prepare-commit-msg";
+
+export const gateScript = (home = homedir()) => join(marketplace(home), "plugins", "cookbook", "hooks", GATE);
+export const commitScript = (home = homedir()) => join(marketplace(home), "plugins", "cookbook", "hooks", "freshness-commit.mjs");
+const nodeBin = () => (existsSync("/usr/bin/node") ? "/usr/bin/node" : process.execPath);
+
+export function dispatcherText({ node = nodeBin(), script = commitScript() } = {}) {
+  return [
+    "#!/bin/sh",
+    `# ${DISPATCH_MARK}: written by the Cookbook's freshness-setup.mjs install (recipes/freshness.md).`,
+    "# Every commit in this clone (--no-verify too) is refused while its branch is behind what landed;",
+    `# then the hook that stood here before runs, unchanged, as ${HOOK}${PRIOR_SUFFIX}.`,
+    `node=${quote(node)}`,
+    `check=${quote(script)}`,
+    'if [ -x "$node" ] && [ -f "$check" ]; then',
+    "  # The commit's own NODE_OPTIONS and NODE_PATH never reach the check; the earlier hook keeps them.",
+    '  env -u NODE_OPTIONS -u NODE_PATH "$node" "$check" "$@"',
+    "  rc=$?",
+    `  if [ "$rc" -eq ${REFUSE_CODE} ]; then exit 1; fi`,
+    '  if [ "$rc" -ne 0 ]; then echo "Freshness check (the Cookbook, recipes/freshness.md): NOT KNOWN for this commit (the check failed, exit $rc). That is not \\"up to date\\": run git fetch origin && git rev-list --count HEAD..origin/spine-mirror/main and merge when it is not 0." >&2; fi',
+    "else",
+    '  echo "Freshness check (the Cookbook, recipes/freshness.md): NOT RUN for this commit: $check or $node is missing. Run freshness-setup.mjs install." >&2',
+    "fi",
+    `prior="$(dirname "$0")/${HOOK}${PRIOR_SUFFIX}"`,
+    'if [ -x "$prior" ]; then exec "$prior" "$@"; fi',
+    "exit 0",
+    "",
+  ].join("\n");
+}
+
+// core.hooksPath as one config file sets it, with the files it includes, read by git itself on that
+// file alone from "/" with a clean environment (reading config runs nothing). An `includeIf` there
+// can only be judged inside the repository, so it counts as a hooks folder that cannot be known.
+// "" when the file sets none.
+const configHooks = (file, git = gitBin()) => {
+  if (!existsSync(file)) return "";
+  const run = (args) => spawnSync(git, ["config", "--file", file, "--includes", ...args], { cwd: "/", encoding: "utf8", timeout: 10_000, env: { ...cleanEnv(), GIT_CONFIG_NOSYSTEM: "1" } });
+  const v = run(["--get", "core.hooksPath"]);
+  if (v.status === 0 && String(v.stdout).trim()) return String(v.stdout).trim();
+  const conditional = run(["--name-only", "--get-regexp", "^includeif\\."]);
+  if (conditional.status === 0 && String(conditional.stdout).trim()) return `(an includeIf in ${file}: the hooks folder git uses cannot be read from here)`;
+  return "";
+};
+
+// The hooks folder git uses for a clone: { dir } or { custom } when core.hooksPath is set (in the
+// clone's config or the user's), which is never written here: a tool that owns that folder (husky)
+// rewrites it and finds its scripts by its own file names, so a dispatcher there would be lost or
+// break it. Such a clone is reported with the line to add instead.
+export function hooksFolder(git, { home = homedir() } = {}) {
+  const xdg = process.env.XDG_CONFIG_HOME || join(home, ".config");
+  for (const file of [join(git.shared, "config"), join(git.own, "config.worktree"), join(home, ".gitconfig"), join(xdg, "git", "config"), "/etc/gitconfig"]) {
+    const v = configHooks(file);
+    if (v) return { custom: v };
+  }
+  return { dir: join(git.shared, "hooks") };
+}
+
+// The hook file now there, from one handle that never follows a link and never waits on a pipe:
+// null when there is none, { text, exec } for a regular file, { other: true } for anything else
+// (a link, a folder, a huge file), which is someone else's hook and is moved aside, never read.
+const hookFile = (file) => {
+  let fd;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0) | (fsConstants.O_NONBLOCK ?? 0));
+  } catch (e) {
+    return e?.code === "ENOENT" ? null : { other: true };
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > 1_000_000) return { other: true };
+    return { text: readFileSync(fd, "utf8"), exec: (st.mode & 0o111) !== 0 };
+  } catch {
+    return { other: true };
+  } finally {
+    closeSync(fd);
+  }
+};
+
+const lstatOrNull = (p) => {
+  try {
+    return lstatSync(p);
+  } catch {
+    return null;
+  }
+};
+
+// One clone's dispatcher: { provider: "git", file, state, wrote } with state "wired", "missing"
+// (not there yet; `write` false), "custom" (core.hooksPath; `file` then names the folder) or
+// "unreadable". Idempotent; a hook of anyone else is moved aside to run after the check, never
+// deleted (an older moved-aside one keeps its own name with the time beside it).
+export function installCommitHook(git, { home = homedir(), write = true, node, script, now = Date.now() } = {}) {
+  const where = hooksFolder(git, { home });
+  if (where.custom) return { provider: "git", file: where.custom, top: git.top, state: "custom", wrote: false };
+  const file = join(where.dir, HOOK);
+  const prior = `${file}${PRIOR_SUFFIX}`;
+  const want = dispatcherText({ ...(node ? { node } : {}), script: script ?? commitScript(home) });
+  const row = (state, wrote = false) => ({ provider: "git", file, top: git.top, state, wrote });
+  const now0 = hookFile(file);
+  if (now0?.text === want && now0.exec) return row("wired");
+  if (!write) return row("missing");
+  try {
+    mkdirSync(where.dir, { recursive: true });
+    if (now0 && !(typeof now0.text === "string" && now0.text.includes(DISPATCH_MARK))) {
+      if (lstatOrNull(prior)) renameSync(prior, `${prior}.old-${now}`);
+      renameSync(file, prior);
+    }
+    writeFileAtomic(file, want, 0o755);
+    chmodSync(file, 0o755);
+  } catch {
+    return row("unreadable");
+  }
+  return row("wired", true);
+}
+
+// The clone a folder is in, when its origin is one of ours: its git folders, else null.
+export function ourClone(path) {
+  const git = gitFolders(String(path ?? ""));
+  return git && checkoutAt(path) ? git : null;
+}
+
+// Our clones on this PC, one per shared git folder: the folders under ~/work, ~/Desktop, the
+// marketplace clones and T3 Code's worktrees (whose clone is found through them).
+export function ourClones({ home = homedir(), roots = null } = {}) {
+  const tops = [];
+  const under = (dir, depth) => {
+    let names = [];
+    try {
+      names = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of names) {
+      if (!e.isDirectory() || e.name === "node_modules") continue;
+      const p = join(dir, e.name);
+      if (existsSync(join(p, ".git"))) tops.push(p);
+      else if (depth > 1) under(p, depth - 1);
+    }
+  };
+  for (const [dir, depth] of roots ?? [[join(home, "work"), 1], [join(home, "Desktop"), 1], [join(home, ".claude", "plugins", "marketplaces"), 1], [join(home, ".t3", "worktrees"), 2]]) under(dir, depth);
+  const seen = new Map();
+  for (const top of tops) {
+    const git = ourClone(top);
+    if (git && !seen.has(git.shared)) seen.set(git.shared, git.own === git.shared ? git : { ...git, own: git.shared, top: dirname(git.shared) });
+  }
+  return [...seen.values()];
+}
+
+// The line to add by hand to a clone whose hooks folder another tool owns (core.hooksPath).
+export const customLine = (home = homedir()) => `${quote(nodeBin())} ${quote(commitScript(home))} "$@"; [ $? -eq ${REFUSE_CODE} ] && exit 1`;
+
 function runGit(cwd, args, timeout = 60_000) {
-  const { argv, env } = gitInvocation(args);
-  const r = spawnSync("git", argv, { cwd, encoding: "utf8", timeout, env });
+  const { argv, env } = gitInvocation(args, cleanEnv());
+  const r = spawnSync(gitBin(), argv, { cwd, encoding: "utf8", timeout, env });
   return { ok: r.status === 0, out: String(r.stdout ?? "").trim() };
 }
 
@@ -348,13 +509,24 @@ if (invoked()) {
   } else if (cmd === "install" || cmd === "status") {
     const rows = install({ write: cmd === "install" });
     for (const r of rows) process.stdout.write(`${r.provider}: ${r.state}${r.wrote ? " (written)" : ""} ${r.file}\n`);
+    // The commit check in every clone of ours on this PC.
+    const clones = ourClones().map((git) => installCommitHook(git, { write: cmd === "install" }));
+    for (const r of clones) {
+      process.stdout.write(`git commit check: ${r.state}${r.wrote ? " (written)" : ""} ${r.top} (${r.file})\n`);
+      if (r.state === "custom") process.stdout.write(`  core.hooksPath is set there, so it is not written: add this line to that folder's ${"prepare-commit-msg"}: ${customLine()}\n`);
+    }
+    if (!existsSync(commitScript())) process.stdout.write(`git commit check: the script ${commitScript()} is not in the Cookbook clone yet: run \`freshness-setup.mjs sync\`.\n`);
+    // The gate Codex and Gemini start: a hook that points at no file is a gate that is off.
+    const gateMissing = rows.some((r) => ["codex", "gemini"].includes(r.provider) && r.state === "wired") && !existsSync(gateScript());
+    if (gateMissing) process.stdout.write(`gate: the script ${gateScript()} is not in the Cookbook clone, so the Codex and Gemini hooks start nothing: run \`freshness-setup.mjs sync\`.\n`);
+    rows.push(...clones);
     const wired = rows.some((r) => r.provider === "codex" && r.state === "wired");
     const trust = wired ? codexTrust({ listed: await askCodexHooks() }) : "trusted";
     const untrusted = trust !== "trusted";
     if (trust === "none") process.stdout.write("codex: NOT trusted, so Codex does not run the gate. Never an agent's own call: the owner opens `codex`, types /hooks and trusts the Cookbook freshness hook, or says yes to the exact hook line shown in a question (recipes/freshness-providers.md); again after the line changes.\n");
     if (trust === "recorded") process.stdout.write("codex: a trust entry is there for the gate's own hooks, but Codex could not be asked whether it still fits them (is `codex` installed here?). Not proven: open `codex`, type /hooks and look.\n");
     if (wired && trust === "trusted") process.stdout.write("codex: trusted (Codex lists both of the gate's hooks as trusted).\n");
-    process.exitCode = rows.some((r) => r.state === "missing" || r.state === "unreadable") || (cmd === "status" && untrusted) ? 1 : 0;
+    process.exitCode = rows.some((r) => ["missing", "unreadable", "custom"].includes(r.state)) || !existsSync(commitScript()) || gateMissing || (cmd === "status" && untrusted) ? 1 : 0;
   } else {
     process.stdout.write("Usage: freshness-setup.mjs sync | install | status\n");
     process.exitCode = 2;

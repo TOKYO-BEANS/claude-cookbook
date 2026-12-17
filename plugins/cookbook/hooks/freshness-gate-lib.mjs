@@ -7,7 +7,9 @@
 //
 // A chat is told at its first message what its branch and its Cookbook are behind and what
 // changed lately; its first change in a repository (a file edit, `git commit`, a Spine submit) is
-// refused while the branch is behind. A failure of the gate itself never stops a call.
+// refused while the branch is behind. Every commit is also checked inside git itself
+// (freshness-commit.mjs, a prepare-commit-msg hook in our clones). A failure of the gate itself
+// never stops a call.
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, resolve } from "node:path";
 
@@ -496,7 +498,7 @@ const AGAIN_ONCE = "This stops once so that you read it: repeat the call and it 
 
 // One call: { deny, context, state }. `locate(path)` names the checkout a path is in from files
 // alone: { name, top } (the repository's name and the checkout's top folder; freshness.mjs's
-// checkoutAt), or null. state.repos[name] = { toldAt, tops: { [top]: { checkedAt, okAt,
+// checkoutAt), or null. state.repos[name] = { toldAt, tops: { [top]: { checkedAt, okAt, head,
 // unknownAt } } }: a chat is told once per repository, and what was measured is kept per
 // checkout, so a worktree beside the main checkout is measured on its own and each keeps its
 // own pass. Where locate() gives no top, the three fields sit beside toldAt. `check(path, { catchUp, kind })` is
@@ -517,10 +519,10 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
   // What was measured in one checkout of a repository; {} when nothing was.
   const topsOf = (seen) => (isObject(seen.tops) ? seen.tops : {});
   const measured = (seen, top) => (!top ? seen : Object.hasOwn(topsOf(seen), top) && isObject(topsOf(seen)[top]) ? topsOf(seen)[top] : {});
-  const mark = (st, name, r, first, hold, top = "") => {
+  const mark = (st, name, r, first, hold, top = "", head = "") => {
     const seen = seenOf(st, name);
     const told = typeof (first ? now : seen.toldAt) === "number" ? { toldAt: first ? now : seen.toldAt } : {};
-    const fields = { checkedAt: now, ...(r.verdict === "current" ? { okAt: now } : {}), ...(hold && r.verdict === "unknown" ? { unknownAt: now } : {}) };
+    const fields = { checkedAt: now, ...(r.verdict === "current" ? { okAt: now, head } : {}), ...(hold && r.verdict === "unknown" ? { unknownAt: now } : {}) };
     // The other checkouts' notes are kept, newest first, MAX_FOLDERS at most.
     const others = Object.entries(topsOf(seen))
       .filter(([k, v]) => k !== top && isObject(v))
@@ -545,7 +547,7 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
     const first = typeof seen.toldAt !== "number";
     if (!first && within(measured(seen, str(at.top)).checkedAt, now, PROMPT_MS)) return quiet;
     const r = await check(norm.cwd, { catchUp: first, kind: "start" });
-    return { deny: "", context: first || dirty(r) ? r.text : "", state: mark(state, at.name, r, first, false, str(at.top)) };
+    return { deny: "", context: first || dirty(r) ? r.text : "", state: mark(state, at.name, r, first, false, str(at.top), str(at.head)) };
   }
 
   // A commit or submit whose folder cannot be read, run from outside our repositories: nothing
@@ -567,11 +569,14 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
     const seen = seenOf(next, at.name);
     // A submit is always checked: it is the last moment a stale branch can be caught here.
     const was = measured(seen, top);
-    if (!norm.submit && (within(was.okAt, now, PASS_MS) || within(was.unknownAt, now, RETRY_MS))) continue;
+    // A pass holds only while the checkout's HEAD is the commit it was measured at: a branch
+    // switch, a reset or a commit in that folder measures again.
+    const head = str(at.head);
+    if (!norm.submit && ((within(was.okAt, now, PASS_MS) && str(was.head) === head) || within(was.unknownAt, now, RETRY_MS))) continue;
     const first = !child && typeof seen.toldAt !== "number";
     const cookbookTold = child || within(next.cookbookAt, now, PASS_MS);
     const r = await check(path, { catchUp: first, kind: "tool" });
-    next = mark(next, at.name, r, first, true, top);
+    next = mark(next, at.name, r, first, true, top, head);
     if (r.verdict === "behind") return { deny: `${r.text}\n${hint(path)}${AGAIN_BEHIND}`, context: "", state: next };
     // A merge of what landed, stopped on a conflict: the edits that resolve it and the commit that
     // ends it go ahead (refusing them would leave no way to do what the gate asks). Nothing is

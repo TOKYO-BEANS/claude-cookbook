@@ -11,12 +11,12 @@
 // read as a file, the landed head comes from this script's own mirror (recent-state.mjs), and the
 // commits between them are counted in that mirror with the checkout's object files lent to it.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants as fsConstants, mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
-import { gitFolders, gitText, headCommit, mergeHeads } from "./lib/git-folders.mjs";
+import { gitFolders, gitFoldersOfGitDir, gitText, headCommit, mergeHeads } from "./lib/git-folders.mjs";
 import { ensureMirror, gitInvocation, originOf, run as recentState } from "./recent-state.mjs";
 
 export const COOKBOOK = "claude-cookbook";
@@ -34,7 +34,17 @@ const quote = (v) => `'${str(v).replaceAll("'", "'\\''")}'`;
 // The checkout a folder or file is in, when its origin is one of our repositories:
 // { top, objects, name, ssh, head, branch }, else null. `head` is "" when HEAD cannot be read.
 export function checkoutAt(path) {
-  const git = gitFolders(str(path));
+  return checkoutOf(gitFolders(str(path)));
+}
+
+// The same, from the git folder a commit writes to (its prepare-commit-msg hook is handed a file
+// in it). `top` falls back to `cwd` where the folder does not name its checkout.
+export function checkoutOfGitDir(dir, cwd = "") {
+  const git = gitFoldersOfGitDir(dir);
+  return git ? checkoutOf({ ...git, top: git.top || str(cwd) || git.own }) : null;
+}
+
+function checkoutOf(git) {
   if (!git) return null;
   const origin = originOf("", { readFile: () => gitText(join(git.shared, "config"), 1_000_000) });
   if (!origin) return null;
@@ -42,13 +52,38 @@ export function checkoutAt(path) {
   return { top: git.top, objects: join(git.shared, "objects"), name: origin.name, ssh: origin.ssh, head: head?.sha ?? "", branch: head?.branch ?? "", merging: mergeHeads(git) };
 }
 
+// Git by an absolute path from the system's own folders: the caller's PATH (a commit hook gets
+// git's, with the checkout's environment around it) never picks the program. "git" when none is
+// there.
+const GIT_PATHS = ["/usr/bin/git", "/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"];
+export function gitBin(paths = GIT_PATHS) {
+  for (const p of paths) {
+    try {
+      accessSync(p, fsConstants.X_OK);
+      return p;
+    } catch {
+      // not here
+    }
+  }
+  return "git";
+}
+
+// The environment git gets here: a short list of the caller's variables, never the rest. A commit
+// hook runs with git's own variables for the checkout (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS
+// from `git -c`, ...); none of them may steer the mirror.
+const KEEP_ENV = ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR"];
+export function cleanEnv(env = process.env) {
+  const out = { PATH: "/usr/local/bin:/usr/bin:/bin" };
+  for (const k of KEEP_ENV) if (typeof env[k] === "string") out[k] = env[k];
+  return out;
+}
+
 // Git in the script's own mirror only. `objects` lends it a checkout's object files (data, never
 // settings), so a commit the checkout made can be counted without running git there.
 function realGit(cwd, args, { offline = false, objects = "" } = {}, timeout = 20_000) {
-  const { argv, env } = gitInvocation(args, process.env, { offline });
-  const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|COMMON_DIR|NAMESPACE)$/.test(k)));
-  if (objects) clean.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
-  const r = spawnSync("git", argv, { cwd, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, env: clean });
+  const { argv, env } = gitInvocation(args, cleanEnv(), { offline });
+  if (objects) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
+  const r = spawnSync(gitBin(), argv, { cwd, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, env });
   return { ok: r.status === 0, out: str(r.stdout) };
 }
 
@@ -195,9 +230,9 @@ export function verdictOf(checkout, m) {
 // One whole check: { verdict, checkout, m, cb, cookbookStale, text }. `budgetMs`: all of its git
 // calls together take no longer. `catchUp` adds recent-state.mjs's report
 // of the repository (recipes/catch-up.md); it fetches the files it reads from the same mirror.
-export async function check({ path, home = homedir(), now = Date.now(), provider = "claude", loadedRoot = "", catchUp = true, git: rawGit = realGit, budgetMs = 0, source, ttlMs, recent = recentState, chats }) {
+export async function check({ path, checkout: given = null, home = homedir(), now = Date.now(), provider = "claude", loadedRoot = "", catchUp = true, git: rawGit = realGit, budgetMs = 0, source, ttlMs, recent = recentState, chats }) {
   const git = budgetMs > 0 ? bounded(rawGit, Date.now() + budgetMs) : rawGit;
-  const checkout = checkoutAt(path);
+  const checkout = given ?? checkoutAt(path);
   const m = checkout ? measure({ checkout, home, now, git, source, ttlMs }) : null;
   let cb;
   try {

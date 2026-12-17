@@ -2,7 +2,7 @@
 // setting of a checkout (fsmonitor, hooks, sshCommand, includes) can run anything, and it works
 // with the short PATH a hook gets. Shared by the owner-answers hooks and the freshness gate.
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { safeReadRegularFileNoFollow } from "./atomic-io.mjs";
 
 // A git file's text. These paths come from a checkout the reader does not control (a `gitdir:`
@@ -74,6 +74,34 @@ export function gitFolders(cwd) {
     dir = up;
   }
   return null;
+}
+
+// The same folders, starting from a git folder itself (the one a commit writes to, as git names it
+// to its prepare-commit-msg hook): `own` is that folder, `shared` the one its `commondir` names (a
+// worktree), else itself. `top` is the checkout's own folder where the files tell it (a worktree's
+// `gitdir` file, or a folder named ".git"), else "". null when the folder holds no HEAD file.
+export function gitFoldersOfGitDir(dir) {
+  const own = resolve(String(dir ?? ""));
+  try {
+    gitText(join(own, "HEAD"));
+  } catch {
+    return null;
+  }
+  let shared = own;
+  try {
+    const common = gitText(join(own, "commondir")).trim();
+    if (common) shared = resolve(own, common);
+  } catch {
+    // not a worktree folder: it holds the config itself
+  }
+  let top = "";
+  try {
+    const pointer = gitText(join(own, "gitdir")).trim();
+    if (pointer) top = dirname(resolve(own, pointer));
+  } catch {
+    if (own.endsWith(`${sep}.git`)) top = dirname(own);
+  }
+  return { top, own, shared };
 }
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;

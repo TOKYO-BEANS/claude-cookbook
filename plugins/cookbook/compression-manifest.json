@@ -426,17 +426,24 @@
       "audited": true,
       "updated_at": "2026-12-17"
     },
+    "skills/cookbook/recipes/freshness-commit.md": {
+      "compressed_sha": "cf62e241d85e1887",
+      "bytes": 3268,
+      "est_tokens": 817,
+      "audited": true,
+      "updated_at": "2026-12-17"
+    },
     "skills/cookbook/recipes/freshness-providers.md": {
-      "compressed_sha": "2fef574cd1bb046a",
-      "bytes": 3369,
-      "est_tokens": 843,
+      "compressed_sha": "953abec563088a4f",
+      "bytes": 3973,
+      "est_tokens": 994,
       "audited": true,
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness.md": {
-      "compressed_sha": "de1a505d5f8a1fd5",
-      "bytes": 6175,
-      "est_tokens": 1544,
+      "compressed_sha": "438b09eefbe4c4b9",
+      "bytes": 7176,
+      "est_tokens": 1794,
       "audited": true,
       "updated_at": "2026-12-17"
     },

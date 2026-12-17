@@ -6,15 +6,16 @@
       "id": "freshness",
       "rule": "A chat is up to date before its first change: branch not behind what landed, Cookbook not older than what landed, recent state read (recipes/freshness.md).",
       "files": [
-        "hooks/freshness-gate.mjs",
+        "hooks/freshness-commit.mjs",
         "hooks/freshness-gate-lib.mjs",
-        "skills/cookbook/scripts/freshness.mjs",
+        "hooks/freshness-gate.mjs",
         "skills/cookbook/scripts/freshness-setup.mjs",
+        "skills/cookbook/scripts/freshness.mjs",
         "skills/cookbook/scripts/lib/git-folders.mjs"
       ],
       "claude": {
         "level": "hook",
-        "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit)."
+        "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit). Every commit, whoever runs it: the prepare-commit-msg dispatcher `freshness-setup.mjs install` writes into each clone of ours (freshness-commit.mjs measures the git folder the commit lands in; `--no-verify` does not skip it)."
       },
       "codex": {
         "level": "hook",
@@ -22,9 +23,9 @@
       },
       "gemini": {
         "level": "hook",
-        "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart and PreInvocation (turn start, invocationNum === 0) note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
+        "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart and PreInvocation (turn start, invocationNum === 0) note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR). Commits are also checked by the git hook in our clones (real Gemini commit proof waits on its quota, reset 20 December 2026)."
       },
-      "sha256": "3511aa121b855c8215d6d5ec01badc373cc5c16539690d03628ffd7ddbc091b2"
+      "sha256": "6399b4a63df69a22fe0856ace5f8bb4b90a378103f212e1a1a03b5a763b1f4be"
     },
     {
       "id": "codex-start-gate",
