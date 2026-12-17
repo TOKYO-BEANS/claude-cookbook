@@ -446,9 +446,22 @@ test("the hook as a program: bad input, empty input and an unknown provider end 
       assert.equal(r.status, 0, `${args.join(" ")} ${stdin.slice(0, 20)}: ${r.stderr}`);
       assert.equal(r.stdout, "", `${args.join(" ")} ${stdin.slice(0, 20)}`);
     }
-    // The program takes the user's home from the password database, so the same edit in-process,
-    // with this home, shows that a call that measures nothing writes nothing.
-    assert.equal(await gate({ input: JSON.parse(edit), provider: "claude", home }), null);
+    // The program takes the user's home from the password database, so every input runs in-process
+    // too, with this home: a call that measures nothing writes nothing (review rev_f059036e42ae).
+    for (const [args, stdin] of [[[], "{not json"], [[], ""], [["--provider", "codex"], "[]"], [["--provider", "nobody"], read], [["--provider"], read], [["--provider", "gemini"], "null"], [[], edit]]) {
+      let input = null;
+      try {
+        input = JSON.parse(stdin);
+      } catch {
+        input = null;
+      }
+      const provider = args[0] === "--provider" ? args[1] : "claude";
+      try {
+        await gate({ input, provider, home });
+      } catch {
+        // the program prints nothing for a refused input; only what it writes is checked here
+      }
+    }
     assert.equal(existsSync(join(home, ".local")), false, "a call that measures nothing writes nothing");
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -1542,7 +1555,7 @@ test("the mirror's git gets a fixed environment: the user's home from the passwo
   assert.equal(gitBin(["/nonexistent/git"]), null);
 });
 
-test("the user's home comes from the password database: a caller's HOME does not move it", () => {
+test("the user's home comes from the password database: a caller's HOME does not move it; without an entry an absolute HOME, else an error", () => {
   const lib = new URL("../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs", import.meta.url).href;
   const r = spawnSync(process.execPath, ["--input-type=module", "-e", `import { userHome } from ${JSON.stringify(lib)}; process.stdout.write(userHome());`], { encoding: "utf8", env: { ...process.env, HOME: "/tmp/elsewhere" } });
   assert.equal(r.status, 0, r.stderr);
@@ -1552,9 +1565,15 @@ test("the user's home comes from the password database: a caller's HOME does not
   } catch {
     pw = "";
   }
-  // Where this user has no entry (some containers) the environment's home stands in: said, not hidden.
   assert.equal(r.stdout, pw || "/tmp/elsewhere");
-  if (pw) assert.notEqual(r.stdout, "/tmp/elsewhere");
+  // Each branch, whatever this machine has (review rev_7a5d6d41b4b7).
+  const none = () => {
+    throw new Error("no entry");
+  };
+  assert.equal(userHome({ info: () => ({ homedir: "/pw" }), env: { HOME: "/tmp/elsewhere" } }), "/pw", "an entry wins over HOME");
+  assert.equal(userHome({ info: none, env: { HOME: "/env" } }), "/env", "no entry: the environment's absolute HOME (a residual, threat model)");
+  assert.equal(userHome({ info: () => ({ homedir: "" }), env: { HOME: "/env" } }), "/env");
+  for (const env of [{}, { HOME: "" }, { HOME: "rel/home" }]) assert.throws(() => userHome({ info: none, env }), /no home folder/, JSON.stringify(env));
 });
 
 test("every mirror git call (recent-state.mjs gitAt): absolute git from the system's folders, the fixed environment, never the caller's", () => {

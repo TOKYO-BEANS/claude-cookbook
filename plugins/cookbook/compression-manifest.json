@@ -427,9 +427,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness-commit.md": {
-      "compressed_sha": "7698bf08e8c82530",
-      "bytes": 6579,
-      "est_tokens": 1645,
+      "compressed_sha": "e9aaa9e485f68272",
+      "bytes": 7646,
+      "est_tokens": 1912,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -441,9 +441,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness.md": {
-      "compressed_sha": "587df31851382c74",
-      "bytes": 7953,
-      "est_tokens": 1989,
+      "compressed_sha": "0b28cc7386fc786e",
+      "bytes": 8035,
+      "est_tokens": 2009,
       "audited": true,
       "updated_at": "2026-12-17"
     },

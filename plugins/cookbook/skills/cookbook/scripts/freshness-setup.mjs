@@ -17,13 +17,12 @@
 // `install` keeps every hook that is not this gate's and writes nothing when nothing changes.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, openSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
 import { checkoutAt, cleanEnv, gitBin, marketplace, userHome } from "./freshness.mjs";
 import { gitFolders } from "./lib/git-folders.mjs";
-import { gitInvocation } from "./recent-state.mjs";
+import { gitAt } from "./recent-state.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const GATE = "freshness-gate.mjs";
@@ -33,7 +32,7 @@ const quote = (v) => `'${String(v).replaceAll("'", "'\\''")}'`;
 
 // The gate as each provider starts it: always the copy in the clone the sync keeps landed, by
 // absolute paths (a hook gets a short PATH).
-export function gateCommand(provider, { home = homedir(), node = existsSync("/usr/bin/node") ? "/usr/bin/node" : process.execPath } = {}) {
+export function gateCommand(provider, { home = userHome(), node = existsSync("/usr/bin/node") ? "/usr/bin/node" : process.execPath } = {}) {
   return `${node} ${quote(join(marketplace(home), "plugins", "cookbook", "hooks", GATE))} --provider ${provider}`;
 }
 
@@ -129,7 +128,7 @@ function t3GeminiLinks({ home, write }) {
 
 // Per provider: { provider, file, state: "wired" | "missing" | "absent" | "unreadable", wrote }.
 // "absent": that provider is not set up on this PC (no folder of its own), so nothing is written.
-export function install({ home = homedir(), write = true, node } = {}) {
+export function install({ home = userHome(), write = true, node } = {}) {
   const rows = installFiles({ home, write, node });
   return rows.find((r) => r.provider === "gemini")?.state === "absent" ? rows : [...rows, ...t3GeminiLinks({ home, write })];
 }
@@ -155,7 +154,7 @@ function installFiles({ home, write, node }) {
 
 // The trust keys of the gate's own two entries, by where they stand in ~/.codex/hooks.json
 // (another hook may stand before them), or null when the gate is not in that file.
-export function codexGateKeys({ home = homedir() } = {}) {
+export function codexGateKeys({ home = userHome() } = {}) {
   const file = TARGETS.codex.file(home);
   const now = readJson(file);
   if (now.error || !isObject(now.value?.hooks)) return null;
@@ -178,7 +177,7 @@ export function codexGateKeys({ home = homedir() } = {}) {
 // Codex itself says an entry is not trusted, e.g. its hash no longer fits the hook's line).
 // "trusted": Codex itself lists both entries as trusted (`listed`: the rows of its hooks/list).
 // "recorded": the entries are there, but Codex could not be asked whether they still fit.
-export function codexTrust({ home = homedir(), listed = null } = {}) {
+export function codexTrust({ home = userHome(), listed = null } = {}) {
   const keys = codexGateKeys({ home });
   if (!keys) return "none";
   let text = "";
@@ -194,7 +193,7 @@ export function codexTrust({ home = homedir(), listed = null } = {}) {
 
 // Codex's own list of hooks with each one's trust (`codex app-server`, method hooks/list): a
 // read, nothing is changed. null when Codex is not here or does not answer in time.
-export function askCodexHooks({ home = homedir(), bin = "codex", timeoutMs = 20_000 } = {}) {
+export function askCodexHooks({ home = userHome(), bin = "codex", timeoutMs = 20_000 } = {}) {
   return new Promise((done) => {
     let child = null;
     let settled = false;
@@ -260,8 +259,8 @@ export const PRIOR_SUFFIX = ".before-cookbook";
 export const REFUSE_CODE = 10; // freshness-commit.mjs's "refused"; any other failure of it never blocks
 const HOOK = "prepare-commit-msg";
 
-export const gateScript = (home = homedir()) => join(marketplace(home), "plugins", "cookbook", "hooks", GATE);
-export const commitScript = (home = homedir()) => join(marketplace(home), "plugins", "cookbook", "hooks", "freshness-commit.mjs");
+export const gateScript = (home = userHome()) => join(marketplace(home), "plugins", "cookbook", "hooks", GATE);
+export const commitScript = (home = userHome()) => join(marketplace(home), "plugins", "cookbook", "hooks", "freshness-commit.mjs");
 const nodeBin = () => (existsSync("/usr/bin/node") ? "/usr/bin/node" : process.execPath);
 
 export function dispatcherText({ node = nodeBin(), script = commitScript(), home = userHome() } = {}) {
@@ -276,14 +275,15 @@ export function dispatcherText({ node = nodeBin(), script = commitScript(), home
     `home=${quote(home)}`,
     'if [ -x "$node" ] && [ -f "$check" ]; then',
     "  # The commit's own NODE_OPTIONS and NODE_PATH never reach the check; the earlier hook keeps them.",
-    '  env -u NODE_OPTIONS -u NODE_PATH "$node" "$check" --home "$home" "$@"',
+    "  # env and the folder of this file by absolute path and shell text: nothing found on the commit's PATH.",
+    '  /usr/bin/env -u NODE_OPTIONS -u NODE_PATH "$node" "$check" --home "$home" "$@"',
     "  rc=$?",
     `  if [ "$rc" -eq ${REFUSE_CODE} ]; then exit 1; fi`,
     '  if [ "$rc" -ne 0 ]; then echo "Freshness check (the Cookbook, recipes/freshness.md): NOT KNOWN for this commit (the check failed, exit $rc). That is not \\"up to date\\": run git fetch origin && git rev-list --count HEAD..origin/spine-mirror/main and merge when it is not 0." >&2; fi',
     "else",
     '  echo "Freshness check (the Cookbook, recipes/freshness.md): NOT RUN for this commit: $check or $node is missing. Run freshness-setup.mjs install." >&2',
     "fi",
-    `prior="$(dirname "$0")/${HOOK}${PRIOR_SUFFIX}"`,
+    `prior="\${0%/*}/${HOOK}${PRIOR_SUFFIX}"`,
     'if [ -x "$prior" ]; then exec "$prior" "$@"; fi',
     "exit 0",
     "",
@@ -296,10 +296,10 @@ export function dispatcherText({ node = nodeBin(), script = commitScript(), home
 // default folder; { custom } when core.hooksPath names another (resolved against the checkout's
 // top, as git does), which is never written here (a tool that owns that folder, husky, rewrites
 // it); { error } when git cannot read the settings or no git is in the system's folders.
-export function hooksFolder(git, { home = homedir(), bin = gitBin() } = {}) {
+export function hooksFolder(git, { home = userHome(), bin = gitBin() } = {}) {
   if (!bin) return { error: "no git in the system's folders" };
   // The user's second config folder too (it may set core.hooksPath): reading settings runs nothing.
-  const env = { ...cleanEnv(), HOME: home, XDG_CONFIG_HOME: home === homedir() && process.env.XDG_CONFIG_HOME ? process.env.XDG_CONFIG_HOME : join(home, ".config") };
+  const env = { ...cleanEnv(), HOME: home, XDG_CONFIG_HOME: home === userHome() && process.env.XDG_CONFIG_HOME ? process.env.XDG_CONFIG_HOME : join(home, ".config") };
   const r = spawnSync(bin, ["--git-dir", git.own, "config", "--get", "core.hooksPath"], { cwd: "/", encoding: "utf8", timeout: 10_000, env });
   const v = String(r.stdout ?? "").trim();
   if (r.status === 1 && !v) return { dir: join(git.shared, "hooks") };
@@ -375,7 +375,7 @@ export function ourClone(path) {
 
 // Our clones on this PC, one per shared git folder: the folders under ~/work, ~/Desktop, the
 // marketplace clones and T3 Code's worktrees (whose clone is found through them).
-export function ourClones({ home = homedir(), roots = null } = {}) {
+export function ourClones({ home = userHome(), roots = null } = {}) {
   const tops = [];
   const under = (dir, depth) => {
     let names = [];
@@ -401,12 +401,12 @@ export function ourClones({ home = homedir(), roots = null } = {}) {
 }
 
 
+// The Cookbook clone's git (sync, status): the shared mirror runner (recent-state.mjs gitAt:
+// absolute git, fixed environment, the password database's home; review rev_8967d8e56714),
+// output trimmed.
 function runGit(cwd, args, timeout = 60_000) {
-  const bin = gitBin();
-  if (!bin) return { ok: false, out: "" };
-  const { argv, env } = gitInvocation(args, cleanEnv());
-  const r = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, env });
-  return { ok: r.status === 0, out: String(r.stdout ?? "").trim() };
+  const r = gitAt(userHome())(cwd, args, {}, timeout);
+  return { ...r, out: r.out.trim() };
 }
 
 const realOrResolve = (p) => {
@@ -421,7 +421,7 @@ const insideDir = (child, parent) => child === parent || child.startsWith(parent
 // Locate the `claude` CLI: check trusted fixed install paths first (hooks run with a short PATH),
 // then absolute PATH entries outside the current working directory and marketplace clone so an
 // untrusted checkout on PATH can never hijack `sync`.
-export function findClaude({ home = homedir(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd() } = {}) {
+export function findClaude({ home = userHome(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd() } = {}) {
   const seen = new Set();
   const trusted = Array.isArray(fixed) ? fixed : [join(home, ".local", "bin", "claude"), join(home, ".local", "lib", "t3cli", "node_modules", ".bin", "claude"), "/usr/local/bin/claude", "/usr/bin/claude"];
   const fromPath = String(path)
@@ -458,7 +458,7 @@ export function findClaude({ home = homedir(), path = process.env.PATH ?? "", fi
 // (recipes/plugin-version.md). Never `claude plugin marketplace update`: it resets the clone to
 // GitHub's frozen main. ok only when landedProblems finds nothing, so sync and status agree on
 // every failure. { ok, lines }.
-export function sync({ home = homedir(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd(), git = runGit, claude, exec = spawnSync } = {}) {
+export function sync({ home = userHome(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd(), git = runGit, claude, exec = spawnSync } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return { ok: false, lines: [noClone(dir)] };
   const fail = (lines) => ({ ok: false, lines });
@@ -544,7 +544,7 @@ const commitGone = (home) => `git commit check: the script ${commitScript(home)}
 
 // The clone every agent reads: there, exactly at the landed head (`mirror`), holding the gate and
 // the commit check. One line per finding; [] is a pass. Read only.
-export function cloneProblems({ home = homedir(), git = runGit, mirror = "" } = {}) {
+export function cloneProblems({ home = userHome(), git = runGit, mirror = "" } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return [noClone(dir)];
   const out = [];
@@ -557,7 +557,7 @@ export function cloneProblems({ home = homedir(), git = runGit, mirror = "" } = 
 }
 
 // Claude Code's marketplace record for the Cookbook must name our repo at spine-mirror/main.
-export function recordProblems(home = homedir()) {
+export function recordProblems(home = userHome()) {
   const { repo, ref } = marketplaceRecord(home);
   const wrong = [];
   if (repo !== EXPECTED_REPO) wrong.push(`names ${repo ? `"${repo}"` : "no repo"}, not "${EXPECTED_REPO}"`);
@@ -567,7 +567,7 @@ export function recordProblems(home = homedir()) {
 }
 
 // Claude Code's user-scope install: the landed commit, in a folder that holds the plugin and the gate.
-export function installProblems(home = homedir(), landed = "") {
+export function installProblems(home = userHome(), landed = "") {
   const { sha, path } = installedEntry(home);
   const again = `Run \`freshness-setup.mjs sync\` (or \`claude plugin update cookbook@claude-cookbook\`) again and look at ${INSTALLED}.`;
   if (!sha || sha !== landed) {
@@ -586,7 +586,7 @@ export function installProblems(home = homedir(), landed = "") {
 
 // Everything sync must leave and status must find: the clone, and with Claude Code here its record
 // and install. One line per finding; [] is a pass. Read only.
-export function landedProblems({ home = homedir(), git = runGit, mirror = "", claudeHere = false } = {}) {
+export function landedProblems({ home = userHome(), git = runGit, mirror = "", claudeHere = false } = {}) {
   const clone = cloneProblems({ home, git, mirror });
   if (!claudeHere) return clone;
   const head = headOf(git, marketplace(home));
@@ -594,25 +594,25 @@ export function landedProblems({ home = homedir(), git = runGit, mirror = "", cl
 }
 
 // Repo and ref of Claude Code's marketplace record for the Cookbook ("" each when none or unreadable).
-export function marketplaceRecord(home = homedir()) {
+export function marketplaceRecord(home = userHome()) {
   const r = readJson(join(home, ".claude", "plugins", "known_marketplaces.json"));
   const source = r.value?.["claude-cookbook"]?.source;
   return { repo: typeof source?.repo === "string" ? source.repo : "", ref: typeof source?.ref === "string" ? source.ref : "" };
 }
 
 // The ref Claude Code's marketplace record for the Cookbook follows ("" when none or unreadable).
-export const marketplaceRef = (home = homedir()) => marketplaceRecord(home).ref;
+export const marketplaceRef = (home = userHome()) => marketplaceRecord(home).ref;
 
 // What Claude Code says it installed for the Cookbook plugin at user scope, the install
 // `claude plugin update` updates ("" each when there is none: another scope's entry never stands in).
-export function installedEntry(home = homedir()) {
+export function installedEntry(home = userHome()) {
   const r = readJson(join(home, ".claude", "plugins", "installed_plugins.json"));
   const list = r.value?.plugins?.["cookbook@claude-cookbook"];
   const entry = Array.isArray(list) ? list.find((e) => e?.scope === "user") : null;
   return { sha: typeof entry?.gitCommitSha === "string" ? entry.gitCommitSha : "", path: typeof entry?.installPath === "string" ? entry.installPath : "" };
 }
 
-export const installedSha = (home = homedir()) => installedEntry(home).sha;
+export const installedSha = (home = userHome()) => installedEntry(home).sha;
 
 // What `install` (write) or `status` (look only) finds on this PC: the provider hooks, the commit
 // check in every clone of ours, the scripts they start and Codex's trust. { lines, code }: code 1

@@ -16,6 +16,7 @@ import {
   probeFrom,
   providerOf,
   ensureMirror,
+  gitAt,
   gitInvocation,
   originOf,
   projectName,
@@ -320,4 +321,22 @@ test("--repo refuses a checkout with a foreign origin before any git runs; an ss
     exists: () => false, mkdir: () => {}, write: () => {},
   });
   assert.match(gone.out, /- moved: not read: no git checkout there/, "a project is named, never silently dropped");
+});
+
+// Review rev_d3789ac22099: a missing git is said on every path, never read as "nothing happened".
+test("no git in the system's folders: said with --no-fetch, with a fetch kept (refsFresh) and in --all, never an empty report", async () => {
+  const git = gitAt("/home/u", { find: () => null, spawn: () => assert.fail("nothing is started") });
+  const base = { now: NOW, home: "/home/u", git, chats: async () => [], exists: (p) => p === `${MIRRORS}/r.git`, mkdir: () => {}, write: () => {} };
+  for (const extra of [{ argv: ["--repo", "r", "--no-fetch"] }, { argv: ["--repo", "r"], refsFresh: true }, { argv: ["--repo", "r"] }]) {
+    const r = await run({ ...base, ...extra });
+    assert.equal(r.code, 1, JSON.stringify(extra));
+    assert.match(r.out, /r: not read, no git in the system's folders/, JSON.stringify(extra));
+  }
+  assert.deepEqual(ensureMirror({ name: "r", home: "/home/u", fetch: false, git, exists: () => true }), { error: ensureMirror({ name: "r", home: "/home/u", fetch: true, git, exists: () => true }).error });
+  const all = await run({
+    ...base, argv: ["--all", "--no-fetch"], exists: () => true,
+    readFile: () => '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/r.git\n',
+    chats: async () => [{ id: "a", title: "t", updated: "2026-01-01T00:00:00Z", root: "/home/u/work/r", project: "r", open: false, provider: "Claude" }],
+  });
+  assert.match(all.out, /r: not read: no git in the system's folders/, "named, not dropped as quiet");
 });

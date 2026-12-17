@@ -33,16 +33,20 @@ export const REFUSE_CODE = 10; // the same number as freshness-setup.mjs's dispa
 const REFUSED = "The commit is refused (the Cookbook's commit check, a git hook in this clone). Merge as above, then commit again.";
 const NOT_RUN = "Freshness check (the Cookbook, recipes/freshness.md): NOT KNOWN for this commit (the check could not run). That is not \"up to date\": run `git fetch origin && git rev-list --count HEAD..origin/spine-mirror/main` and merge when it is not 0.";
 
-// The dispatcher's own arguments, then git's: { home, rest }. `home` is "" when not given.
+// The dispatcher's own arguments, then git's: { home, rest, bad }. `home` is "" when not given (an
+// older dispatcher: the password database's home). A leading --home always takes its value; one
+// that is missing or not absolute is `bad`: said as not run, never read as git's message file.
 export function splitArgs(args = []) {
-  if (args[0] === "--home" && typeof args[1] === "string" && isAbsolute(args[1])) return { home: args[1], rest: args.slice(2) };
-  return { home: "", rest: args };
+  if (args[0] !== "--home") return { home: "", rest: args, bad: false };
+  const home = typeof args[1] === "string" ? args[1] : "";
+  return isAbsolute(home) ? { home, rest: args.slice(2), bad: false } : { home: "", rest: args.slice(2), bad: true };
 }
 
 // One commit: { code, text }. `deps` replaces the measuring in tests: { check, checkoutOfGitDir }.
 export async function commitCheck({ args = [], cwd = process.cwd(), deps = null } = {}) {
   const d = deps ?? (await import("../skills/cookbook/scripts/freshness.mjs"));
-  const { home, rest } = splitArgs(args);
+  const { home, rest, bad } = splitArgs(args);
+  if (bad) return { code: 0, text: NOT_RUN };
   const message = typeof rest[0] === "string" ? rest[0] : "";
   if (!message) return { code: 0, text: NOT_RUN };
   const gitDir = dirname(resolve(cwd, message));

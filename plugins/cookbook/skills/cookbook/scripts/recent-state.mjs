@@ -20,7 +20,7 @@
 // ~/.local/share/claude-cookbook/recent/; read that file with Read and offset/limit (never cut).
 import { spawnSync } from "node:child_process";
 import { accessSync, existsSync, constants as fsConstants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -183,15 +183,19 @@ export function gitBin(paths = GIT_PATHS) {
 // The user's home folder from the password database, never the caller's HOME: the mirror's path and
 // git's user config follow it, so a commit run with another HOME cannot measure against a mirror
 // it filled (review rev_b40c988139db). Only where this user has no entry there (some containers)
-// does the environment's home stand in.
-export function userHome() {
+// does the environment's absolute HOME stand in: a residual of the same class as a per-call hooks
+// redirect (recipes/freshness-commit.md, threat model). Neither: an error, never a relative path.
+// `info` and `env` are seams for tests.
+export function userHome({ info = userInfo, env = process.env } = {}) {
   try {
-    const h = userInfo().homedir;
+    const h = info().homedir;
     if (typeof h === "string" && isAbsolute(h)) return h;
   } catch {
     // no entry for this user
   }
-  return homedir();
+  const h = env.HOME;
+  if (typeof h === "string" && isAbsolute(h)) return h;
+  throw new Error("no home folder: no entry in the password database and no absolute HOME");
 }
 
 // The one environment git gets wherever it writes or reads the shared mirror: `home` (the user's,
@@ -312,9 +316,11 @@ export function ensureMirror({ name, home, fetch = true, ssh = false, git = gitA
     const c = git(root, ["clone", "-q", "--bare", "--filter=blob:none", "--no-tags", url, dir]);
     return c.ok ? { dir, fetched: true } : { error: c.nogit ? NO_GIT : `clone of ${url} failed` };
   }
-  const f = fetch ? git(dir, ["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/heads/*"]) : { ok: false };
+  // Not fetching (--no-fetch, a fresh fetch kept): one cheap probe, so a missing git is said on
+  // every path, never read as an empty history ("nothing happened"; review rev_d3789ac22099).
+  const f = fetch ? git(dir, ["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/heads/*"]) : git(dir, ["rev-parse", "-q", "--git-dir"], { offline: true });
   if (f.nogit) return { error: NO_GIT };
-  return { dir, fetched: f.ok };
+  return { dir, fetched: fetch && f.ok };
 }
 
 export function repoState({ dir, name, sinceMs, fetched = false, offline = false, git: rawGit = gitAt() }) {

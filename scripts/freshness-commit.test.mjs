@@ -8,7 +8,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { REFUSE_CODE as COMMIT_REFUSES } from "../plugins/cookbook/hooks/freshness-commit.mjs";
+import { REFUSE_CODE as COMMIT_REFUSES, commitCheck, splitArgs } from "../plugins/cookbook/hooks/freshness-commit.mjs";
 import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, dispatcherText, installCommitHook, ourClone, ourClones, report } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitBin } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
 import { run as recentState } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
@@ -51,7 +51,9 @@ const TRAMP = !EXEC_BASE.base;
 // NODE_OPTIONS) does what git would do with the repository's own hook: run it when it is marked
 // executable, with git's arguments, and pass on its exit code. A hook of the tests themselves (an
 // earlier hook, run by the dispatcher) is a link to node too, beside its text in prior-hook.sh.
+// git by absolute path: a test's own PATH (a fake git first) never reaches the trampoline.
 const SHIM = String.raw`const { spawnSync } = require("node:child_process");
+const GIT = ${JSON.stringify(gitBin() ?? "git")};
 const { lstatSync, readFileSync, statSync } = require("node:fs");
 const { basename, dirname, join, resolve } = require("node:path");
 const me = basename(process.argv0);
@@ -69,8 +71,8 @@ if (me === "prepare-commit-msg") {
   // The repository's own hooks folder: its core.hooksPath (without the trampoline's), else <common>/hooks.
   const own = { ...process.env };
   for (const k of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) delete own[k];
-  const set = String(spawnSync("git", ["config", "--get", "core.hooksPath"], { encoding: "utf8", env: own }).stdout).trim();
-  const common = resolve(String(spawnSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).stdout).trim());
+  const set = String(spawnSync(GIT, ["config", "--get", "core.hooksPath"], { encoding: "utf8", env: own }).stdout).trim();
+  const common = resolve(String(spawnSync(GIT, ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).stdout).trim());
   const hook = join(set ? resolve(set) : join(common, "hooks"), "prepare-commit-msg");
   let mode = 0;
   try { mode = statSync(hook).mode; } catch {}
@@ -185,6 +187,9 @@ test("the dispatcher refuses exactly on the check's own refusal code", () => {
   assert.match(text, /home='\/h\/o'\\''me'/);
   assert.match(text, /"\$check" --home "\$home" "\$@"/);
   assert.doesNotMatch(text, /Every commit/, "porcelain commits, not every commit (recipes/freshness-commit.md)");
+  // Nothing is looked up on the commit's PATH: env by absolute path, the hook's folder from $0.
+  assert.match(text, /^  \/usr\/bin\/env -u NODE_OPTIONS/m);
+  assert.doesNotMatch(text, /dirname|^\s*env /m);
   assert.match(text, new RegExp(`"\\$rc" -eq ${REFUSE_CODE} \\]; then exit 1`));
 });
 
@@ -625,12 +630,18 @@ test("a commit run with another HOME is measured against the user's own mirror: 
     mkdirSync(fakeMirrors, { recursive: true });
     w.git(w.root, "clone", "-q", "--bare", "--no-tags", w.mirror(NAME), join(fakeMirrors, `${NAME}.git`));
     w.git(w.root, "clone", "-q", "--bare", "--no-tags", w.mirror("claude-cookbook"), join(fakeMirrors, "claude-cookbook.git"));
+    // Its fetch stamps are fresh: a check that used this home would read its old head and pass.
     const stamps = join(fake, ".local", "share", "claude-cookbook", "freshness", "fetched");
     mkdirSync(stamps, { recursive: true });
     for (const n of [NAME, "claude-cookbook"]) writeFileSync(join(stamps, n), "");
+    const fakeTip = () => w.git(join(fakeMirrors, `${NAME}.git`), "rev-parse", "refs/heads/spine-mirror/main");
+    const before = fakeTip();
     w.land("one.md", "1\n");
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"], { HOME: fake })), "refused: measured against the home install wrote");
-    assert.equal(existsSync(join(fakeMirrors, `${NAME}.git`, "FETCH_HEAD")), false, "the commit's home was never fetched into");
+    // Its stamps made stale: a check that used this home would fetch into its mirror.
+    for (const n of [NAME, "claude-cookbook"]) utimesSync(join(stamps, n), new Date(0), new Date(0));
+    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"], { HOME: fake })));
+    assert.equal(fakeTip(), before, "the commit's home mirror was never fetched into");
     // Control: the same commit with the home install wrote is refused too, and once merged passes.
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"])));
     assert.equal(w.merge(a).status, 0);
@@ -681,4 +692,24 @@ test("the mirror's own fetches, under a hostile caller environment, record the r
     Object.assign(process.env, saved);
     w.done();
   }
+});
+
+// Reviews rev_986ecc6753e0, rev_e288740d750f: the dispatcher's arguments, old and new shapes.
+test("the check reads the dispatcher's --home, an older dispatcher's call without it, and says NOT KNOWN for a bad --home, never a silent pass", async () => {
+  assert.deepEqual(splitArgs([".git/COMMIT_EDITMSG", "message"]), { home: "", rest: [".git/COMMIT_EDITMSG", "message"], bad: false });
+  assert.deepEqual(splitArgs(["--home", "/h", ".git/COMMIT_EDITMSG"]), { home: "/h", rest: [".git/COMMIT_EDITMSG"], bad: false });
+  for (const v of [[], [""], ["relative/h"]]) assert.equal(splitArgs(["--home", ...v, ".git/COMMIT_EDITMSG"]).bad, true, JSON.stringify(v));
+  const seen = [];
+  const deps = { checkoutOfGitDir: (dir) => ({ name: "x", top: dir }), check: async (o) => (seen.push(o), { verdict: "behind", text: "BEHIND" }) };
+  // An older dispatcher: message file and source only; measured, with no home given (the password database's).
+  const old = await commitCheck({ args: [".git/COMMIT_EDITMSG", "message"], cwd: "/r", deps });
+  assert.deepEqual([old.code, seen[0].path, "home" in seen[0]], [COMMIT_REFUSES, "/r/.git", false]);
+  const now = await commitCheck({ args: ["--home", "/h", ".git/COMMIT_EDITMSG", "message"], cwd: "/r", deps });
+  assert.deepEqual([now.code, seen[1].path, seen[1].home], [COMMIT_REFUSES, "/r/.git", "/h"]);
+  for (const args of [["--home"], ["--home", "", ".git/COMMIT_EDITMSG"], ["--home", "h", ".git/COMMIT_EDITMSG"]]) {
+    const r = await commitCheck({ args, cwd: "/r", deps });
+    assert.equal(r.code, 0, JSON.stringify(args));
+    assert.match(r.text, /NOT KNOWN for this commit/, JSON.stringify(args));
+  }
+  assert.equal(seen.length, 2, "a bad --home measures nothing");
 });
