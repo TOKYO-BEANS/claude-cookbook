@@ -434,18 +434,18 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/google-setup.md": {
-      "compressed_sha": "a54de410d881de00",
-      "bytes": 2476,
-      "est_tokens": 619,
+      "compressed_sha": "c277dac0e5046930",
+      "bytes": 2528,
+      "est_tokens": 632,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/google.md": {
-      "compressed_sha": "1d4b183b4f7fb3b3",
-      "bytes": 2114,
-      "est_tokens": 529,
+      "compressed_sha": "d61c7f8e213aad06",
+      "bytes": 2858,
+      "est_tokens": 715,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/intake-fast-path.md": {
       "compressed_sha": "80e57ad771172786",
@@ -707,11 +707,11 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/seo.md": {
-      "compressed_sha": "84003ff0fd8d95d7",
-      "bytes": 3138,
-      "est_tokens": 785,
+      "compressed_sha": "1797500af7f24d4d",
+      "bytes": 3734,
+      "est_tokens": 934,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/sign-ins-mail-and-access.md": {
       "compressed_sha": "25237f88a042cef0",
