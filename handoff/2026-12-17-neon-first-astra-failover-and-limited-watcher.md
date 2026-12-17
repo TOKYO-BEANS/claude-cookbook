@@ -19,7 +19,8 @@
 - **Anti-stampede Codex concurrency cap (`plugins/cookbook/skills/cookbook/scripts/work-queue.mjs`, `chg_102ece4d2c4e`):**
   - Added `DEFAULT_MAX_CODEX_LANES = 1` and `--active-codex-lanes` / `--max-codex-lanes` flags to `selectTeammate()`, `pickNextSlice()`, and `next` CLI so concurrent Astra queue dispatches cap at 1 lane by default and spill to Gemini flagship high first, else Claude high (or wait with explicit concurrency-cap reason).
 - **Zero-AI-quota mid-run `! Limited` failover watcher (`plugins/cookbook/skills/cookbook/scripts/limited-failover/`):**
-  - Added pure decision core (`core.mjs`, `chg_6649b4fa5b87`), thin SQLite/T3 CLI runner (`limited-failover.mjs`, `chg_0a0e741c44d3`), and systemd user unit templates (`limited-failover.service`, `limited-failover.timer`) alongside `scripts/idle-chats/`.
+  - Added pure decision core (`core.mjs`, `chg_6649b4fa5b87`), thin SQLite/T3 CLI runner (`limited-failover.mjs`, `chg_0a0e741c44d3`, symlink `realpathSync` fix `chg_e3fb09495ed2`), and systemd user unit templates (`limited-failover.service`, `limited-failover.timer`) alongside `scripts/idle-chats/`.
+  - Installed launcher symlink `~/.local/bin/limited-failover.mjs` and enabled 1-minute `limited-failover.timer` on Spine after owner approval below.
   - Reads T3 Code `statev2.sqlite` (read-only) and cached `model-budget.mjs` readings (`cacheOnly: true`); detects `usage_limit` / `usageLimitExceeded` / `limitRecovery` failures while explicitly ignoring `provider_error`, `permission_error`, `transport_error`, settled, archived, pinned (`❓`), future-snoozed, subagent, or active threads.
   - Enforces fail-closed `TOKYO-BEANS/*` scope (excludes outside/untrusted repos, `TOKYO-BEANS/Stack-Atlas`, `--claude-only`, security audits, `sa-*`, and `texts/`; excludes `--no-codex` and scripted vetting from Codex), runs `codex-start-check.mjs <repo> <checkoutDir>` before any non-Claude switch, performs a second-look TOCTOU re-read of `statev2.sqlite`, executes in-place `t3 thread configure` + `t3 thread send` (preserving worktree/branch and T3's native `full_thread_summary` context handoff), enforces per-run idempotency, global/per-thread cooling exclusions until `resetAt`, and a hard cap of 2 failovers per thread per 4-hour window, and logs each switch plus 1-step `undoCmd` to `~/.local/share/claude-cookbook/limited-failover/log.jsonl`.
 - **Recipes & compression manifest:**
@@ -31,9 +32,10 @@
 
 ## Outstanding
 
-- **Pending owner confirmation (stops):**
-  1. Enabling the new 1-minute systemd user timer (`limited-failover.timer` — stop per `recipes/scheduled-runs.md`: creating a timer needs owner's yes).
-  2. Updating global rule line 41 in `~/.claude/CLAUDE.md` (with `agent-changes` before/after backup) so Codex drained failover matches Neon-first instead of Fable/Opus-first.
+- **Global rules alignment (`~/.claude/CLAUDE.md` line 41):** Owner skipped updating `~/.claude/CLAUDE.md` during post-land confirmation (17 Dec 2026, chat `mcp:ee5eda18-24a2-4ea3-be22-a39bb571c605`, "Cookbook: auto-failover limited Astra threads to Neon high"). Left untouched; Cookbook scripts (`model-budget.mjs`, `work-queue.mjs`, `limited-failover.mjs`) and recipes already enforce Neon-first Codex failover.
+- **Post-land owner decision (17 Dec 2026, chat `mcp:ee5eda18-24a2-4ea3-be22-a39bb571c605`, "Cookbook: auto-failover limited Astra threads to Neon high"):**
+  - Q1: "Enable the new 1-minute limited-failover systemd user timer on Spine so stuck `! Limited` threads automatically switch to Gemini 4 Neon high (or Claude high)?" -> Answer: `(Recommended) Enable the 1-minute limited-failover timer on Spine`. Done and verified live (`limited-failover.timer` enabled, active, next tick 59s, `limited-failover.service` finished cleanly with `limited-failover: no limited threads`).
+  - Q2: "Update line 41 of `~/.claude/CLAUDE.md` so the global rule matches Neon-first Codex failover (Gemini 4 Neon high first, then Claude high) with an agent-changes restore backup?" -> Answer: `User Skipped`. Left `~/.claude/CLAUDE.md` untouched.
 - **Stale GitHub backup PR #394 (`t3/three-provider-routing-failover`):** Confirmed superseded by `origin/spine-mirror/main` (already contains `handoff/2026-12-15-three-provider-routing-gpt-6-3-astra.md` and 3-provider routing); left untouched under the Spine-primary GitHub freeze.
 
 ## Dead ends
@@ -45,7 +47,9 @@
 
 - Mechanical & strict density checks: `node scripts/check.mjs --room` and `node scripts/context-density-check.mjs --root plugins/cookbook --manifest plugins/cookbook/compression-manifest.json --strict` passed (0 hard errors, 0 drift, 0 bloat).
 - Full test suite in Spine rootless sandbox (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`): all tests passing (including `scripts/limited-failover.test.mjs` and `scripts/property-invariants.test.mjs`).
-- Live `--dry-run --json` against Spine's production `~/.t3/userdata/statev2.sqlite`: clean exit `0` (`actions: []`, zero currently stuck `! Limited` threads).
+- Live `--dry-run --json` via symlink `~/.local/bin/limited-failover.mjs` against Spine's production `~/.t3/userdata/statev2.sqlite`: clean exit `0` (`actions: []`, zero currently stuck `! Limited` threads).
+- Systemd user timer live verification (`systemctl --user enable --now limited-failover.timer`, `systemctl --user start limited-failover.service`): `limited-failover.timer` active (every 1m), `limited-failover.service` succeeded (`limited-failover: no limited threads`).
+- Post-land release maintenance evidence: `~/.local/share/claude-cookbook/evidence/2026-12-17-limited-failover/release-check.json` (Spine tip `c984ee8`, proof #304, `fsckVerified: true`, `treeVerified: true`; GitHub `origin/main` frozen per Spine-primary, `collector.mjs` returned `events: [], problems: []`).
 
 ## Evidence
 
