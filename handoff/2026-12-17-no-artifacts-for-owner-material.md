@@ -28,3 +28,5 @@
 
 **Fourth review round (same day).** Review of `chg_324da075ef70`: a `name` such as "Q1 roadmap UI preview" passed because core words were not checked in `name`. Fixed: core words are checked in the chosen title and every title field; tests added for that, for dialogs with several questions, and for title sources. Verification: full suite in the Spine sandbox, 1224 tests, 1222 pass, 0 fail (2 skipped).
 
+**Fifth review round (same day).** Review of `chg_6d4b71cd167e`: two lows only. (1) `description` (free prose) was checked for core words and could refuse visual work: now only title fields and headings are checked. (2) "an `edit_version` with `artifact_title` skips the rename check": answered, not changed: `artifact_title` on `edit_version` names the artifact's current title (the tool requires it for public artifacts); only `title` renames, so the edit path is right; a test pins it. Verification: full suite in the Spine sandbox, 1224 tests, 1222 pass, 0 fail (2 skipped).
+

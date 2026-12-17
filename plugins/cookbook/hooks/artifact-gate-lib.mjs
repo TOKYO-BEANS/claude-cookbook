@@ -57,7 +57,8 @@ export function headings(doc) {
 // What the call would put on the page: its title and the headings of its document; null for an
 // edit to an existing Claude doc. `readFile(path)` returns a local file's text, or "".
 export function pageText(tool, input = {}, { readFile = () => "" } = {}) {
-  const parts = [input.title, input.artifact_title, input.name, input.description];
+  // Title fields only: `description` is free prose ("pricing plans page") and would refuse visual work.
+  const parts = [input.title, input.artifact_title, input.name];
   if (/Claude_Docs__batch$/.test(tool)) {
     const create = input.container?.create;
     if (!create) return null;

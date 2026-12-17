@@ -75,6 +75,8 @@ test("decide: decision material refused, visual work and owner asks pass", () =>
   assert.equal(decide({ tool: PUB, input: { artifact_title: "Snake game", content: page("Snake") }, approved: false }), null);
   assert.ok(denied(decide({ tool: "mcp__claude-artifacts__publish_files", input: { name: "Q1 roadmap UI preview", files: [] }, approved: false })));
   assert.ok(denied(decide({ tool: "mcp__claude-artifacts__create_from_type", input: { name: "Decision mockup" }, approved: false })));
+  assert.equal(decide({ tool: "mcp__claude-artifacts__create_from_type", input: { name: "Pricing page mockup", description: "pricing plans page" }, approved: false }), null);
+  assert.equal(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", artifact_title: "Status", edits: [{ old_text: "a", new_text: "x" }] }, approved: false }), null);
   assert.equal(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", edits: [{ old_text: "a", new_text: "<p>blue</p>" }] }, approved: false }), null);
   assert.ok(denied(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", edits: [{ old_text: "a", new_text: "<h2>Q1 roadmap</h2>" }] }, approved: false })));
   assert.ok(denied(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", title: "Status", edits: [{ old_text: "a", new_text: "x" }] }, approved: false })));
