@@ -1,6 +1,6 @@
 {
   "about": "Provider parity of the plugin's hooks (recipes/provider-parity.md, scripts/hook-parity.mjs). Every hook file belongs to one rule; each rule says how it holds for claude, codex and gemini. Levels: hook (the provider's own hook), check (a script, test or Spine gate that runs whoever did the work), instruction (a written rule only: a gap), absent (nothing: a gap). A gap names what would close it; only the owner turns one into an accepted state (ownerApproved: date and words). After changing a hook file look at its three entries again, then `node scripts/hook-parity.mjs --update`.",
-  "maxGaps": 20,
+  "maxGaps": 22,
   "rules": [
     {
       "id": "freshness",
@@ -17,8 +17,9 @@
         "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit)."
       },
       "codex": {
-        "level": "hook",
-        "how": "~/.codex/hooks.json (written by `freshness-setup.mjs install`): UserPromptSubmit note, PreToolUse refusal on Bash (Codex shell `exec_command` included) and apply_patch. Runs only where the owner trusted those exact entries in Codex (`freshness-setup.mjs status` exits 0; spine: owner yes of 17 December 2026; laptop: not installed yet). Proven 17 December 2026 on spine in a real Codex session (gpt-6.3-astra): apply_patch and `git commit` on a branch 3 commits behind were refused by the hook (evidence model-guidance-delivery-2026-12-17/codex-proof.md). Behind it: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
+        "level": "instruction",
+        "how": "~/.codex/hooks.json (written by `freshness-setup.mjs install`): UserPromptSubmit note, PreToolUse refusal on Bash (Codex shell `exec_command` included) and apply_patch. Runs only where the owner trusted those exact entries in Codex (`freshness-setup.mjs status` exits 0; spine: owner yes of 17 December 2026; laptop: not installed yet). Proven 17 December 2026 on spine in a real Codex session (gpt-6.3-astra): apply_patch and `git commit` on a branch 3 commits behind were refused by the hook (evidence model-guidance-delivery-2026-12-17/codex-proof.md). Behind it: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR).",
+        "gap": "Spine: proven, enforced by the hook. Laptop: no Codex hook installed, so a laptop Codex session gets no refusal. Closes when `freshness-setup.mjs install` runs on the laptop and the owner trusts both lines in Codex `/hooks` there (`freshness-setup.mjs status` exits 0); then this entry becomes `hook`."
       },
       "gemini": {
         "level": "hook",
@@ -270,8 +271,9 @@
         "how": "Rides hooks/freshness-gate.mjs on UserPromptSubmit (main and delegated sessions) and SubagentStart (in-process subagents) in plugin hooks.json; one logic (`guidance-lib.mjs` `sessionCard`), tracked per own conversation id (`card-<hash>.json`)."
       },
       "codex": {
-        "level": "hook",
-        "how": "Rides the existing freshness UserPromptSubmit hook line in ~/.codex/hooks.json (no new Codex hook line, preserving owner /hooks trust); tracked per own session id (`card-<hash>.json`). Proven 17 December 2026 on spine in a real Codex session: the Codex Astra steering card arrived as hook-provenance `hooks.additional_context` ahead of the freshness note (evidence model-guidance-delivery-2026-12-17/codex-proof.md). Where Codex hooks are not trusted (laptop for now), `guidance.mjs card --thread` prints it."
+        "level": "instruction",
+        "how": "Rides the existing freshness UserPromptSubmit hook line in ~/.codex/hooks.json (no new Codex hook line, preserving owner /hooks trust); tracked per own session id (`card-<hash>.json`). Proven 17 December 2026 on spine in a real Codex session: the Codex Astra steering card arrived as hook-provenance `hooks.additional_context` ahead of the freshness note (evidence model-guidance-delivery-2026-12-17/codex-proof.md). Where Codex hooks are not trusted (laptop for now), `guidance.mjs card --thread` prints it.",
+        "gap": "Spine: proven, the card arrives through the hook. Laptop: no Codex hook installed, so a laptop Codex session gets no card. Closes with the same laptop install and owner trust as freshness.codex; then this entry becomes `hook`."
       },
       "gemini": {
         "level": "hook",
