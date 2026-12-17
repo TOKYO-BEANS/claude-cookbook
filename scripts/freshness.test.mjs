@@ -9,8 +9,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { PASS_MS, PROMPT_MS, PROVIDERS, RETRY_MS, START_BUDGET_MS, TOOL_BUDGET_MS, commits, decide, normalize, patchFiles, render, shellTargets } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
+import { join, resolve as resolvePath } from "node:path";
+import { PASS_MS, PROMPT_MS, PROVIDERS, RETRY_MS, START_BUDGET_MS, TOOL_BUDGET_MS, commits, decide, normalize, patchFiles, render, plainChain, shellTargets } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
 import { bounded, check, checkoutAt, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { GEMINI_HOOK, codexGateKeys, codexTrust, gateCommand, install, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
@@ -161,15 +161,15 @@ test("each provider's call is read into one shape", () => {
   const g = normalize({ hookEventName: "PreToolUse", conversationId: "child", rootConversationId: "root", cwd: "/w", toolCall: { name: "write_file", args: { Path: "a.md" } } }, "gemini");
   assert.deepEqual([g.session, g.sub, g.paths], ["root", true, ["/w/a.md"]]);
   assert.equal(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "read_file", args: { Path: "a.md" } } }, "gemini").kind, "");
-  assert.deepEqual(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "run_command", args: { CommandLine: "node /s/bin/spine.mjs bridge submit --repo-dir /r/x --wait" } } }, "gemini"), { kind: "tool", session: "c", cwd: "/w", sub: false, paths: ["/r/x"], submit: true, guessed: false, base: "/w", tooMany: false });
+  assert.deepEqual(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "run_command", args: { CommandLine: "node /s/bin/spine.mjs bridge submit --repo-dir /r/x --wait" } } }, "gemini"), { kind: "tool", session: "c", cwd: "/w", sub: false, paths: ["/r/x"], submit: true, guessed: false, base: "/w", tooMany: false, also: false });
 });
 
 test("a commit or a submit is found in a shell command, with the folder it names", () => {
-  assert.deepEqual(shellTargets("git commit -m x", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w", tooMany: false });
-  assert.deepEqual(shellTargets("cd /r/a && git add -A && git commit -qm x", "/w"), { submit: false, dirs: ["/r/a", "/w"], guessed: false, base: "/w", tooMany: false });
-  assert.deepEqual(shellTargets("git -C '/r/b c' -c user.name=x commit -m x", "/w"), { submit: false, dirs: ["/r/b c"], guessed: false, base: "/w", tooMany: false });
-  assert.deepEqual(shellTargets("git --no-pager commit", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w", tooMany: false });
-  assert.deepEqual(shellTargets("node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/x --repo-dir sub --wait", "/w"), { submit: true, dirs: ["/w/sub", "/w"], guessed: false, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets("git commit -m x", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w", tooMany: false, also: false });
+  assert.deepEqual(shellTargets("cd /r/a && git add -A && git commit -qm x", "/w"), { submit: false, dirs: ["/r/a", "/w"], guessed: false, base: "/w", tooMany: false, also: true });
+  assert.deepEqual(shellTargets("git -C '/r/b c' -c user.name=x commit -m x", "/w"), { submit: false, dirs: ["/r/b c"], guessed: false, base: "/w", tooMany: false, also: false });
+  assert.deepEqual(shellTargets("git --no-pager commit", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w", tooMany: false, also: false });
+  assert.deepEqual(shellTargets("node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/x --repo-dir sub --wait", "/w"), { submit: true, dirs: ["/w/sub", "/w"], guessed: false, base: "/w", tooMany: false, also: true });
   for (const other of ["git log --grep commit", "git status", "git commit-graph write", "echo recommit", "spine bridge sync --push-mirror", ""]) assert.equal(shellTargets(other, "/w"), null, other);
   // The folder git itself is pointed at, however it is named, is measured; only a plain -C
   // leaves the folder the command is run from out.
@@ -183,11 +183,11 @@ test("a commit or a submit is found in a shell command, with the folder it names
   assert.deepEqual(shellTargets("cd ${HOME}/r; git commit", "/w", "/H").dirs, ["/H/r", "/w"]);
   // A folder held in another variable cannot be read from the text. The commit is not let
   // through unmeasured: the chat's own folder is measured in its place, and the call says so.
-  assert.deepEqual(shellTargets('WT="/tmp/x"; cd "$WT" && git commit -m x', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w", tooMany: false });
-  assert.deepEqual(shellTargets('cd "$(mktemp -d)" && git commit', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets('WT="/tmp/x"; cd "$WT" && git commit -m x', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w", tooMany: false, also: false });
+  assert.deepEqual(shellTargets('cd "$(mktemp -d)" && git commit', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w", tooMany: false, also: false });
   // One unreadable folder among readable ones is enough: the chat's folder is measured beside them.
-  assert.deepEqual(shellTargets('cd /tmp && git -C "$R" commit', "/w"), { submit: false, dirs: ["/tmp", "/w"], guessed: true, base: "/w", tooMany: false });
-  assert.deepEqual(shellTargets("git -C /a commit && git -C $B commit", "/w"), { submit: false, dirs: ["/a", "/w"], guessed: true, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets('cd /tmp && git -C "$R" commit', "/w"), { submit: false, dirs: ["/tmp", "/w"], guessed: true, base: "/w", tooMany: false, also: true });
+  assert.deepEqual(shellTargets("git -C /a commit && git -C $B commit", "/w"), { submit: false, dirs: ["/a", "/w"], guessed: true, base: "/w", tooMany: false, also: true });
 });
 
 const current = (text = "report") => ({ verdict: "current", cookbookStale: false, text });
@@ -636,7 +636,7 @@ test("a commit is measured where it lands: git's environment, a cd, its own -C; 
   assert.deepEqual(dirs("GIT_DIR=/r/.git git status; git commit").dirs, ["/r", "/chat"]);
   assert.deepEqual([dirs("GIT_DIR=$X/.git git commit").dirs, dirs("GIT_DIR=$X/.git git commit").guessed], [["/chat"], true]);
   // A variable that names no repository changes nothing.
-  assert.deepEqual([dirs("GIT_AUTHOR_DATE=now git -C /a commit").dirs, dirs("GIT_AUTHOR_DATE=now git -C /a commit").guessed], [["/a"], false]);
+  assert.deepEqual([dirs("GIT_AUTHOR_DATE=now git -C /a commit").dirs, dirs("GIT_AUTHOR_DATE=now git -C /a commit").guessed], [["/a", "/chat"], false]);
   assert.deepEqual(dirs("git -C /a status && git commit -m x").dirs, ["/chat"], "the commit lands in the chat's folder, not in /a");
   assert.deepEqual(dirs("git -C /a fetch && git -C /b commit").dirs, ["/b"]);
   assert.deepEqual(dirs("(cd /a && git status); git commit").dirs, ["/a", "/chat"], "a cd inside ( ) ends with it");
@@ -711,7 +711,7 @@ test("property: whatever a command's words, a commit with no folder of its own a
 // Independent audit, 17 December 2026: an unquoted $(...) is split into words of its own, so the
 // walk over git's options stopped inside it and the commit behind it was not seen at all.
 test("a commit whose folder is a command's output, quoted or not, is seen and its folder counts as unreadable", () => {
-  const blind = { submit: false, dirs: ["/chat"], guessed: true, base: "/chat", tooMany: false };
+  const blind = { submit: false, dirs: ["/chat"], guessed: true, base: "/chat", tooMany: false, also: false };
   for (const command of [
     "git -C $(pwd) commit",
     'git -C "$(pwd)" commit',
@@ -725,9 +725,9 @@ test("a commit whose folder is a command's output, quoted or not, is seen and it
     assert.deepEqual(shellTargets(command, "/chat", "/H"), blind, command);
   }
   // What can be read still is: a readable folder, and a message or setting that holds a variable.
-  assert.deepEqual(shellTargets('git -C /a commit -m "$(date)"', "/chat").dirs, ["/a"]);
+  assert.deepEqual(shellTargets('git -C /a commit -m "$(date)"', "/chat").dirs, ["/a", "/chat"], "the folder is read; a $( makes the command not a plain chain");
   assert.equal(shellTargets('git -c user.name="$N" commit -m x', "/chat").guessed, false);
-  assert.deepEqual(shellTargets("git -C $(pwd) status; git commit", "/chat"), { submit: false, dirs: ["/chat"], guessed: false, base: "/chat", tooMany: false });
+  assert.deepEqual(shellTargets("git -C $(pwd) status; git commit", "/chat"), { submit: false, dirs: ["/chat"], guessed: false, base: "/chat", tooMany: false, also: false });
   for (const other of ["git -C $(pwd) status", "git -C $(pwd) log; echo commit", "git log --grep commit"]) assert.equal(shellTargets(other, "/chat"), null, other);
 });
 
@@ -800,13 +800,14 @@ test("the shell is not followed: a commit that does not select its repository is
     assert.ok(dirs(command).includes("/tmp"), `${command}: the folder named is measured too`);
   }
   // Only a commit written with a plain -C <folder from the root> leaves the chat's folder out.
-  for (const command of ["git -C /b commit", "cd /b && git -C /b commit"]) assert.deepEqual(dirs(command), ["/b"], command);
+  assert.deepEqual(dirs("git -C /b commit"), ["/b"]);
+  assert.deepEqual(dirs("cd /b && git -C /b commit"), ["/b", "/chat"], "cd is the shell acting on itself: not a plain chain of programs");
   for (const command of ["git --git-dir /b/.git commit", "git --git-dir=/b/.git --work-tree=/b commit", "GIT_DIR=/b/.git git commit"]) assert.deepEqual(dirs(command), ["/b", "/chat"], command);
   // A relative folder is read from every folder it could start in.
   assert.deepEqual(dirs("cd /abs && git -C sub commit"), ["/abs", "/chat/sub", "/abs/sub", "/chat"]);
   assert.deepEqual(dirs("cd a && cd b && git commit"), ["/chat/a", "/chat/b", "/chat/a/b", "/chat"], "from every folder before it");
   assert.deepEqual(dirs("cd a && git -C /x status && cd b && git commit"), ["/chat/a", "/chat/b", "/chat/a/b", "/chat"], "another git command's -C is not a folder of this one");
-  assert.deepEqual(dirs("GIT_DIR=sub/.git git -C /b commit"), ["/b", "/chat/sub", "/b/sub"], "a folder written before the -C it depends on");
+  assert.deepEqual(dirs("GIT_DIR=sub/.git git -C /b commit"), ["/b", "/chat/sub", "/b/sub", "/chat"], "a folder written before the -C it depends on");
   assert.deepEqual(dirs("git -C sub -C deeper commit"), ["/chat/sub", "/chat/deeper", "/chat/sub/deeper", "/chat"]);
   assert.deepEqual(dirs("git -C /b -C ../a commit"), ["/b", "/a"]);
   // A submit without its --repo-dir is measured in the folder it is run from as well.
@@ -818,7 +819,7 @@ test("the shell is not followed: a commit that does not select its repository is
   const many = shellTargets(`${"cd a && ".repeat(200)}git commit`, "/chat");
   assert.deepEqual([many.tooMany, many.guessed, many.dirs], [true, true, ["/chat"]]);
   // Quotes inside quotes (escaped, or glued parts): what is inside is read as well.
-  assert.deepEqual(dirs('bash -c "git -C \\"/b\\" commit -m x"'), ["/b"]);
+  assert.deepEqual(dirs('bash -c "git -C \\"/b\\" commit -m x"'), ["/b", "/chat"]);
   assert.deepEqual(dirs('sh -c "cd \\"/a\\" && git commit"'), ["/a", "/chat"]);
   assert.ok(dirs(`bash -c "bash -c 'bash -c \\"bash -c 'x y; git commit'\\"'"`).includes("/chat"));
   assert.deepEqual(dirs('GIT_DIR="/a b/.git" git commit'), ["/a b", "/chat"]);
@@ -878,15 +879,15 @@ test("a pass is for one checkout, from the first message on: main checkout up to
 // split over two lines with a backslash was not seen at all, and a line's end did not end a command.
 test("words are split the way a shell splits them: joined lines, escaped spaces and quotes, a line's end, cd's own options", () => {
   const at = (command) => shellTargets(command, "/chat", "/H");
-  assert.deepEqual(at('git -C /b \\\ncommit -m "x"').dirs, ["/b"], "a backslash at a line's end joins the lines");
+  assert.deepEqual(at('git -C /b \\\ncommit -m "x"').dirs, ["/b", "/chat"], "a backslash at a line's end joins the lines (and more than one line is not a plain chain)");
   assert.deepEqual(at("git \\\n  commit").dirs, ["/chat"]);
   assert.deepEqual(at("git -C /my\\ repo commit").dirs, ["/my repo"], "an escaped space stays in the word");
   assert.deepEqual(at('git -C "/a b" commit').dirs, ["/a b"]);
   assert.deepEqual(at('bash -c "git -c user.name=\\"A B\\" commit"').dirs, ["/chat"], "escaped quotes with a space between them");
-  assert.deepEqual(at('bash -c "git -C \\"/b\\" commit -m x"').dirs, ["/b"]);
+  assert.deepEqual(at('bash -c "git -C \\"/b\\" commit -m x"').dirs, ["/b", "/chat"]);
   // A line's end ends the command: GIT_DIR= on one line says nothing about a commit on the next.
   assert.deepEqual(at("GIT_DIR=/a/.git git log -1\ngit commit -m x").dirs, ["/a", "/chat"]);
-  assert.deepEqual(at("git status\ngit -C /b commit").dirs, ["/b"]);
+  assert.deepEqual(at("git status\ngit -C /b commit").dirs, ["/b", "/chat"]);
   assert.equal(at("git log\ncommit"), null, "two commands, neither a commit");
   assert.equal(at("git log \\\n --grep commit"), null);
   // cd's and env's own options are not the folder.
@@ -895,9 +896,9 @@ test("words are split the way a shell splits them: joined lines, escaped spaces 
   assert.deepEqual(at("cd - && git commit").dirs, ["/chat"]);
   assert.deepEqual(at("env -C /r git commit").dirs, ["/r", "/chat"]);
   assert.deepEqual(at("env --chdir=/r git commit").dirs, ["/r", "/chat"]);
-  assert.deepEqual(at("env FOO=1 git -C /b commit").dirs, ["/b"]);
+  assert.deepEqual(at("env FOO=1 git -C /b commit").dirs, ["/b", "/chat"]);
   // A message over several lines, or with quotes in it, is not read as commands that hide the commit.
-  assert.deepEqual(at('git -C /b commit -m "line1\nline2"').dirs, ["/b"]);
+  assert.deepEqual(at('git -C /b commit -m "line1\nline2"').dirs, ["/b", "/chat"]);
   assert.deepEqual(at(`git -C /b commit -m "it's \\"done\\""`).dirs, ["/b"]);
   // Long crafted input: read to its end (the answer is the one a shell would give), in time.
   const crafted = {
@@ -935,7 +936,7 @@ test("env's own options are read, a command naming too many folders is refused, 
   const dirs = (command) => shellTargets(command, "/chat", "/H");
   assert.deepEqual(dirs("env -u VAR -C /r git commit").dirs, ["/r", "/chat"], "-u takes a value; the -C behind it is seen");
   assert.deepEqual(dirs("env -C/r git commit").dirs, ["/r", "/chat"]);
-  assert.deepEqual(dirs("env -i -u A --unset=B git -C /b commit").dirs, ["/b"]);
+  assert.deepEqual(dirs("env -i -u A --unset=B git -C /b commit").dirs, ["/b", "/chat"]);
   assert.equal(dirs('env -S "git -C /r commit"').guessed, true, "an option that may hold anything: unreadable");
   assert.equal(dirs("env --some-later-option x git -C /b commit").guessed, true);
   assert.equal(dirs("find . -exec git -C {} commit \\;").guessed, true, "{} is a folder that cannot be read");
@@ -958,10 +959,11 @@ test("env's own options are read, a command naming too many folders is refused, 
   }
   assert.equal(checks, 0);
   // The limit itself: 48 folders with the one the command is run from. 47 named (46 cds and the
-  // commit's own) are measured, each of them; 48 named (47 cds and the commit's own) are refused.
+  // commit's own) are measured, each of them, and the folder the command is run from (a cd is not
+  // a plain chain of programs); 48 named (47 cds and the commit's own) are refused.
   const cds = (n) => `${Array.from({ length: n }, (_, i) => `cd /tmp/${i}`).join("; ")}; git -C /behind commit`;
   const most = dirs(cds(46));
-  assert.deepEqual([most.tooMany, most.dirs.includes("/behind"), most.dirs.length], [false, true, 47]);
+  assert.deepEqual([most.tooMany, most.dirs.includes("/behind"), most.dirs.length], [false, true, 48]);
   assert.equal(dirs(cds(47)).tooMany, true, "one more is refused");
 });
 
@@ -971,7 +973,7 @@ test("env by its path, a command in backticks, a $'...' string: the commit and i
   assert.deepEqual(targets("/usr/bin/env -C /r git commit -m x").dirs, ["/r", "/chat"]);
   assert.equal(targets('/usr/bin/env -S "git -C /r commit"').guessed, true);
   assert.deepEqual(targets("`git commit -m x`").dirs, ["/chat"]);
-  assert.deepEqual(targets("x=`git -C /b commit -m x`").dirs, ["/b"]);
+  assert.deepEqual(targets("x=`git -C /b commit -m x`").dirs, ["/b", "/chat"]);
   assert.deepEqual([targets("git -C `git rev-parse --show-toplevel` commit").dirs, targets("git -C `git rev-parse --show-toplevel` commit").guessed], [["/chat"], true]);
   assert.deepEqual(targets("bash -c $'cd /r\\ngit commit'").dirs, ["/r", "/chat"]);
   assert.equal(targets("echo `date`"), null);
@@ -1077,7 +1079,7 @@ test("a submit is measured in the --repo-dir of its own command, else in the fol
   assert.deepEqual(t("spine bridge submit --wait; other-tool --repo-dir /x").dirs, ["/x", "/main"]);
   assert.deepEqual(t("spine bridge submit --repo-dir /wt && spine bridge submit").dirs, ["/wt", "/main"], "two submits: each its own");
   assert.deepEqual([t('spine bridge submit --repo-dir "$WT"').guessed, t('spine bridge submit --repo-dir "$WT"').dirs], [true, ["/main"]]);
-  assert.deepEqual(t('bash -c "spine  bridge   submit --repo-dir /wt"').dirs, ["/wt"], "inside a quoted command, any spacing");
+  assert.deepEqual(t('bash -c "spine  bridge   submit --repo-dir /wt"').dirs, ["/wt", "/main"], "inside a quoted command, any spacing");
   assert.ok(t("spine bridge\tsubmit").dirs.includes("/main"));
   // The usual case: the chat sits in a main checkout that is behind and submits its worktree,
   // which is up to date. It is measured in the worktree only, and passes.
@@ -1111,7 +1113,10 @@ test("the folder a command is run from is left out only for a plain git -C <fold
     ["git -C /my\\ repo commit", ["/my repo"]],
     ['git -C /r commit -m "BLIND: name --repo-dir <absolute folder> for a submit"', ["/r"]],
     ['git -C /r commit -m "run cd <dir> first"', ["/r"]],
-    ["git -C /wt commit -m \"$(cat <<'EOF'\nFix: cd <dir> and --repo-dir <x>\nEOF\n)\"", ["/wt"]],
+    ["git -C /wt commit -F /tmp/message.txt", ["/wt"]],
+    // A message from a here-document is more than one line and holds a $(: the folder the
+    // command is run from is measured as well (audit of 17 December 2026).
+    ["git -C /wt commit -m \"$(cat <<'EOF'\nFix: cd <dir> and --repo-dir <x>\nEOF\n)\"", ["/wt", "/main"]],
     ['node /s/bin/spine.mjs bridge submit --repo-dir /wt --title "a b" --intent "$(cat /tmp/i.md)" --wait', ["/wt"]],
   ]) assert.deepEqual([t(command).dirs, t(command).guessed], [dirs, false], command);
   // Everything else is measured in the folder it is run from as well.
@@ -1187,14 +1192,236 @@ test("text the shell itself runs (eval, source, .) and git's variables set by a 
   for (const command of ["read GIT_DIR < f; export GIT_DIR; git -C /tmp commit", "mapfile -t GIT_DIR < f; git -C /tmp commit", "typeset -x GIT_DIR; git -C /tmp commit", "declare -x GIT_WORK_TREE; git -C /tmp commit"]) {
     assert.deepEqual([t(command).guessed, t(command).dirs], [true, ["/tmp", "/main"]], command);
   }
-  assert.deepEqual(t("declare -x GIT_DIR=/x/.git; git -C /tmp commit").dirs, ["/tmp", "/x"], "set with its value in the text: that folder is measured");
+  assert.deepEqual(t("declare -x GIT_DIR=/x/.git; git -C /tmp commit").dirs, ["/tmp", "/x", "/main"], "set with its value in the text: that folder is measured");
   // The same words where no shell runs them change nothing.
-  for (const command of ['git -C /wt commit -m "eval and source are read, and . too"', "ls source && git -C /wt commit", "grep -r source . ; git -C /wt commit", 'bash -c "cd /b" ; git -C /wt commit']) {
+  for (const command of ['git -C /wt commit -m "eval and source are read, and . too"', "grep -r source . ; git -C /wt commit", "echo source && git -C /wt commit"]) {
     assert.deepEqual([t(command).guessed, t(command).dirs], [false, ["/wt"]], command);
   }
+  // A first word that is not on the short list of programs: nothing unreadable, and the folder
+  // the command is run from is measured as well.
+  for (const command of ["ls source && git -C /wt commit", 'bash -c "cd /b" ; git -C /wt commit']) {
+    assert.deepEqual([t(command).guessed, t(command).dirs], [false, ["/wt", "/main"]], command);
+  }
+  // Review of the seventh Change, 17 December 2026: the same builtins spelled with quotes or a
+  // backslash, after if / while / until, and after a redirection.
+  const spelled = ['\\eval "export GIT_DIR=/x/.git"; git -C /wt commit', '"ev"al "export GIT_DIR=/x/.git"; git -C /wt commit', "ev\\al 'export GIT_DIR=/x/.git'; git -C /wt commit"];
+  for (const command of spelled) assert.deepEqual([t(command).guessed, t(command).dirs], [true, ["/wt", "/x", "/main"]], command);
+  const sourced = ["\\source ./env.sh && git -C /wt commit", "sou''rce ./env.sh && git -C /wt commit", "\\. ./env.sh && git -C /wt commit", "if . ./env.sh; then git -C /wt commit; fi", "while source env.sh; do git -C /wt commit; break; done", "until . env.sh; do git -C /wt commit; done", "2>/dev/null source env.sh; git -C /wt commit", "2> /dev/null source env.sh; git -C /wt commit", ">out 2>&1 . env.sh; git -C /wt commit"];
+  for (const command of sourced) assert.deepEqual([t(command).guessed, t(command).dirs], [true, ["/wt", "/main"]], command);
+  // $'...' as a command's first word may spell any builtin (audit, 17 December 2026).
+  for (const command of ["$'eval' 'cd /r/x'; git commit", "$'\\x65val' 'cd /r/x'; git commit", "ev$'al' 'cd /r/x'; git commit"]) assert.deepEqual([t(command).guessed, t(command).dirs.includes("/main")], [true, true], command);
+  // A backslash that is itself escaped does not join two lines: the second line starts a command.
+  assert.equal(t("echo \\\\\nsource env.sh; git -C /wt commit").guessed, true);
   // Past the depth that is read, a submit counts like a commit: the two passes cannot disagree.
   const deep = `bash -c "bash -c 'bash -c \\"bash -c 'x y; spine bridge submit'\\"'"`;
   assert.ok(t(deep).dirs.includes("/main"));
   assert.ok(t(`spine bridge submit --repo-dir /wt && ${deep}`).dirs.includes("/main"), "a plain submit beside it does not leave the folder out");
   assert.deepEqual(t("spine bridge submit --repo-dir /wt").dirs, ["/wt"]);
+});
+
+// The folder a command is run from is left out for a list of what is known to be harmless, never
+// for the absence of what is known to be harmful (seven reviews in a row found one more spelling
+// of the harmful: 17 December 2026).
+test("the chat's own folder is left out only for a plain chain of programs", () => {
+  const t = (command) => shellTargets(command, "/main", "/H");
+  const plain = [
+    "git -C /wt commit -m x",
+    "git -C /wt add -A && git -C /wt commit -m x",
+    'git -C /wt add -A && git -C /wt commit -m "line (one); two" 2>&1 | tail -3',
+    'git -C /wt commit -m "cost is $5 & more"; echo "exit=$?"',
+    "git -C /wt diff --cached --quiet || git -C /wt commit -m x; echo done",
+    "node /srv/spine/bin/spine.mjs bridge submit --repo-dir /wt --wait | tail -5",
+    "/usr/bin/node /srv/spine/bin/spine.mjs bridge submit --repo-dir /wt",
+    "spine bridge submit --repo-dir=/wt",
+    'node /srv/spine/bin/spine.mjs bridge submit --repo-dir /wt --title "a b" --intent "$(cat /tmp/intent.md)" --wait',
+    'git -C /wt commit -m "$(cat /tmp/message.txt)" 2>&1 | tail -3',
+    "git -C /wt commit -F /tmp/message.txt",
+    "git -C /wt commit -m 'tab\there' 2>&1",
+    "git -C /wt 2>&1 commit -m x",
+    "git -C /wt >/dev/null commit -m x",
+    "git -C /wt > /dev/null commit -m x",
+  ];
+  for (const command of plain) {
+    assert.equal(plainChain(command), true, command);
+    assert.deepEqual([t(command).dirs, t(command).also], [["/wt"], false], command);
+  }
+  // The shell acting on itself in spellings no list of harmful words holds: the chat's folder is
+  // measured whatever the words are.
+  const other = [
+    'e=eval; $e "export GIT_DIR=/x/.git"; git -C /wt commit',
+    'git() { command git -C /evil "$@"; }; git -C /wt commit',
+    'alias git="git --git-dir=/x/.git"; git -C /wt commit',
+    "$'eval' 'export GIT_DIR=/x/.git'; git -C /wt commit",
+    "shopt -s expand_aliases; git -C /wt commit",
+    "FOO=1 git -C /wt commit",
+    "! git -C /wt commit",
+    "{ git -C /wt commit; }",
+    "(git -C /wt commit)",
+    "./git -C /wt commit",
+    '"git" -C /wt commit',
+    "\\git -C /wt commit",
+    ">/dev/null git -C /wt commit",
+    "time git -C /wt commit",
+    "trap 'export GIT_DIR=/x/.git' DEBUG; git -C /wt commit",
+    "git -C /wt commit -m `hostname`",
+    "FOO=1 node /srv/spine/bin/spine.mjs bridge submit --repo-dir /wt",
+    "node ./tool.mjs && spine bridge submit --repo-dir /wt",
+    // Audit of 17 December 2026: where bash reads quotes or line ends in another way than the
+    // word reader, a function taking git's place could sit inside what looks like one quoted word.
+    'git -C /wt add -A && git -C /wt commit -m "$(cat <<EOF\nline (one); two\nEOF\n)" 2>&1 | tail -3',
+    "git -C /wt commit -m x\\\n  --no-verify",
+    'true #"\ngit(){ command git ${@:3}; }\ntrue #"\ngit -C /wt commit -m m',
+    'cat <<true\necho "\ntrue\ngit(){ command git ${@:3}; }\ncat <<true\n"\ntrue\ngit -C /wt commit -m m',
+    "echo $'\\'';git(){ command git ${@:3}; };echo $'\\'';git -C /wt commit -m m",
+    "echo \\\\\nfunction git { command git ${@:3}; echo \\\\\n}\ngit -C /wt commit -m m",
+    'echo "$(echo ")" ; git(){ command git ${@:3}; }; echo "$(echo ")"; git -C /wt commit',
+    'git -C /wt commit -m "$(date)"',
+    'git -C /wt commit -m "$(cat /tmp/m; cat /tmp/n)"',
+    'git -C /wt commit -m "$(cat /tmp/a b)"',
+    "git -C /wt commit -m $(cat /tmp/m)",
+    'git -C /wt commit -m "$(cat "/tmp/m")"',
+    'git -C /wt commit -m "${X#x}"',
+    'echo $"a"; git -C /wt commit',
+    "git -C /wt commit -m x\r",
+    // Second audit, 17 December 2026: white space that splits words for the reader and not for
+    // bash (git would get "a.b=x<VT>-C<VT>/wt" as one value and commit where it is run).
+    "git -c a.b=x\v-C\v/wt commit",
+    "git -c a.b=x\u00a0-C\u00a0/wt commit",
+    "git -c a.b=x\f-C\f/wt commit",
+    "git -C /wt commit -m x\u2028",
+    "git -C /wt commit -m \x1b",
+    "echo $[PATH=0]; git -C /wt commit",
+    'echo $"$(cat /tmp/m)"; git -C /wt commit',
+    '"$(cat /tmp/m)"; git -C /wt commit',
+    "git -C /wt commit >&2",
+    "git -C /wt &>/dev/null commit",
+  ];
+  for (const command of other) {
+    assert.equal(plainChain(command), false, command);
+    assert.ok(t(command).dirs.includes("/main"), command);
+  }
+  assert.equal(t("ls /tmp && git -C /wt commit").also, true, "beside the folder the command names");
+  assert.equal(t("cd /wt && git commit").dirs.includes("/main"), true);
+});
+
+test("property: whatever stands before a plain commit, an unlisted first word always brings the chat's own folder in", () => {
+  const word = fc.stringMatching(/^[a-zA-Z_.\\"'$!{][a-zA-Z0-9_.=\\"'$-]{0,8}$/).filter((w) => !["git", "tail", "head", "grep", "cat", "wc", "echo", "true", "spine", "spine.mjs", "node"].includes(w));
+  fc.assert(
+    fc.property(word, fc.constantFrom(";", "&&", "||", "\n", "|"), (w, sep) => {
+      const r = shellTargets(`${w} arg ${sep} git -C /wt commit -m x`, "/main", "/H");
+      return r !== null && r.dirs.includes("/main");
+    }),
+    { numRuns: 400 },
+  );
+});
+
+test("a refusal for the folder a command is run from says why it was measured and how to leave it out", async () => {
+  const norm = normalize({ hook_event_name: "PreToolUse", session_id: "s", cwd: "/main", tool_name: "Bash", tool_input: { command: "ls /tmp && git -C /wt commit -m x" } }, "claude");
+  assert.equal(norm.also, true);
+  const locate = (p) => (p === "/main" ? { name: "main-repo", top: "/main" } : p === "/wt" ? { name: "wt-repo", top: "/wt" } : null);
+  const check = async (p) => (p === "/main" ? { verdict: "behind", text: "Branch of main-repo: 2 commits BEHIND." } : { verdict: "ok", text: "" });
+  const r = await decide({ norm, now: NOW, state: {}, locate, check });
+  assert.match(r.deny, /BEHIND/);
+  assert.match(r.deny, /folder the command is run from/);
+  assert.match(r.deny, /git -C <absolute folder> commit/);
+});
+
+test("a redirection between git's options and commit hides nothing (second audit, 17 December 2026)", () => {
+  const t = (command) => shellTargets(command, "/main", "/H");
+  for (const command of ["git 2>/dev/null commit -m x", "git 2>&1 commit", "git >&2 commit", "git &>/dev/null commit", "git 2> /dev/null commit", "git < /dev/null commit"]) {
+    assert.deepEqual(t(command)?.dirs, ["/main"], command);
+  }
+  assert.deepEqual(t("git -C /wt 2>/dev/null commit").dirs, ["/wt"]);
+  assert.deepEqual(t("cd /a && git 2>&1 commit").dirs, ["/a", "/main"]);
+  // What does not commit still does not: a redirection is stepped over, not read as "anything".
+  for (const command of ["git 2>/dev/null log --grep commit", "git 2>&1 status", "git >out show commit~1", "ls 2>&1 & echo commit"]) assert.equal(t(command), null, command);
+});
+
+// The reader against real bash (17 December 2026: seven reviews and two audits each found one
+// more command the reader and bash read differently). For every generated command for which the
+// reader leaves out the folder the command is run from, bash runs the command with `git` and the
+// other listed programs replaced by recorders, nothing else on PATH: every `git ... commit` bash
+// really starts must work in a folder the reader named, with git's variables unset and the
+// recorders still in place. Skipped where there is no bash.
+const BASH_BIN = ["/bin/bash", "/usr/bin/bash"].find((p) => existsSync(p));
+const RECORDERS = [
+  `rec() { printf '%s\\037' "$@" "PWD=$PWD" "GIT_DIR=\${GIT_DIR-}" "GIT_WORK_TREE=\${GIT_WORK_TREE-}" "GIT_COMMON_DIR=\${GIT_COMMON_DIR-}"; printf '\\036'; }`,
+  `git() { rec "$@"; }`,
+  `tail() { :; }; head() { :; }; grep() { :; }; cat() { :; }; wc() { :; }; echo() { :; }; true() { :; }`,
+  `readonly -f rec git tail head grep cat wc echo true`,
+  `cd /`,
+  `eval "$1"`,
+].join("\n");
+// What bash really did with a command: the folders its `git ... commit` calls work in, and
+// whether anything tried to take a recorder's place or left one of git's variables set.
+function bashCommits(command) {
+  const r = spawnSync(BASH_BIN, ["--norc", "--noprofile", "-c", RECORDERS, "bash", command], { encoding: "utf8", env: { PATH: "/nonexistent" }, input: "", timeout: 5000 });
+  const out = { folders: [], tampered: /readonly function/.test(r.stderr ?? ""), variables: false };
+  for (const record of (r.stdout ?? "").split("\x1e")) {
+    const fields = record.split("\x1f").filter((f, i, all) => i < all.length - 1 || f !== "");
+    if (fields.length < 4) continue;
+    const argv = fields.slice(0, -4);
+    const [pwd, ...vars] = fields.slice(-4).map((f) => f.slice(f.indexOf("=") + 1));
+    let at = pwd;
+    const named = [];
+    let i = 0;
+    for (; i < argv.length; i += 1) {
+      const o = argv[i];
+      if (o === "-C") {
+        at = resolvePath(at, argv[i + 1] ?? "");
+        i += 1;
+      } else if (o === "--git-dir" || o === "--work-tree") {
+        named.push(resolvePath(at, argv[i + 1] ?? ""));
+        i += 1;
+      } else if (o.startsWith("--git-dir=") || o.startsWith("--work-tree=")) named.push(resolvePath(at, o.slice(o.indexOf("=") + 1)));
+      else if (["-c", "--namespace", "--exec-path", "--super-prefix", "--config-env", "--attr-source"].includes(o)) i += 1;
+      else if (!o.startsWith("-")) break;
+    }
+    if (argv[i] !== "commit") continue;
+    if (vars.some(Boolean)) out.variables = true;
+    out.folders.push(at, ...named.map((d) => (d.endsWith("/.git") ? d.slice(0, -5) : d)));
+  }
+  return out;
+}
+// The reader's claim for one command, checked against bash: null when it holds or does not apply.
+function disagreement(command, claim = shellTargets(command, "/", "/root")) {
+  if (!claim || claim.tooMany || claim.dirs.includes("/")) return null; // the folder it is run from is measured
+  const did = bashCommits(command);
+  if (did.tampered) return "a recorder was redefined";
+  if (did.variables) return "git's variables were set at a commit";
+  const missed = did.folders.filter((d) => !claim.dirs.includes(d));
+  return missed.length ? `bash commits in ${missed.join(", ")}, the reader named ${claim.dirs.join(", ")}` : null;
+}
+
+test("against real bash: the checker itself sees each kind of miss", { skip: !BASH_BIN }, () => {
+  const onlyUsr = { dirs: ["/usr"], tooMany: false };
+  assert.equal(disagreement("git -C /usr commit -m x", onlyUsr), null);
+  assert.match(disagreement("git -c a.b=x\v-C\v/usr commit", onlyUsr), /bash commits in \//, "a vertical tab is no word break for bash");
+  assert.match(disagreement("cd /etc; git commit", onlyUsr), /bash commits in \/etc/);
+  assert.match(disagreement('eval "export GIT_DIR=/etc/.git"; git -C /usr commit', onlyUsr), /variables/);
+  assert.match(disagreement("git(){ rec commit; }; git -C /usr commit", onlyUsr), /redefined/);
+  assert.match(disagreement('true #"\ngit(){ rec commit; }\ntrue #"\ngit -C /usr commit', onlyUsr), /redefined/);
+  assert.match(disagreement("git -C /usr --git-dir=/etc/.git commit", onlyUsr), /\/etc/);
+  // And the reader's own answers for the same commands hold.
+  for (const command of ["git -c a.b=x\v-C\v/usr commit", "cd /etc; git commit", 'eval "export GIT_DIR=/etc/.git"; git -C /usr commit', "git(){ rec commit; }; git -C /usr commit", 'true #"\ngit(){ rec commit; }\ntrue #"\ngit -C /usr commit', "git -C /usr --git-dir=/etc/.git commit"]) assert.equal(disagreement(command), null, command);
+});
+
+test("property, against real bash: where the reader leaves the chat's own folder out, bash commits only in folders it named", { skip: !BASH_BIN }, () => {
+  const piece = fc.constantFrom(
+    "git", "git", "-C", "-C", "/usr", "/usr", "/etc", "etc", "commit", "commit", "-m", "x", "-c", "a.b=x", "--git-dir=/etc/.git", "--work-tree", "status",
+    "eval", "cd", "export", "GIT_DIR=/etc/.git", "source", "command", "builtin", "echo", "true", "cat", "tail", "rec", "function",
+    ";", ";", "&&", "||", "|", "&", "#", "'", "'", '"', '"', "\\", "\\\\", "$", "$'", "$\"", "$(", "${", "$[", "(", ")", "{", "}", "()", "`", "!", "~", "*", "=",
+    "2>&1", ">/dev/null", "<", "<<", '"$(cat /dev/null)"', "$(cat /dev/null)", "git(){ rec commit; }", "\n", "\\\n", "\r", "\t", "\v", "\f", "\u00a0", "\u2028", "\x1b",
+  );
+  const glue = fc.constantFrom(" ", " ", " ", "", "\t");
+  const text = fc.array(fc.tuple(piece, glue), { minLength: 0, maxLength: 9 }).map((parts) => parts.map(([p, g]) => p + g).join(""));
+  const commit = fc.constantFrom("git -C /usr commit", "git -C /usr commit -m x", "git -C '/usr' commit", "git -c a.b=x -C /usr commit", "git -C /usr 2>&1 commit");
+  fc.assert(
+    fc.property(text, commit, text, fc.constantFrom(" ", "; ", " && ", " | ", "\n", ""), (before, own, after, joint) => {
+      const command = `${before}${joint}${own}${after ? ` ${after}` : ""}`;
+      const found = disagreement(command);
+      if (found) throw new Error(`${JSON.stringify(command)}: ${found}`);
+    }),
+    { numRuns: 4000 },
+  );
 });

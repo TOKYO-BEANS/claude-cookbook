@@ -412,6 +412,13 @@
       "audited": true,
       "updated_at": "2026-12-17"
     },
+    "skills/cookbook/recipes/freshness-commands.md": {
+      "compressed_sha": "fe87b267812f2cfb",
+      "bytes": 4322,
+      "est_tokens": 1081,
+      "audited": true,
+      "updated_at": "2026-12-17"
+    },
     "skills/cookbook/recipes/freshness-providers.md": {
       "compressed_sha": "2fef574cd1bb046a",
       "bytes": 3369,
@@ -420,9 +427,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness.md": {
-      "compressed_sha": "fcb96cf91af7531a",
-      "bytes": 8144,
-      "est_tokens": 2036,
+      "compressed_sha": "de1a505d5f8a1fd5",
+      "bytes": 6175,
+      "est_tokens": 1544,
       "audited": true,
       "updated_at": "2026-12-17"
     },

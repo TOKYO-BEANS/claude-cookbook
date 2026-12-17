@@ -41,7 +41,9 @@ export function patchFiles(patch) {
 // take exponential time by a crafted command. Every kind of piece starts with a different
 // character, so a word can be read in one way only.
 const WORDS = /(?:[^\s;&|()"'\\]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*')+|[;&|()\n]/g;
-const JOINED_LINES = /\\\r?\n/g;
+// Only a backslash that is not itself escaped joins lines: two backslashes at a line's end are a
+// backslash, and the line ends there.
+const JOINED_LINES = /(?<!\\)((?:\\\\)*)\\\r?\n/g;
 const DOUBLE_QUOTED = /^"(?:[^"\\]|\\[\s\S])*"$/;
 const GIT_PATH = /[\\/]git(?:\.exe)?$/;
 const ENV_PATH = /[\\/]env$/;
@@ -75,7 +77,27 @@ const GIT_ENV = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR)=(.*)$/s;
 const GIT_ENV_NAME = /GIT_(?:DIR|WORK_TREE|COMMON_DIR)/;
 const SEPARATOR = /^[;&|()\n]$/;
 // The word before a command's first word: a separator, a keyword, a prefix command, an assignment.
-const STARTS_COMMAND = /^(?:[;&|()\n{!]|then|do|else|elif|time|command|builtin|exec|[A-Za-z_][A-Za-z0-9_]*=.*)$/s;
+const STARTS_COMMAND = /^(?:[;&|()\n{!]|if|while|until|then|do|else|elif|time|command|builtin|exec|[A-Za-z_][A-Za-z0-9_]*=.*)$/s;
+// A redirection: glued to its file (2>/dev/null), or the sign alone with the file as the next word.
+const REDIRECT = /^\d*[<>]/;
+const REDIRECT_ALONE = /^\d*[<>]+[&|]?$/;
+// 2>&1, >&2 and &>file hold an "&" that ends no command: it is taken out before the words are
+// read, so the redirection stays one word (2>1, >2, >file) and a git command goes on behind it.
+const REDIRECT_AMP = /(\d*[<>])&/g;
+const AMP_REDIRECT = /(^|\s)&(?=>)/g;
+// Is the word at i the first word of a command? Redirections written before it are stepped over
+// (2>/dev/null source env.sh).
+const startsCommand = (words, i) => {
+  let p = i - 1;
+  while (p >= 0) {
+    // 2>&1 is read as three words: "2>", "&", "1".
+    if (p >= 2 && /^(?:\d+|-)$/.test(words[p]) && words[p - 1] === "&" && /^\d*[<>]+$/.test(words[p - 2])) p -= 3;
+    else if (p >= 1 && REDIRECT_ALONE.test(words[p - 1])) p -= 2;
+    else if (REDIRECT.test(words[p])) p -= 1;
+    else break;
+  }
+  return p < 0 || STARTS_COMMAND.test(words[p]);
+};
 // Past three levels of quotes a text is no longer read: one that may commit or submit counts as
 // a commit in a folder that cannot be read.
 const DEEP = /\b(?:commit|submit)\b/;
@@ -112,7 +134,7 @@ const MAX_FOLDERS = 48; // folders one command may name before it counts as unre
 function scan(command, depth, out) {
   // A backtick is set apart as a word of its own, so a command inside backticks starts with its
   // own first word (`git commit`), and a folder given in backticks is one that cannot be read.
-  const words = str(command).replace(JOINED_LINES, "").replace(/`/g, " ` ").match(WORDS) ?? [];
+  const words = str(command).replace(JOINED_LINES, "$1").replace(REDIRECT_AMP, "$1").replace(AMP_REDIRECT, "$1").replace(/`/g, " ` ").match(WORDS) ?? [];
   // Where each "(" closes, found once, and a ceiling on the walks below: a crafted command must
   // cost no more than its length. Past the ceiling the command is taken as a commit in a folder
   // that cannot be read, which is the careful side.
@@ -165,8 +187,13 @@ function scan(command, depth, out) {
     // Text the shell itself runs: eval (anywhere as a word), and a file read into the shell
     // (source, "." where a command starts). What it does to the shell's folder or to git's
     // variables cannot be read, so the command counts as one whose folder cannot be read.
-    if (w === "eval" || ((w === "source" || w === ".") && (i === 0 || STARTS_COMMAND.test(words[i - 1])))) {
-      runs = w === "eval";
+    // The word is compared as the shell reads it, quotes and backslashes taken out: \eval, "ev"al,
+    // sou''rce and \. are the same builtins.
+    const b = bare(words[i]);
+    // A first word that holds $'...' may spell any of them ($'\x65val'): unreadable as well.
+    const ansi = words[i].includes("$'") && startsCommand(words, i);
+    if (b === "eval" || ansi || ((b === "source" || b === ".") && startsCommand(words, i))) {
+      runs = b === "eval" || ansi;
       out.here = true;
       out.dirs.push({ d: "$", root: false });
       continue;
@@ -276,6 +303,9 @@ function scan(command, depth, out) {
         j += 1;
       } else if (VALUE_OPTIONS.has(o)) j += j + 1 < words.length && !SEPARATOR.test(words[j + 1]) ? 2 : 1;
       else if (o.startsWith("-")) j += 1;
+      // A redirection between git's options and its subcommand is no word of git's
+      // (git -C /r 2>/dev/null commit): it is stepped over, with its file when that is the next word.
+      else if (REDIRECT.test(o)) j += REDIRECT_ALONE.test(o) ? 2 : 1;
       else if (blind && bare(o) !== "commit") j += 1;
       else break;
     }
@@ -289,6 +319,54 @@ function scan(command, depth, out) {
 }
 
 const fresh = () => ({ commit: false, here: false, submits: 0, dirs: [] });
+
+// The one shape of command for which the folder it is run from may be left out: a chain of
+// programs, each started by a plain first word from the short list below (or a Spine call), with
+// on one line, with no bracket outside quotes and no backtick, $( ${ $[ $' or $" anywhere. A program cannot change the folder or the
+// variables of the shell that started it, so in such a chain `git -C /r commit` works in /r
+// whatever stands around it. Any other first word (cd, eval, source, export, an assignment, a
+// keyword, a redirection, a spelling with quotes or a backslash) may be the shell acting on
+// itself, and then the folder the command is run from is measured as well. This is a list of what
+// is known to be harmless, not of what is known to be harmful: seven reviews in a row (17 December
+// 2026) found one more spelling the harmful list had missed.
+const PROGRAMS = new Set(["git", "tail", "head", "grep", "cat", "wc", "echo", "true"]);
+const PLAIN_PATH = /^[A-Za-z0-9_.\/@+-]+$/;
+const NODE = /^(?:node|\/[A-Za-z0-9_.\/@+-]*\/node)$/;
+const BOTH_STREAMS = /(?<=\s)2>&1(?=[\s;&|]|$)/g;
+// A text read from a file, the one $( that stays plain: "$(cat <plain path>)" holds no quote and
+// no sign of its own, so bash and WORDS read its quotes alike wherever it stands (a submit's
+// --intent "$(cat /tmp/intent.md)").
+const CAT_FILE = /"\$\(cat [A-Za-z0-9_.\/@+-]+\)"/g;
+export function plainChain(command) {
+  // The text as written: a command over more than one line is never plain, joined lines too
+  // (inside single quotes and comments bash does not join them).
+  const c = str(command).replace(CAT_FILE, '"_"');
+  // Across lines (comments, here-documents) and inside $'..', $"..", $(..) and ${..} bash reads
+  // quotes in another way than WORDS does, so what looks like one quoted word may hold a function
+  // that takes git's place (audit of 17 December 2026). Such a command is never plain; neither
+  // is one with a backtick anywhere.
+  // Nor is one with any white space but a space or a tab, or a control character: the word
+  // reader splits on all of them, bash on those two only, so `-c a.b=x<VT>-C<VT>/r` would be read
+  // as a -C that git never gets (second audit, 17 December 2026). $[..] can set a variable.
+  if (/[`\x00-\x08\x0e-\x1f\x7f]|[^\S \t]|\$[({['"]/.test(c)) return false;
+  const words = c.replace(BOTH_STREAMS, " ").match(WORDS) ?? [];
+  let first = true;
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (w === "(" || w === ")") return false;
+    if (SEPARATOR.test(w)) {
+      first = true;
+      continue;
+    }
+    if (!first) continue;
+    first = false;
+    if (PROGRAMS.has(w)) continue;
+    if (PLAIN_PATH.test(w) && SPINE_PATH.test(w)) continue;
+    if (NODE.test(w) && i + 1 < words.length && PLAIN_PATH.test(words[i + 1]) && SPINE_PATH.test(words[i + 1])) continue;
+    return false;
+  }
+  return true;
+}
 export const commits = (command) => scan(command, 0, fresh()).commit;
 const SUBMIT = /spine(?:\.mjs)?["']?\s+bridge\s+submit(?:\s|$)/;
 
@@ -310,7 +388,7 @@ export function shellTargets(command, cwd, home = homedir()) {
   const submit = SUBMIT.test(c) || found.submits > 0;
   if (!found.commit && !submit) return null;
   const base = str(cwd);
-  const tooMany = { submit, dirs: base ? [base] : [], guessed: true, base, tooMany: true };
+  const tooMany = { submit, dirs: base ? [base] : [], guessed: true, base, tooMany: true, also: false };
   const roots = [base || "/"];
   const read = new Set();
   let guessed = false;
@@ -343,10 +421,13 @@ export function shellTargets(command, cwd, home = homedir()) {
   }
   // A submit the word-by-word pass did not find (odd spacing or quoting) is taken as one run in
   // the shell's folder.
-  const needsBase = guessed || found.here || (submit && found.submits === 0) || read.size === 0;
+  const needsBase = guessed || found.here || !plainChain(c) || (submit && found.submits === 0) || read.size === 0;
   const dirs = [...read];
-  if (needsBase && base && !dirs.includes(base)) dirs.push(base);
-  return { submit, dirs, guessed, base, tooMany: false };
+  // also: the folder the command is run from was added beside folders the command names itself.
+  const also = Boolean(needsBase && base && dirs.length > 0 && !dirs.includes(base));
+  if (also) dirs.push(base);
+  else if (needsBase && base && !dirs.includes(base)) dirs.push(base);
+  return { submit, dirs, guessed, base, tooMany: false, also };
 }
 
 // Own conversation id for per-conversation state (e.g. steering cards), distinct for subagents
@@ -382,7 +463,7 @@ export function normalize(input, provider) {
     if (name === "write_file" || name === "edit_file") return { ...base, kind: "tool", paths: [str(args.Path)].filter(Boolean).map((p) => (isAbsolute(p) ? p : resolve(cwd || "/", p))) };
     if (name === "run_command") {
       const t = shellTargets(str(args.CommandLine), str(args.Cwd) || cwd);
-      return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base, tooMany: t.tooMany } : base;
+      return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base, tooMany: t.tooMany, also: t.also } : base;
     }
     return base;
   }
@@ -401,13 +482,14 @@ export function normalize(input, provider) {
   }
   if (/^(Bash|PowerShell|exec_command|shell)$/.test(tool)) {
     const t = shellTargets(str(ti.command), cwd);
-    return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base, tooMany: t.tooMany } : base;
+    return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base, tooMany: t.tooMany, also: t.also } : base;
   }
   return base;
 }
 
 const AGAIN_BEHIND = "Then repeat the call: it passes once the branch holds what landed.";
 const GUESSED = "The command names its folder in a way that cannot be read from its text (a variable, a command's output), so the chat's own folder was measured. If the commit is for another checkout, name it plainly: `git -C <absolute folder> commit ...`.";
+const ALSO = "This is the folder the command is run from. It is measured as well, because the command is more than a plain chain of programs on one line (a cd, eval, source, an assignment, a bracket, a name in quotes, a second line or a `$(` may act on the shell itself or hide what does). If the commit is only for another checkout, run it as a one-line command of its own: `git -C <absolute folder> commit -F <message file>` (a submit: `--repo-dir <absolute folder>`, its texts as `\"$(cat <file>)\"`).";
 const BLIND = "Freshness check (the Cookbook, recipes/freshness.md): this command commits or submits in a folder that cannot be read from its text (a variable, a command's output), and the folder it is run from is not one of our repositories, so nothing could be measured. Name the folder plainly and repeat the call: `git -C <absolute folder> commit ...`, or `--repo-dir <absolute folder>` for a submit.";
 const TOO_MANY = `Freshness check (the Cookbook, recipes/freshness.md): this command commits or submits and names more folders than can be measured in one call (${MAX_FOLDERS}), so it is not run: measuring only some of them would let the rest through. Split it into smaller commands, each naming its checkout plainly: \`git -C <absolute folder> commit ...\`.`;
 const AGAIN_ONCE = "This stops once so that you read it: repeat the call and it passes for four hours in this repository.";
@@ -473,6 +555,7 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
   let next = state;
   let note = "";
   const done = new Set();
+  const hint = (path) => (norm.guessed ? `${GUESSED}\n` : norm.also && path === norm.base ? `${ALSO}\n` : "");
   for (const path of norm.paths) {
     const at = locate(path);
     // Two checkouts of one repository (a worktree beside the main one) are two folders: each is
@@ -489,13 +572,13 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
     const cookbookTold = child || within(next.cookbookAt, now, PASS_MS);
     const r = await check(path, { catchUp: first, kind: "tool" });
     next = mark(next, at.name, r, first, true, top);
-    if (r.verdict === "behind") return { deny: `${r.text}\n${norm.guessed ? `${GUESSED}\n` : ""}${AGAIN_BEHIND}`, context: "", state: next };
+    if (r.verdict === "behind") return { deny: `${r.text}\n${hint(path)}${AGAIN_BEHIND}`, context: "", state: next };
     // A merge of what landed, stopped on a conflict: the edits that resolve it and the commit that
     // ends it go ahead (refusing them would leave no way to do what the gate asks). Nothing is
     // noted as up to date, so every call measures again until the merge commit is made, and a
     // submit is refused like any other from a branch that is behind.
     if (r.verdict === "merging") {
-      if (norm.submit) return { deny: `${r.text}\n${norm.guessed ? `${GUESSED}\n` : ""}${AGAIN_BEHIND}`, context: "", state: next };
+      if (norm.submit) return { deny: `${r.text}\n${hint(path)}${AGAIN_BEHIND}`, context: "", state: next };
       if (first && !note) note = r.text;
       continue;
     }
