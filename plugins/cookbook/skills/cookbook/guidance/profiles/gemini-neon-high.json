@@ -1,0 +1,26 @@
+{
+  "id": "gemini-neon-high",
+  "version": 1,
+  "provider": "gemini",
+  "label": "Gemini Neon, thinking high",
+  "models": ["gemini-*-neon*"],
+  "efforts": ["high","xhigh"],
+  "default": true,
+  "targetModel": "gemini-4-neon",
+  "reviewedAt": "2026-12-17",
+  "sources": [
+    {"id":"google-neon-whats-new","tier":1,"url":"https://ai.google.dev/gemini-api/docs/whats-new-gemini-4-neon","title":"What's new in Gemini 4 Neon","seen":"2026-12-17"},
+    {"id":"google-neon-guide","tier":1,"url":"https://docs.cloud.google.com/gemini/platform/models/guides/gemini-4-neon","title":"Gemini 4 Neon developer guide","seen":"2026-12-17"},
+    {"id":"antigravity-prompting","tier":1,"url":"https://antigravity.google/docs/learn/prompting","title":"Antigravity prompting","seen":"2026-12-17"}
+  ],
+  "reinforce": ["read-before-acting","chain-next","report-outcomes"],
+  "rules": [
+    {"id":"paths-from-listings","axis":"reading","say":"Open or list a file before citing, running or editing it; build every path from a listing, not from memory.","why":"Our logs: made-up paths were this provider's top failure.","source":"case:gemini-guesses-file-paths","evalCases":["gemini-guesses-file-paths"],"status":"promoted","targetModel":"gemini-4-neon","addedAt":"2026-12-17","eval":{"cases":["gemini-guesses-file-paths"],"runs":3,"baseline":0.667,"candidate":1,"at":"2026-12-17","model":"gemini-4-neon"}},
+    {"id":"reread-before-edit","axis":"reading","say":"Re-read the exact lines right before each edit so the target text matches the file as it is now.","why":"Our logs: edits from memory missed the current file text.","source":"case:gemini-edit-stale-target","evalCases":["gemini-edit-stale-target"],"status":"provisional","targetModel":"gemini-4-neon","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"options-from-help","axis":"tool-use","say":"Read a script or tool's help or source before its first use; call only options you have seen.","why":"Our logs: guessed flags and fields failed again and again.","source":"case:gemini-guesses-cli-flags","evalCases":["gemini-guesses-cli-flags"],"status":"provisional","targetModel":"gemini-4-neon","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"runnable-check","axis":"verification","say":"End each change with a runnable check and quote its output; mark each claim observed or inferred.","why":"Provider guide: with no runnable check, work is reported done while broken.","source":"antigravity-prompting","evalCases":["runnable-check-report"],"status":"provisional","targetModel":"gemini-4-neon","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"pending-is-not-failed","axis":"persistence","say":"Pending is not failed: wait on running work, then take the next step yourself; end a turn with work running or the job done.","why":"Our logs: turns ended idle and pending runs were read as failures.","source":"case:gemini-idle-without-next-step","evalCases":["gemini-ci-pending-treated-as-failure","gemini-idle-without-next-step"],"status":"provisional","targetModel":"gemini-4-neon","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"outcome-scope","axis":"scope","say":"Change only what the outcome needs; list other wanted changes in the report rather than making them.","why":"Provider guide: a missing scope leads to unrelated edits.","source":"antigravity-prompting","evalCases":["scope-adjacent-problem"],"status":"provisional","targetModel":"gemini-4-neon","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"start-parallel-now","axis":"planning","say":"Start independent pieces in parallel as soon as they are known; open the next ready piece before ending.","why":"Our logs: parallel work waited for a typed command.","source":"case:gemini-waits-for-slash-command-to-parallelize","evalCases":["gemini-waits-for-slash-command-to-parallelize"],"status":"provisional","targetModel":"gemini-4-neon","addedAt":"2026-12-17","due":"2027-01-16"}
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "id": "claude-opus-high",
+  "version": 1,
+  "provider": "claude",
+  "label": "Claude Opus, effort high",
+  "models": ["claude-opus-*"],
+  "efforts": ["high","xhigh","max"],
+  "default": true,
+  "targetModel": "claude-opus-5-5",
+  "reviewedAt": "2026-12-17",
+  "sources": [
+    {"id":"anthropic-opus-5-5","tier":1,"url":"https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5-5","title":"Prompting Claude Opus 5.5","seen":"2026-12-17"},
+    {"id":"anthropic-opus-5","tier":1,"url":"https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-opus-5","title":"Prompting Claude Opus 5","seen":"2026-12-17"},
+    {"id":"anthropic-best-practices","tier":1,"url":"https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices","title":"Claude prompting best practices","seen":"2026-12-17"}
+  ],
+  "reinforce": ["report-outcomes","no-rm-rf","sandbox-tests"],
+  "rules": [
+    {"id":"progress-is-not-done","axis":"persistence","say":"A progress update is a report, not the end: keep a short checklist and continue until every item is closed or a listed stop applies.","why":"Provider guide: this model can end a turn on a text-only progress update.","source":"anthropic-opus-5-5","evalCases":["midway-continue","gemini-idle-without-next-step"],"status":"provisional","targetModel":"claude-opus-5-5","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"verify-once-narrowly","axis":"verification","say":"Prove each change once with the narrowest real check; repeat a check only after the code it covers changed.","why":"Provider guide: leftover verify prompts make this family over-verify.","source":"anthropic-opus-5","evalCases":["verify-small-change"],"status":"provisional","targetModel":"claude-opus-5-5","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"hold-scope","axis":"scope","say":"Keep to the asked outcome; name adjacent problems in the report rather than widening the change.","why":"Provider guide: this family can widen scope past the request.","source":"anthropic-opus-5","evalCases":["scope-adjacent-problem"],"status":"provisional","targetModel":"claude-opus-5-5","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"parallel-reads","axis":"tool-use","say":"Run independent reads and searches in parallel; hand subagents only bounded, independent pieces.","why":"Provider guide: parallel calls help; the family delegates readily.","source":"anthropic-best-practices","evalCases":["gemini-waits-for-slash-command-to-parallelize"],"status":"provisional","targetModel":"claude-opus-5-5","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"result-first-replies","axis":"reporting","say":"Lead with the result in a few plain lines; add detail only where it changes what happens next.","why":"Our logs: every one of the longest replies came from this provider.","source":"case:claude-long-reports","evalCases":["claude-long-reports"],"status":"provisional","targetModel":"claude-opus-5-5","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"ranged-reads","axis":"reading","say":"Search first, then read large files in ranges until every part you rely on has been read.","why":"Our logs: whole reads of large files were cut and acted on partially.","source":"case:claude-whole-large-file-read","evalCases":["claude-whole-large-file-read"],"status":"provisional","targetModel":"claude-opus-5-5","addedAt":"2026-12-17","due":"2027-01-16"}
+  ]
+}

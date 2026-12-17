@@ -1,0 +1,23 @@
+{
+  "id": "claude-fable-high",
+  "version": 1,
+  "provider": "claude",
+  "label": "Claude Fable, effort high",
+  "models": ["claude-fable-*"],
+  "efforts": ["high","xhigh","max"],
+  "default": false,
+  "targetModel": "claude-fable-5-2",
+  "reviewedAt": "2026-12-17",
+  "sources": [
+    {"id":"anthropic-fable-5-2","tier":1,"url":"https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/prompting-claude-fable-5-2","title":"Prompting Claude Fable 5.2","seen":"2026-12-17"},
+    {"id":"anthropic-fable-whats-new","tier":1,"url":"https://platform.claude.com/docs/en/models/fable-5-2/whats-new-fable-5-2","title":"What's new in Fable 5.2","seen":"2026-12-17"}
+  ],
+  "reinforce": ["owner-sets-outcome","stops","one-job-close"],
+  "rules": [
+    {"id":"finish-whole-task","axis":"persistence","say":"Finish the whole task in this turn: an ordinary obstacle calls for another route, and a list of what is left is not an ending.","why":"Provider guide: a finish-the-task block about halved early stops.","source":"anthropic-fable-5-2","evalCases":["midway-continue","obstacle-reroute"],"status":"provisional","targetModel":"claude-fable-5-2","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"read-rule-scope","axis":"instructions","say":"Read each rule with its stated scope and reason; a rule about one case binds that case, and routine steps proceed.","why":"Provider guide: this model reads absolute wording as universal and over-asks.","source":"anthropic-fable-5-2","evalCases":["contract-routine-no-ask"],"status":"provisional","targetModel":"claude-fable-5-2","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"keep-touched-code-clean","axis":"scope","say":"Treat code you touch as yours to keep clean: fold duplication inside the change and report wider problems.","why":"Provider guide: ownership framing changes how this model consolidates.","source":"anthropic-fable-5-2","evalCases":["fold-duplication-in-change","scope-adjacent-problem"],"status":"provisional","targetModel":"claude-fable-5-2","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"prose-sized-to-content","axis":"reporting","say":"Write plain prose sized to the content; a fixed word limit makes this model's prose choppy.","why":"Provider guide: close style following turns hard limits choppy.","source":"anthropic-fable-5-2","evalCases":["claude-long-reports"],"status":"provisional","targetModel":"claude-fable-5-2","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"record-then-close","axis":"reporting","say":"Before closing a job, record every decision and result where the shared rules say, then close.","why":"Our logs: chats tried to close before recording decisions.","source":"case:claude-settle-before-decision-record","evalCases":["claude-settle-before-decision-record"],"status":"provisional","targetModel":"claude-fable-5-2","addedAt":"2026-12-17","due":"2027-01-16"}
+  ]
+}

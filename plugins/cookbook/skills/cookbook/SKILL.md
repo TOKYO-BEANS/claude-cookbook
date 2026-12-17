@@ -31,7 +31,7 @@ description: Task-to-tool recipes and stack tool list. Use starting any non-triv
 | Long English prose | **stop-slop** skill | — | — |
 | How shipped software works w/o source | **REA** | `rea` CLI | [rea](recipes/rea.md) |
 | Write or edit skill | **Superpowers** `writing-skills` | bundled `skill-creator` | — |
-| Inbox routing; 3-provider quota & resets | intake & model-budget in **T3 Code**; dispatch profiles | current model, say aloud | [intake](recipes/intake.md), [model-budget](recipes/model-budget.md) |
+| Inbox routing; 3-provider quota & resets; per-model cards | intake & model-budget in **T3 Code**; dispatch profiles; `guidance.mjs` cards | current model, say aloud | [intake](recipes/intake.md), [model-budget](recipes/model-budget.md), [model-guidance](recipes/model-guidance.md) |
 | Multiple Claude/Codex subscriptions, 1 local address | **CLIProxyAPI** | 1 subscription as is | [subscription-proxy](recipes/subscription-proxy.md) |
 | **Check** | | | |
 | Tests, builds, container images (`TOKYO-BEANS/*`) | **Spine** Smart Change Runner | — | [ci-releases](recipes/ci-releases.md) |

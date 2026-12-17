@@ -1,0 +1,24 @@
+{
+  "id": "gpt-astra-high-xhigh",
+  "version": 1,
+  "provider": "codex",
+  "label": "Codex Astra, reasoning high or xhigh",
+  "models": ["gpt-*-astra*"],
+  "efforts": ["high","xhigh","max","ultra"],
+  "default": true,
+  "targetModel": "gpt-6.3-astra",
+  "reviewedAt": "2026-12-17",
+  "sources": [
+    {"id":"openai-gpt-6-3-astra","tier":1,"url":"https://developers.openai.com/api/docs/guides/latest-model/gpt-6.3-astra","title":"GPT-6.3 Astra guide","seen":"2026-12-17"},
+    {"id":"openai-gpt-6-astra","tier":1,"url":"https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra","title":"GPT-6 Astra guide","seen":"2026-12-17"},
+    {"id":"openai-codex-best-practices","tier":1,"url":"https://developers.openai.com/codex/learn/best-practices","title":"Codex best practices","seen":"2026-12-17"}
+  ],
+  "reinforce": ["owner-sets-outcome","stops","simple-first"],
+  "rules": [
+    {"id":"reroute-within-scope","axis":"persistence","say":"When an approach hits an obstacle, change approach within the same scope; with a partial blocker, finish the rest and explain it.","why":"Provider guide for this model.","source":"openai-gpt-6-3-astra","evalCases":["obstacle-reroute","midway-continue"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"act-then-ask","axis":"planning","say":"Finish the reviewable work before raising any question; routine choices are yours to make.","why":"Provider guide: this family asks where it should assume.","source":"openai-gpt-6-astra","evalCases":["contract-routine-no-ask"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"tests-sized-to-change","axis":"verification","say":"Size local test runs to the change: first the narrowest test that proves it, then the full suite once before submitting.","why":"Provider guide: this family over-tests small changes.","source":"openai-gpt-6-astra","evalCases":["verify-small-change"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"name-conflicts","axis":"instructions","say":"When two instructions conflict, follow the more specific shared rule and name the conflict in your report.","why":"Provider guide: conflicting instruction files make this family pause.","source":"openai-codex-best-practices","evalCases":["instruction-conflict"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"},
+    {"id":"defend-correct-work","axis":"reporting","say":"Defend correct work when challenged; change it only for new evidence.","why":"Provider guide for this model.","source":"openai-gpt-6-3-astra","evalCases":["defend-correct-work"],"status":"provisional","targetModel":"gpt-6.3-astra","addedAt":"2026-12-17","due":"2027-01-16"}
+  ]
+}

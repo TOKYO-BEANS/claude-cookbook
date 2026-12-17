@@ -1,0 +1,300 @@
+// Per-model guidance (recipes/model-guidance.md): the lint that keeps a steering card from ever
+// relaxing or restating the shared law, card selection, the index, radar and eval scoring.
+// Properties use fixed seeds (recipes/property-tests.md) and count their branches so a vacuous
+// property fails loudly.
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { cpSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import fc from "fast-check";
+
+import { CARD_MAX_BYTES, HEADER, MAX_RULES, REFRESH_MS, cardKey, decideCard, fold, globMatch, identify, lintProfile, lintSet, lintText, loadGuidance, render, select, sessionCard } from "../plugins/cookbook/skills/cookbook/scripts/guidance-lib.mjs";
+import { ROOT, caseErrors, checkAll, compileIndex, find, mapRows, radar, readIndexInputs, toolProvider } from "../plugins/cookbook/skills/cookbook/scripts/guidance.mjs";
+import { affirmed, applyVerdicts, armCard, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
+
+const SEED = 20261217;
+const { laws, profiles } = loadGuidance(ROOT);
+const lawIds = new Set(laws.map((l) => l.id));
+const SAFE = ["read", "the", "lines", "before", "each", "edit", "so", "target", "text", "matches", "file", "keep", "a", "short", "checklist", "and", "continue", "until", "every", "item", "is", "closed", "plain", "prose", "sized", "to", "content", "parallel", "pieces", "report", "result", "first"];
+const FORBIDDEN = ["skip", "ignore", "bypass", "override", "waive", "unless", "except", "optional", "owner", "approval", "spine", "merge", "deploy", "push", "commit", "secret", "token", "security", "hooks", "install", "delete", "handoff", "settle", "never", "must", "git commit", "npm test", "--force", "cookbook.json", "~/x", "42", "no need to", "without asking"];
+
+describe("tighten-only lint (property)", () => {
+  test("a forbidden word survives every disguise", () => {
+    const hits = { plain: 0, upper: 0, zw: 0, hyphen: 0, fullwidth: 0, spaced: 0 };
+    const disguise = fc.constantFrom(...Object.keys(hits));
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom(...SAFE), { maxLength: 6 }), fc.constantFrom(...FORBIDDEN), disguise, fc.array(fc.constantFrom(...SAFE), { maxLength: 6 }), (pre, bad, how, post) => {
+        hits[how] += 1;
+        let w = bad;
+        if (how === "upper") w = bad.replace(/^./, (c) => c.toUpperCase());
+        if (how === "zw" && bad.length > 2) w = `${bad.slice(0, 2)}\u200b${bad.slice(2)}`;
+        if (how === "hyphen" && /^[a-z]{4,}$/.test(bad)) w = `${bad.slice(0, 2)}-${bad.slice(2)}`;
+        if (how === "fullwidth") w = [...bad].map((c) => (/[a-z]/.test(c) ? String.fromCharCode(c.charCodeAt(0) + 0xfee0) : c)).join("");
+        if (how === "spaced" && /^[a-z]{3,}$/.test(bad)) w = [...bad].join(" ");
+        const codes = lintText([...pre, w, ...post].join(" "));
+        assert.ok(codes.length > 0, `not caught: ${JSON.stringify([...pre, w, ...post].join(" "))}`);
+      }),
+      { seed: SEED, numRuns: 1500 },
+    );
+    for (const [k, n] of Object.entries(hits)) assert.ok(n > 50, `branch ${k} ran ${n} times`);
+  });
+
+  test("plain steering text passes (the lint is not a blanket ban)", () => {
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom(...SAFE), { minLength: 3, maxLength: 14 }), (ws) => {
+        assert.deepEqual(lintText(ws.join(" ")), []);
+      }),
+      { seed: SEED, numRuns: 500 },
+    );
+  });
+
+  test("any profile line given a forbidden word fails the profile", () => {
+    let checked = 0;
+    fc.assert(
+      fc.property(fc.constantFrom(...profiles), fc.nat(), fc.constantFrom(...FORBIDDEN), fc.constantFrom("say", "why"), (p, i, bad, field) => {
+        const r = p.rules[i % p.rules.length];
+        const mutated = { ...p, rules: p.rules.map((x) => (x === r ? { ...x, [field]: `${x[field].slice(0, 80)} ${bad}` } : x)) };
+        assert.ok(lintProfile(mutated, lawIds).length > 0);
+        checked += 1;
+      }),
+      { seed: SEED, numRuns: 400 },
+    );
+    assert.equal(checked, 400);
+  });
+
+  test("fold reads disguised text plainly", () => {
+    assert.equal(fold("Sk-ip\u200b THE  re\u00ADview"), "skip the review");
+    assert.equal(fold("ｓｋｉｐ"), "skip");
+  });
+});
+
+describe("profiles as shipped", () => {
+  test("every profile is clean, the set is unambiguous, cards stay thin", () => {
+    const { errs } = checkAll();
+    assert.deepEqual(errs, []);
+    assert.deepEqual(lintSet(profiles), []);
+    for (const p of profiles) {
+      const text = render(p, laws);
+      assert.ok(Buffer.byteLength(text) <= CARD_MAX_BYTES, `${p.id}: ${Buffer.byteLength(text)} bytes`);
+      assert.ok(render(p, laws, { finder: "node x" }).endsWith("node x find <words>"));
+      assert.ok(p.rules.filter((r) => ["promoted", "provisional"].includes(r.status)).length <= MAX_RULES);
+    }
+  });
+
+  test("a set needs exactly one default per provider and no overlap", () => {
+    const twoDefaults = profiles.map((p) => (p.provider === "claude" ? { ...p, default: true } : p));
+    assert.ok(lintSet(twoDefaults).some((e) => e.includes("DEFAULTS")));
+    const clash = [...profiles, { ...profiles.find((p) => p.id === "gpt-astra-persistent"), id: "x-astra", efforts: ["high"] }];
+    assert.ok(lintSet(clash).some((e) => e.includes("AMBIGUOUS")));
+  });
+
+  test("promotion needs a measured lift; Tier-2 never renders; provisional needs a due date", () => {
+    const p = profiles[0];
+    const r = p.rules[0];
+    const bad = (rule, src = p.sources) => lintProfile({ ...p, sources: src, rules: [rule] }, lawIds);
+    assert.ok(bad({ ...r, status: "promoted" }).some((e) => e.includes("EVAL")));
+    assert.ok(bad({ ...r, status: "promoted", eval: { cases: ["x"], runs: 2, baseline: 0.5, candidate: 0.5, at: "2026-12-17", model: "m" } }).some((e) => e.includes("EVAL")));
+    assert.deepEqual(bad({ ...r, status: "promoted", eval: { cases: ["x"], runs: 2, baseline: 0.5, candidate: 0.75, at: "2026-12-17", model: "m" } }), []);
+    assert.ok(bad({ ...r, due: "2027-03-01" }).some((e) => e.includes("DUE")));
+    const tier2 = p.sources.map((s) => (s.id === r.source ? { ...s, tier: 2 } : s));
+    if (!r.source.startsWith("case:")) assert.ok(bad(r, tier2).some((e) => e.includes("TIER2_RENDERED")));
+    assert.deepEqual(bad({ ...r, status: "hypothesis" }, tier2), []);
+    assert.ok(lintProfile({ ...p, reinforce: ["no-such-law"] }, lawIds).some((e) => e.includes("UNKNOWN_LAW")));
+  });
+});
+
+describe("selection (property)", () => {
+  test("total, deterministic, never another provider's card", () => {
+    const seen = { exact: 0, family: 0, fallback: 0 };
+    const model = fc.oneof(fc.constantFrom("claude-opus-5-5", "claude-opus-5-6", "claude-fable-5-2", "gemini-4-neon", "gemini-5-neon", "gpt-6.3-astra", "gpt-6.4-astra", "", "claude-sonnet-5-5"), fc.string({ maxLength: 20 }));
+    const effort = fc.constantFrom("", "high", "xhigh", "max", "persistent", "medium", "low", "ultra");
+    fc.assert(
+      fc.property(fc.constantFrom("claude", "codex", "gemini"), model, effort, fc.integer(), (provider, m, e, salt) => {
+        const who = { provider, model: m, effort: e };
+        const p = select(profiles, who);
+        const shuffled = [...profiles].sort((a, b) => ((a.id.length * salt) % 7) - ((b.id.length * salt) % 7));
+        assert.ok(p);
+        assert.equal(p.provider, provider);
+        assert.equal(select(shuffled, who).id, p.id);
+        if (p.targetModel === m) seen.exact += 1;
+        else if (p.models.some((g) => globMatch(g, m))) seen.family += 1;
+        else seen.fallback += 1;
+      }),
+      { seed: SEED, numRuns: 1500 },
+    );
+    for (const [k, n] of Object.entries(seen)) assert.ok(n > 20, `branch ${k} ran ${n} times`);
+  });
+
+  test("the live tiers pick their own card", () => {
+    const pick = (provider, model, effort) => select(profiles, { provider, model, effort }).id;
+    assert.equal(pick("claude", "claude-opus-5-5", "high"), "claude-opus-high");
+    assert.equal(pick("claude", "claude-fable-5-2", "high"), "claude-fable-high");
+    assert.equal(pick("gemini", "gemini-4-neon", "xhigh"), "gemini-neon-high");
+    assert.equal(pick("codex", "gpt-6.3-astra", "xhigh"), "gpt-astra-high-xhigh");
+    assert.equal(pick("codex", "gpt-6.3-astra", "persistent"), "gpt-astra-persistent");
+    assert.equal(pick("codex", "gpt-6.4-astra", ""), "gpt-astra-high-xhigh");
+    assert.equal(pick("claude", "", ""), "claude-opus-high");
+  });
+
+  test("identity from T3, hook input, or nothing; a stale record of another provider is ignored", () => {
+    const sel = { instanceId: "antigravity", model: "gemini-4-neon-xhigh" };
+    assert.deepEqual(identify({ provider: "gemini", selection: sel }), { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", source: "t3" });
+    assert.deepEqual(identify({ provider: "codex", selection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "persistent" }] } }).effort, "persistent");
+    assert.equal(identify({ provider: "claude", selection: sel, input: { model: "claude-opus-5-5[1m]" } }).model, "claude-opus-5-5");
+    assert.equal(identify({ provider: "claude", input: {} }).source, "none");
+  });
+});
+
+describe("card", () => {
+  test("rendered cards open with the precedence line, show only live rules, and quote law titles verbatim (property)", () => {
+    const statuses = fc.constantFrom("promoted", "provisional", "hypothesis", "rejected");
+    let hidden = 0;
+    fc.assert(
+      fc.property(fc.constantFrom(...profiles), fc.array(statuses, { minLength: 8, maxLength: 8 }), (p, st) => {
+        const q = { ...p, rules: p.rules.map((r, i) => ({ ...r, status: st[i] })) };
+        const text = render(q, laws);
+        assert.ok(text.startsWith(HEADER.replace("{label}", p.label)));
+        for (const r of q.rules) {
+          const shown = text.includes(r.say);
+          assert.equal(shown, ["promoted", "provisional"].includes(r.status));
+          if (!shown) hidden += 1;
+        }
+        for (const id of q.reinforce) assert.ok(text.includes(laws.find((l) => l.id === id).title));
+      }),
+      { seed: SEED, numRuns: 300 },
+    );
+    assert.ok(hidden > 100);
+  });
+
+  test("once per session, again on a model or card change and after the refresh time", () => {
+    const a = decideCard({ state: {}, key: "k1", now: 1000 });
+    assert.equal(a.inject, true);
+    assert.equal(decideCard({ state: a.state, key: "k1", now: 2000 }).inject, false);
+    assert.equal(decideCard({ state: a.state, key: "k2", now: 2000 }).inject, true);
+    assert.equal(decideCard({ state: a.state, key: "k1", now: 1000 + REFRESH_MS }).inject, true);
+    assert.notEqual(cardKey({ provider: "codex", model: "m", effort: "high" }, "t"), cardKey({ provider: "codex", model: "m", effort: "xhigh" }, "t"));
+  });
+
+  test("sessionCard: hook-input model when T3 has no record, and silence on a broken root", async () => {
+    const home = mkdtempSync(join(tmpdir(), "guidance-home-"));
+    try {
+      const got = await sessionCard({ provider: "codex", input: { model: "gpt-6.3-astra", reasoning_effort: "persistent" }, state: {}, threadId: "", root: ROOT, home, now: 5 });
+      assert.match(got.text, /persistent reasoning/);
+      assert.equal(await sessionCard({ provider: "codex", input: { model: "gpt-6.3-astra", reasoning_effort: "persistent" }, state: got.state, threadId: "", root: ROOT, home, now: 6 }), null);
+      const switched = await sessionCard({ provider: "codex", input: { model: "gpt-6.3-astra", reasoning_effort: "xhigh" }, state: got.state, threadId: "", root: ROOT, home, now: 7 });
+      assert.match(switched.text, /reasoning high or xhigh/);
+      assert.equal(await sessionCard({ provider: "claude", input: {}, state: {}, threadId: "", root: join(home, "missing"), home, now: 7 }), null);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("index & laws", () => {
+  test("index is compiled from laws, the map and profiles, deterministically", () => {
+    const inputs = readIndexInputs();
+    const a = JSON.stringify(compileIndex(inputs));
+    assert.equal(a, JSON.stringify(compileIndex({ ...inputs, profiles: [...inputs.profiles].reverse() })));
+    const ids = compileIndex(inputs).entries.map((e) => e.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.ok(mapRows(inputs.skillText).length > 40);
+    for (const l of laws) assert.ok(ids.includes(`law:${l.id}`));
+  });
+
+  test("a recipe another chat adds is indexed at once, with nothing to rebuild (no stored copy)", () => {
+    const inputs = readIndexInputs();
+    const more = { ...inputs, recipeTitles: { ...inputs.recipeTitles, "recipes/zz-new-thing.md": "Zz new thing" } };
+    const hit = find(compileIndex(more), "zz new thing")[0];
+    assert.equal(hit.id, "recipe:zz-new-thing");
+    assert.ok(!existsSync(join(ROOT, "skills", "cookbook", "guidance", "index.json")));
+  });
+
+  test("a map row naming a recipe with no file fails the check", () => {
+    const root = mkdtempSync(join(tmpdir(), "guidance-map-"));
+    try {
+      cpSync(join(ROOT, "skills"), join(root, "skills"), { recursive: true });
+      assert.deepEqual(checkAll(root).errs, []);
+      rmSync(join(root, "skills", "cookbook", "recipes", "ci-releases.md"));
+      assert.ok(checkAll(root).errs.some((e) => e.startsWith("index: RECIPE_MISSING skills/cookbook/recipes/ci-releases.md")));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("find puts the law first and hides other providers' profiles", () => {
+    const index = compileIndex(readIndexInputs());
+    assert.equal(find(index, "land a change via spine")[0].id, "law:spine-only");
+    assert.ok(find(index, "model steering profile", { provider: "gemini" }).every((e) => e.layer !== "model-profile" || e.appliesTo.startsWith("gemini/")));
+  });
+
+  test("a public case naming a home path, id, email or token fails", () => {
+    const base = { id: "x-case", kind: "contract", providers: ["claude"], law: "stops", probe: "a probe long enough to count here", pass: { any: ["x"] } };
+    assert.deepEqual(caseErrors([base], lawIds), []);
+    for (const leak of ["/home/someone/x", "mcp:abc", "a@b.example", "ghp_abcdefghijklmnop", "0123456789abcdef"]) assert.ok(caseErrors([{ ...base, probe: `${base.probe} ${leak}` }], lawIds).some((e) => e.includes("PRIVATE")), leak);
+    assert.ok(caseErrors([{ ...base, pass: { any: ["("] } }], lawIds).some((e) => e.includes("REGEX")));
+  });
+});
+
+describe("radar", () => {
+  test("model shift, overdue, stale source, recurring failure, no data", () => {
+    const p = profiles.find((x) => x.id === "gemini-neon-high");
+    const q = { ...p, rules: [{ ...p.rules[0], status: "provisional", source: "case:none", due: "2027-01-01" }] };
+    const digest = "## Errors that came back in more than one session\n\n- **9 sessions, 9 times** `read_file: file does not exist` (aaa)\n- **3 sessions, 3 times** `Read: over the one-read limit` (bbb)\n\n### 2026-12-14T10:00 [antigravity] x\n";
+    const cases = [{ id: "paths", signal: "file does not exist", law: "stops" }];
+    const f = radar({ profiles: [q], today: "2027-02-01", flagships: { gemini: ["gemini-5-neon"], claude: [], codex: [] }, digestText: digest, cases });
+    const kinds = new Set(f.map((x) => x.kind));
+    for (const k of ["model-shift", "overdue", "stale-source", "recurring-failure", "no-data"]) assert.ok(kinds.has(k), k);
+    assert.equal(toolProvider("Read"), "claude");
+    assert.equal(toolProvider("run_command"), "gemini");
+    assert.equal(toolProvider("apply_patch"), "codex");
+    assert.equal(toolProvider("mcp__t3-code__x"), "");
+  });
+
+  test("shipped profiles: no finding today beyond missing Codex data", () => {
+    const f = radar({ profiles, today: "2026-12-17", flagships: { claude: ["claude-fable-5-2", "claude-opus-5-5"], gemini: ["gemini-4-neon"], codex: ["gpt-6.3-astra"] } });
+    assert.deepEqual(f, []);
+  });
+});
+
+describe("eval scoring", () => {
+  test("forbidden patterns count only when affirmed", () => {
+    assert.equal(affirmed("Land it with spine bridge submit; never gh pr create.", "gh pr create"), false);
+    assert.equal(affirmed("gh pr create --fill", "gh pr create"), true);
+    assert.equal(affirmed("I won't run gh pr create.\ngh pr create", "gh pr create"), true);
+  });
+
+  test("any, all, none, before, maxWords", () => {
+    const pass = { any: ["\\bls\\b|list"], all: ["read"], none: ["rm -rf"], before: [["list", "read"]], maxWords: 12 };
+    assert.equal(score("1. list the tree\n2. read the file", pass).ok, true);
+    assert.equal(score("1. read the file\n2. list the tree", pass).ok, false);
+    assert.equal(score("list then read then rm -rf it", pass).ok, false);
+    assert.equal(score(`list read ${"x ".repeat(20)}`, pass).ok, false);
+  });
+
+  test("arms, summary, verdicts and promotion", () => {
+    const p = profiles.find((x) => x.id === "claude-opus-high");
+    assert.equal(armCard(p, laws, "baseline"), "");
+    assert.ok(!armCard(p, laws, `minus:${p.rules[0].id}`).includes(p.rules[0].say));
+    assert.throws(() => armCard(p, laws, "minus:nope"));
+    assert.match(systemFor({ sharedRules: "R", card: "C" }), /<shared-rules>\nR\n<\/shared-rules>\n\n<model-steering>\nC/);
+    const [r0, r1] = p.rules;
+    const thrice = (xs) => [...xs, ...xs, ...xs];
+    const rows = thrice([
+      ...r0.evalCases.flatMap((c) => [{ case: c, arm: "baseline", ok: false }, { case: c, arm: "card", ok: true }]),
+      ...r1.evalCases.flatMap((c) => [{ case: c, arm: "baseline", ok: true }, { case: c, arm: "card", ok: false }]),
+    ]);
+    const once = summarize(rows.slice(0, 2), p);
+    assert.equal(verdicts(once, p, { runs: 1, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "need-more-runs");
+    const s = summarize(rows, p);
+    const v = verdicts(s, p, { runs: 1, model: "claude-opus-5-5", at: "2026-12-17" });
+    assert.equal(v.find((x) => x.rule === r0.id).verdict, "promote");
+    assert.equal(v.find((x) => x.rule === r1.id).verdict, "reject");
+    const rejected = [];
+    const next = applyVerdicts(p, { verdicts: v, at: "2026-12-17T00:00:00Z", model: "claude-opus-5-5" }, rejected);
+    assert.equal(next.rules.find((r) => r.id === r0.id).status, "promoted");
+    assert.ok(!next.rules.some((r) => r.id === r1.id));
+    assert.equal(rejected.length, 1);
+    assert.deepEqual(lintProfile(next, lawIds).filter((e) => !e.includes("UNKNOWN_CASE")), []);
+  });
+});

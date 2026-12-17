@@ -1,0 +1,4 @@
+{
+  "about": "Rejected steering lines (recipes/model-guidance.md): a line whose card arm scored below baseline on its own cases, kept here with the measurement so it is not proposed again unchanged. Written by guidance-eval.mjs promote --apply.",
+  "rejected": []
+}
