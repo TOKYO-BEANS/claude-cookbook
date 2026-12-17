@@ -17,6 +17,7 @@ import {
   providerOf,
   ensureMirror,
   gitInvocation,
+  originOf,
   projectName,
   renderRepo,
   repoName,
@@ -147,6 +148,7 @@ function fakeGit({ commits = "" } = {}) {
     if (a.startsWith("clone") || a.startsWith("fetch")) return { ok: true, out: "" };
     if (a.startsWith("rev-parse")) return { ok: args[args.length - 1] === "spine-mirror/main^{commit}", out: "" };
     if (a.startsWith("log --since")) return { ok: true, out: commits };
+    if (a.startsWith("ls-tree") && args.includes("CLAUDE.md")) return { ok: true, out: "CLAUDE.md\n" };
     if (a.startsWith("ls-tree")) return { ok: true, out: "HANDOFF.md\nhandoff/2026-12-16-cutover.md\nhandoff/2026-11-18-study.md\n" };
     if (a.includes(":handoff/2026-12-16-cutover.md")) return { ok: true, out: "# Cutover to Cloudflare, 16 December 2026\n" };
     if (a.includes(":handoff/2026-11-18-study.md")) return { ok: true, out: "# Study\n" };
@@ -207,9 +209,20 @@ test("--all: one line per project in the window, from projects under ~/work only
     if (a.startsWith("log --since")) return { ok: true, out: cwd === `${MIRRORS}/busy.git` ? "\x1eabc\x1f2026-12-16\x1fSpine\x1f\x1f\n\nsrc/a.js\n" : "" };
     return { ok: true, out: "" };
   };
-  const { code, out } = await run({ argv: ["--all", "--since", "2026-12-15T00:00:00Z", "--no-fetch"], now: NOW, home: "/home/u", git, chats, exists: () => true, mkdir: () => {}, write: () => {} });
+  const configs = {
+    "/home/u/work/busy/.git/config": '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/busy.git\n',
+    "/home/u/work/quiet/.git/config": '[remote "origin"]\n\turl = git@github.com:TOKYO-BEANS/quiet.git\n',
+    "/home/u/work/docs/.git/config": '[remote "origin"]\n\turl = https://github.com/someone-else/docs.git\n',
+  };
+  const readFile = (f) => {
+    if (!(f in configs)) throw new Error("ENOENT");
+    return configs[f];
+  };
+  const withDocs = async () => [...(await chats()), { id: "e", title: "v", updated: "2026-12-16T10:00:00Z", root: "/home/u/work/docs", project: "docs", open: true, provider: "Gemini" }];
+  const { code, out } = await run({ argv: ["--all", "--since", "2026-12-15T00:00:00Z", "--no-fetch"], now: NOW, home: "/home/u", git, chats: withDocs, readFile, exists: () => true, mkdir: () => {}, write: () => {} });
   assert.equal(code, 0);
   assert.match(out, /- busy: 1 commits \(Spine 1\), chats active 2 \(Gemini 1, Codex 1\), 1 open/);
+  assert.match(out, /- docs: not read: its origin is not github\.com\/TOKYO-BEANS\/docs/, "an error row renders instead of crashing");
   assert.doesNotMatch(out, /quiet|odd/);
   assert.ok(calls.every((c) => c.startsWith(MIRRORS)), "no git in project folders");
   assert.ok(Buffer.byteLength(out) <= PRINT_LIMIT);
@@ -249,4 +262,38 @@ test("real git: a source repo's planted fsmonitor and hooks never run, and the r
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("a checkout's origin is read as text: one github.com/TOKYO-BEANS URL, https or ssh, nothing else", () => {
+  const at = (text) => originOf("/r", { readFile: () => text });
+  assert.deepEqual(at('[core]\n\tbare = false\n[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/x.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n'), { name: "x", ssh: false });
+  assert.deepEqual(at('[remote "origin"]\n\turl = git@github.com:TOKYO-BEANS/x.git\n'), { name: "x", ssh: true });
+  for (const bad of [
+    '[remote "origin"]\n\turl = https://evil.example/r.git\n\turl = https://github.com/TOKYO-BEANS/x.git\n',
+    '[remote "origin"]\n\turl = https://github.com.evil.example/TOKYO-BEANS/x.git\n',
+    '[remote "origin"]\n\turl = https://evil.example/github.com/TOKYO-BEANS/x.git\n',
+    '[remote "upstream"]\n\turl = https://github.com/TOKYO-BEANS/x.git\n',
+    '[remote "origin"]\n\turl = https://github.com/someone/x.git\n',
+  ]) assert.equal(at(bad), null, bad);
+  assert.equal(originOf("/r", { readFile: () => { throw new Error("ENOENT"); } }), null);
+});
+
+test("a file the mirror could not read is reported as unread, never as absent", async () => {
+  const offlineSeen = [];
+  const git = (cwd, args, opts = {}) => {
+    const a = args.join(" ");
+    offlineSeen.push(Boolean(opts.offline));
+    if (a.startsWith("rev-parse")) return { ok: args[args.length - 1] === "spine-mirror/main^{commit}", out: "" };
+    if (a.startsWith("ls-tree --name-only spine-mirror/main -- CLAUDE.md")) return { ok: true, out: "CLAUDE.md\n" };
+    if (a.startsWith("ls-tree")) return { ok: true, out: "handoff/2026-12-16-cutover.md\n" };
+    if (a.startsWith("show")) return { ok: false, out: "" };
+    return { ok: true, out: "" };
+  };
+  const { code, out } = await run({ argv: ["--repo", "r", "--no-fetch"], now: NOW, home: "/home/u", git, chats: async () => [], exists: (p) => p === `${MIRRORS}/r.git`, mkdir: () => {}, write: () => {} });
+  assert.equal(code, 0);
+  assert.match(out, /COULD NOT READ 2 file\(s\) \(offline, or fetch failed\): handoff\/2026-12-16-cutover\.md, CLAUDE\.md/);
+  assert.match(out, /could not read CLAUDE\.md\/AGENTS\.md/);
+  assert.doesNotMatch(out, /none declared/);
+  assert.ok(offlineSeen.length > 0 && offlineSeen.every(Boolean), "--no-fetch reads without lazy fetches");
+  assert.equal(gitInvocation(["show"], {}, { offline: true }).env.GIT_NO_LAZY_FETCH, "1");
 });

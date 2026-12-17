@@ -19,7 +19,7 @@
 // It prints at most 3,800 bytes, under context-mode's 4,096-byte cut, and writes the whole report to
 // ~/.local/share/claude-cookbook/recent/; read that file with Read and offset/limit (never cut).
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,6 +107,7 @@ export function probeFrom(texts) {
 export function renderRepo(s) {
   const out = [`# Recent state: ${s.name} since ${s.since.slice(0, 10)} (ref ${s.ref}${s.fetched ? "" : ", not fetched"})`, ""];
   out.push("Read newest first: these entries and live state, then older docs.", "");
+  if (s.unread?.length) out.push(`- COULD NOT READ ${s.unread.length} file(s) (offline, or fetch failed): ${s.unread.slice(0, 4).join(", ")}. Not the same as absent: run again without --no-fetch.`, "");
   out.push("## Handoff entries, newest first");
   if (!s.handoffs.length) out.push("- none found (HANDOFF.md, handoff/, Notes/Handoff/, docs/handoff/)");
   for (const h of s.handoffs) out.push(`- ${h.date} ${h.recent ? "" : "(older) "}${h.path}: ${oneLine(h.title, 110)}`);
@@ -116,7 +117,8 @@ export function renderRepo(s) {
   else if (!s.chats.length) out.push("- none");
   for (const c of s.chats) out.push(`- ${c.updated.slice(0, 16)} [${c.provider ?? "?"}${c.open ? ", open" : ", settled"}] ${oneLine(c.title, 60)} (${c.id})`);
   out.push("", "## Live probe");
-  if (!s.probe) out.push("- none declared (add a line \"Live probe: `<command>`\" to the repo's CLAUDE.md)");
+  if (s.unread?.some((f) => f === "CLAUDE.md" || f === "AGENTS.md")) out.push("- could not read CLAUDE.md/AGENTS.md (see above)");
+  else if (!s.probe) out.push("- none declared (add a line \"Live probe: `<command>`\" to the repo's CLAUDE.md)");
   else out.push(`- declared, not run by this script: \`${oneLine(s.probe, 200)}\` (read it; run it yourself only if it is a read-only check such as dig or curl -sI)`);
   out.push("", `## Commits on ${s.ref} (${s.commits.length}${s.moreCommits ? "+" : ""}), newest first`);
   if (!s.commits.length) out.push("- none in the window");
@@ -128,12 +130,12 @@ export function renderAll(rows, sinceIso) {
   const out = [`# What happened since ${sinceIso.slice(0, 16)}: per project, commits, chats active in the window by provider, open chats`, ""];
   if (!rows.length) out.push("- nothing in the window");
   for (const r of rows) {
-    const who = Object.entries(r.who).map(([k, v]) => `${k} ${v}`).join(", ");
-    const by = Object.entries(r.chatsBy ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
     if (r.error) {
       out.push(`- ${r.name}: ${r.error}`);
       continue;
     }
+    const who = Object.entries(r.who ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
+    const by = Object.entries(r.chatsBy ?? {}).map(([k, v]) => `${k} ${v}`).join(", ");
     out.push(`- ${r.name}: ${r.commits} commits${who ? ` (${who})` : ""}, chats active ${r.active ?? 0}${by ? ` (${by})` : ""}, ${r.open} open${r.newest ? `, newest handoff ${r.newest}` : ""}`);
   }
   out.push("", "Per repository: node recent-state.mjs --repo <name>");
@@ -157,11 +159,13 @@ export function clipForPrint(text, file, limit = PRINT_LIMIT) {
 // ---------- the I/O around it (injectable for tests) ----------
 const SAFE_GIT = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.ext.allow=never", "-c", "protocol.file.allow=user"];
 // Every git call: the script's own overrides first, no system config, no prompt.
-export function gitInvocation(args, env = process.env) {
-  return { argv: [...SAFE_GIT, ...args], env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1" } };
+// offline: blobs a blobless mirror lacks are not fetched on demand (--no-fetch means no network).
+export function gitInvocation(args, env = process.env, { offline = false } = {}) {
+  const extra = offline ? { GIT_NO_LAZY_FETCH: "1" } : {};
+  return { argv: [...SAFE_GIT, ...args], env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", ...extra } };
 }
-function realGit(cwd, args, timeout = 120_000) {
-  const { argv, env } = gitInvocation(args);
+function realGit(cwd, args, opts = {}, timeout = 120_000) {
+  const { argv, env } = gitInvocation(args, process.env, opts);
   const r = spawnSync("git", argv, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, env });
   return { ok: r.status === 0, out: str(r.stdout) };
 }
@@ -212,23 +216,56 @@ export function projectName(root, home) {
   return [join(home, "work"), join(home, "Desktop")].includes(dirname(d)) ? repoName(basename(d)) : null;
 }
 
-const SOURCE = (name) => `https://github.com/TOKYO-BEANS/${name}.git`;
+const SOURCE = (name, { ssh = false } = {}) => (ssh ? `git@github.com:TOKYO-BEANS/${name}.git` : `https://github.com/TOKYO-BEANS/${name}.git`);
+const ORIGIN = /^(https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)TOKYO-BEANS\/([A-Za-z0-9._-]+?)(\.git)?$/i;
+
+// The origin a checkout claims, read as text from its .git/config (git is never run there). Only a
+// single github.com/TOKYO-BEANS/<name> URL counts: { name, ssh }, else null.
+export function originOf(root, { readFile = (f) => readFileSync(f, "utf8") } = {}) {
+  let text;
+  try {
+    text = readFile(join(root, ".git", "config"));
+  } catch {
+    return null;
+  }
+  const urls = [];
+  let inOrigin = false;
+  for (const raw of str(text).split("\n")) {
+    const line = raw.trim();
+    if (line.startsWith("[")) inOrigin = /^\[remote\s+"origin"\]$/i.test(line);
+    else if (inOrigin) {
+      const m = /^url\s*=\s*(.+)$/i.exec(line);
+      if (m) urls.push(m[1].trim());
+    }
+  }
+  if (urls.length !== 1) return null;
+  const m = ORIGIN.exec(urls[0]);
+  return m ? { name: m[2], ssh: !urls[0].startsWith("https://") } : null;
+}
 
 // The script's own mirror: cloned once (bare, no blobs until read), fetched on each run.
-export function ensureMirror({ name, home, fetch = true, git = realGit, exists = existsSync, mkdir = mkdirSync, source = SOURCE }) {
+export function ensureMirror({ name, home, fetch = true, ssh = false, git = realGit, exists = existsSync, mkdir = mkdirSync, source = SOURCE }) {
   const root = join(home, ".local", "share", "claude-cookbook", "recent", "mirrors");
   const dir = join(root, `${name}.git`);
   if (!exists(dir)) {
     if (!fetch) return { error: "no mirror yet: run once without --no-fetch" };
     mkdir(root, { recursive: true });
-    const c = git(root, ["clone", "-q", "--bare", "--filter=blob:none", "--no-tags", source(name), dir]);
-    return c.ok ? { dir, fetched: true } : { error: `clone of ${source(name)} failed` };
+    const url = source(name, { ssh });
+    const c = git(root, ["clone", "-q", "--bare", "--filter=blob:none", "--no-tags", url, dir]);
+    return c.ok ? { dir, fetched: true } : { error: `clone of ${url} failed` };
   }
   const fetched = fetch ? git(dir, ["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/heads/*"]).ok : false;
   return { dir, fetched };
 }
 
-export function repoState({ dir, name, sinceMs, fetched = false, git = realGit }) {
+export function repoState({ dir, name, sinceMs, fetched = false, offline = false, git: rawGit = realGit }) {
+  const git = (cwd, args) => rawGit(cwd, args, { offline });
+  const unread = [];
+  const show = (ref, path) => {
+    const r = git(dir, ["show", `${ref}:${path}`]);
+    if (!r.ok) unread.push(path);
+    return r.ok ? r.out : "";
+  };
   const ref = REFS.find((r) => git(dir, ["rev-parse", "-q", "--verify", `${r}^{commit}`]).ok) ?? "HEAD";
   const sinceIso = new Date(sinceMs).toISOString();
   const log = git(dir, ["log", `--since=${sinceIso}`, "-n", "31", "--name-only", "--format=\x1e%h%x1f%cs%x1f%an%x1f%s%x1f%(trailers:key=Co-Authored-By,valueonly,separator=%x2C)", ref]).out;
@@ -240,21 +277,22 @@ export function repoState({ dir, name, sinceMs, fetched = false, git = realGit }
     return { path, date };
   });
   const picked = pickHandoffs(files, sinceMs).slice(0, 12).map((f) => {
-    const body = git(dir, ["show", `${ref}:${f.path}`]).out;
+    const body = show(ref, f.path);
     const title = body.split("\n").find((l) => l.trim()) ?? "";
     return { ...f, title: title.replace(/^#+\s*/, "") };
   });
   let topEntry = null;
   let newestElsewhere = null;
   if (listed.includes("HANDOFF.md")) {
-    const body = git(dir, ["show", `${ref}:HANDOFF.md`]).out;
+    const body = show(ref, "HANDOFF.md");
     topEntry = (body.split("\n").find((l) => /^##\s/.test(l)) ?? "").replace(/^#+\s*/, "") || null;
     const topDate = /(\d{1,2} \w+ \d{4}|\d{4}-\d{2}-\d{2})/.exec(topEntry ?? "")?.[1];
     const topMs = topDate ? Date.parse(topDate) : NaN;
     if (picked[0] && Number.isFinite(topMs) && Date.parse(picked[0].date) > topMs) newestElsewhere = picked[0].date;
   }
-  const docs = ["CLAUDE.md", "AGENTS.md"].map((p) => git(dir, ["show", `${ref}:${p}`]).out);
-  return { name, since: sinceIso, ref, fetched, commits: all.slice(0, 30), moreCommits: all.length > 30, handoffs: picked, topEntry, newestElsewhere, probe: probeFrom(docs) };
+  const present = git(dir, ["ls-tree", "--name-only", ref, "--", "CLAUDE.md", "AGENTS.md"]).out.split("\n").filter(Boolean);
+  const docs = present.map((p) => show(ref, p));
+  return { name, since: sinceIso, ref, fetched, unread, commits: all.slice(0, 30), moreCommits: all.length > 30, handoffs: picked, topEntry, newestElsewhere, probe: probeFrom(docs) };
 }
 
 const flag = (argv, name) => {
@@ -262,7 +300,7 @@ const flag = (argv, name) => {
   return at >= 0 && at + 1 < argv.length ? argv[at + 1] : undefined;
 };
 
-export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, source = SOURCE }) {
+export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, source = SOURCE, readFile = (f) => readFileSync(f, "utf8") }) {
   const sinceMs = sinceFrom({ days: flag(argv, "--days"), since: flag(argv, "--since"), now });
   const fetch = !argv.includes("--no-fetch");
   const outDir = join(home, ".local", "share", "claude-cookbook", "recent");
@@ -287,12 +325,18 @@ export async function run({ argv, now = Date.now(), home = homedir(), git = real
     const rows = [];
     for (const [n, list] of byName) {
       const project = list[0].project || n;
-      const m = ensureMirror({ name: n, home, fetch, git, exists, mkdir, source });
+      if (!exists(join(list[0].root, ".git"))) continue; // a folder that is no repository (the Inbox)
+      const origin = originOf(list[0].root, { readFile });
+      if (!origin || origin.name.toLowerCase() !== n.toLowerCase()) {
+        rows.push({ name: project, error: `not read: its origin is not github.com/TOKYO-BEANS/${n}` });
+        continue;
+      }
+      const m = ensureMirror({ name: n, home, fetch, ssh: origin.ssh, git, exists, mkdir, source });
       if (m.error) {
         rows.push({ name: project, error: `not read: ${m.error}` });
         continue;
       }
-      const s = repoState({ dir: m.dir, name: n, sinceMs, fetched: m.fetched, git });
+      const s = repoState({ dir: m.dir, name: n, sinceMs, fetched: m.fetched, offline: !fetch, git });
       const open = list.filter((t) => t.open).length;
       const active = list.filter((t) => Date.parse(t.updated) >= sinceMs);
       if (!s.commits.length && !open && !active.length) continue;
@@ -307,9 +351,12 @@ export async function run({ argv, now = Date.now(), home = homedir(), git = real
   } else {
     const n = repoName(flag(argv, "--repo"));
     if (!n) return { code: 2, out: "Usage: recent-state.mjs --repo <TOKYO-BEANS/name | name> | --all [--days N | --since ISO] [--no-fetch]" };
-    const m = ensureMirror({ name: n, home, fetch, git, exists, mkdir, source });
+    const checkout = [join(home, "work", n), join(home, "Desktop", n)].find((d) => exists(join(d, ".git")));
+    const origin = checkout ? originOf(checkout, { readFile }) : null;
+    if (checkout && (!origin || origin.name.toLowerCase() !== n.toLowerCase())) return { code: 1, out: `${n}: not read, the checkout ${checkout} has no single github.com/TOKYO-BEANS/${n} origin.` };
+    const m = ensureMirror({ name: n, home, fetch, ssh: Boolean(origin?.ssh), git, exists, mkdir, source });
     if (m.error) return { code: 1, out: `${n}: not read, ${m.error}.` };
-    const s = repoState({ dir: m.dir, name: n, sinceMs, fetched: m.fetched, git });
+    const s = repoState({ dir: m.dir, name: n, sinceMs, fetched: m.fetched, offline: !fetch, git });
     try {
       s.chats = (await chats(home))
         .filter((c) => projectName(c.root, home) === n && (c.open || Date.parse(c.updated) >= sinceMs))
