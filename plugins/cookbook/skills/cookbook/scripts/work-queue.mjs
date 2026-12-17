@@ -8,7 +8,7 @@
 //   status   [--file <path>] [--json]
 //   next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex]
 //            [--repo-dir <dir>] [--work-root <dir>] [--base-ref <ref>]
-//            [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]
+//            [--board-json <path>] [--budget-json <path>] [--spine-claims] [--spine-claims-json <path>] [--now <iso-or-ms>] [--json]
 //   mark     <id> <status> [--file <path>] [--note "..."] [--clear-note] [--json]
 //   add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text>
 //            [--files <p,q>] [--depends-on <id1,id2>] [--status ready]
@@ -31,6 +31,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeReadRegularFileNoFollow, writeFileAtomic } from "./lib/atomic-io.mjs";
@@ -2019,6 +2020,8 @@ export function pickNextSlice({
   boardClaims = [],
   staleBoardClaims = [],
   boardWarning = null,
+  spineClaims = [],
+  spineClaimsWarning = null,
   budget,
   nowMs = Date.now(),
   queueFile,
@@ -2048,6 +2051,8 @@ export function pickNextSlice({
   const activeLanesSource = activeLanes !== null ? "flag" : "board";
   const itemById = new Map(queue.items.map((item) => [item.id, item]));
 
+  // A Change can hold many symbols without representing another working lane.
+  const normalizedSpineClaims = normalizeSpineOverlapClaims(spineClaims);
   const base = {
     maxLanes,
     activeLanes: computedActiveLanes,
@@ -2056,6 +2061,8 @@ export function pickNextSlice({
     waitingBoardClaims: boardClaims.filter((claim) => claimState(claim) === "waiting").length,
     ignoredStaleBoardClaims: staleBoardClaims.length,
     ...(boardWarning ? { boardWarning } : {}),
+    ...(normalizedSpineClaims.length ? { activeSpineClaims: normalizedSpineClaims.length } : {}),
+    ...(spineClaimsWarning ? { spineClaimsWarning } : {}),
     budget: {
       source: budget.source,
       claudeAvailable: budget.claude.available,
@@ -2088,7 +2095,7 @@ export function pickNextSlice({
   const wakeCandidates = []; // every reset that could unblock a slice, kept apart so a stale one cannot hide a future one
 
   const inProgressClaims = inProgressAsSyntheticClaims(queue);
-  const allOverlapClaims = [...boardClaims, ...inProgressClaims];
+  const allOverlapClaims = [...boardClaims, ...inProgressClaims, ...normalizedSpineClaims];
 
   for (const item of sortByPriority(queue.items)) {
     if (item.status !== "ready") continue;
@@ -2263,10 +2270,10 @@ export function addItem(queue, rawItem) {
   return { queue: nextQueue, item: nextItem };
 }
 
-// --- Live helpers (board.mjs & model-budget.mjs) ---
+// --- Live helpers (board.mjs, model-budget.mjs and Spine) ---
 
-function runNodeScript(scriptPath, args, { timeoutMs = 25_000, env } = {}) {
-  const res = spawnSync(process.execPath, [scriptPath, ...args], {
+function runNodeScript(scriptPath, args, { timeoutMs = 25_000, env, spawnFn = spawnSync } = {}) {
+  const res = spawnFn(process.execPath, [scriptPath, ...args], {
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
     encoding: "utf8",
@@ -2280,6 +2287,82 @@ function runNodeScript(scriptPath, args, { timeoutMs = 25_000, env } = {}) {
     stderr: typeof res.stderr === "string" ? res.stderr : "",
     error: res.error ? res.error.message : null,
   };
+}
+
+function spineClaimRows(raw) {
+  return Array.isArray(raw) ? raw : Array.isArray(raw?.claims) ? raw.claims : null;
+}
+
+// Accept both symbol rows and the board-shaped claims returned by the live loader.
+export function normalizeSpineOverlapClaims(rawClaims) {
+  const claims = [];
+  const groups = new Map();
+  for (const row of spineClaimRows(rawClaims) ?? []) {
+    if (!isPlainObject(row) || row.releasedAt != null) continue;
+    const repo = typeof row.repo === "string" ? row.repo.trim() : "";
+    if (!repo) continue;
+    const defaults = {
+      repo, machine: "spine", areas: [], what: "Spine active symbol claim",
+      eta: "", waiting: "", state: "working", stale: false,
+    };
+    if (Array.isArray(row.files)) {
+      const files = [...new Set(row.files.map(normalizeFilePath).filter(Boolean))];
+      if (!files.length) continue;
+      claims.push({
+        ...defaults,
+        chat: (typeof row.chat === "string" && row.chat.trim()) || "spine-claim",
+        machine: typeof row.machine === "string" ? row.machine : defaults.machine,
+        areas: Array.isArray(row.areas) ? row.areas.map(normalizeTag).filter(Boolean) : [],
+        what: typeof row.what === "string" ? row.what : defaults.what,
+        files,
+      });
+      continue;
+    }
+    const file = normalizeFilePath(row.file);
+    if (!file) continue;
+    const changeId = (typeof row.changeId === "string" && row.changeId.trim()) || "unknown";
+    const key = JSON.stringify([normalizeRepo(repo), changeId]);
+    if (!groups.has(key)) {
+      const actor = typeof row.actor === "string" ? row.actor.trim() : "";
+      const chat = `spine-claim:${changeId}${actor ? `(${actor})` : ""}`;
+      groups.set(key, { ...defaults, chat, files: new Set() });
+    }
+    groups.get(key).files.add(file);
+  }
+  for (const group of groups.values()) claims.push({ ...group, files: [...group.files] });
+  return claims;
+}
+
+// Only look in known local installs, never in the queue's checkout or on PATH.
+function installedSpineCli() {
+  const home = homedir();
+  return [
+    join(home, ".local", "share", "spine", "shadow-main"),
+    join(home, "work", "spine"),
+    join(home, "Desktop", "spine"),
+  ].map((root) => join(root, "bin", "spine.mjs")).find(existsSync);
+}
+
+export function loadSpineActiveClaims({ spineCliPath, spawnFn = spawnSync, env = process.env } = {}) {
+  // Avoid copying potentially sensitive subprocess output into a queue report.
+  const failed = (reason) => ({ ok: false, claims: [], warning: `spine claims list ${reason}` });
+  try {
+    const cli = spineCliPath ?? installedSpineCli();
+    if (!cli || !statSync(cli, { throwIfNoEntry: false })?.isFile()) return failed("unavailable (CLI missing)");
+    const res = runNodeScript(cli, ["claims", "list", "--active", "--limit", "1000"], {
+      timeoutMs: 10_000, spawnFn, env,
+    });
+    if (res.error || res.status === null) return failed("failed to start or timed out");
+    if (res.status !== 0) return failed(`exited ${res.status}`);
+    if (!res.stdout.trim()) return failed("returned empty output");
+    const parsed = JSON.parse(res.stdout);
+    const rows = spineClaimRows(parsed);
+    if (!rows) return failed("returned an invalid claims response");
+    const warning = parsed.total > rows.length ? "spine claims list returned only part of the active claims" : null;
+    return { ok: true, claims: normalizeSpineOverlapClaims(rows), warning };
+  } catch (err) {
+    return failed(err instanceof SyntaxError ? "returned invalid JSON" : "unavailable");
+  }
 }
 
 export function loadLiveBoard(
@@ -2335,7 +2418,9 @@ const USAGE = [
   "Usage:",
   "  work-queue.mjs validate [--file <path>] [--json]",
   "  work-queue.mjs status   [--file <path>] [--json]",
-  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex] [--repo-dir <dir>] [--work-root <dir>] [--base-ref <ref>] [--board-json <path>] [--budget-json <path>] [--now <iso-or-ms>] [--json]",
+  "  work-queue.mjs next     [--file <path>] [--max-lanes 4] [--active-lanes N] [--caller auto|claude|gemini|codex] [--repo-dir <dir>] [--work-root <dir>] [--base-ref <ref>] [--board-json <path>] [--budget-json <path>] [--spine-claims] [--spine-claims-json <path>] [--now <iso-or-ms>] [--json]",
+  "    --spine-claims or SPINE_WORK_QUEUE_CLAIMS=1 checks live symbol claims when available.",
+  "    --spine-claims-json replaces the live lookup with a JSON array or { claims: [...] }.",
   "  work-queue.mjs mark     <id> <status> [--file <path>] [--note \"...\"] [--clear-note] [--json]",
   "  work-queue.mjs add      --id <id> --title <title> --repo <owner/name> --areas <a,b> --brief <text> [--files <p,q>] [--depends-on <ids>] [--status ready] [--preferred-teammate auto] [--target-machine spine] [--priority <N>] [--note \"...\"] [--init] [--file <path>] [--json]",
 ].join("\n");
@@ -2343,7 +2428,7 @@ const USAGE = [
 function parseCliArgs(argv) {
   const positionals = [];
   const flags = Object.create(null);
-  const BOOL_FLAGS = new Set(["json", "help", "clear-note", "init"]);
+  const BOOL_FLAGS = new Set(["json", "help", "clear-note", "init", "spine-claims"]);
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "-h" || token === "--help") {
@@ -2421,6 +2506,8 @@ export function formatNextText(result) {
     `Action: ${result.action} (activeLanes=${result.activeLanes}/${result.maxLanes} via ${result.activeLanesSource}, boardClaims=${result.activeBoardClaims}, waiting=${result.waitingBoardClaims ?? 0})`,
     `Reason: ${result.reason}`,
   ];
+  if (result.activeSpineClaims) lines.push(`activeSpineClaims=${result.activeSpineClaims}`);
+  if (result.spineClaimsWarning) lines.push(`Warning: ${result.spineClaimsWarning}`);
   if (result.boardWarning) lines.push(`Warning: ${result.boardWarning}`);
   if (result.action === "launch" && result.item && result.teammate) {
     lines.push(`Slice: ${result.item.id} — ${result.item.title}`);
@@ -2472,6 +2559,8 @@ const SUBCOMMAND_FLAGS = Object.freeze({
     "base-ref",
     "board-json",
     "budget-json",
+    "spine-claims",
+    "spine-claims-json",
     "now",
     "json",
     "help",
@@ -2528,6 +2617,8 @@ export function runCli(
     cwd = process.cwd(),
     boardScript = DEFAULT_BOARD_SCRIPT,
     budgetScript = DEFAULT_BUDGET_SCRIPT,
+    spineCliPath,
+    env = process.env,
     runScript = runNodeScript,
     spawnFn = spawnSync,
   } = {},
@@ -2644,7 +2735,7 @@ export function runCli(
         boardClaims = norm.active;
         staleBoardClaims = norm.stale;
       } else {
-        const live = loadLiveBoard(boardScript, runScript, process.env, { nowMs: now });
+        const live = loadLiveBoard(boardScript, runScript, env, { nowMs: now });
         boardClaims = live.active;
         staleBoardClaims = live.stale;
         boardWarning = live.warning;
@@ -2659,6 +2750,18 @@ export function runCli(
         budget = loadLiveBudget(budgetScript, runScript);
       }
 
+      let spineClaims = [];
+      let spineClaimsWarning = null;
+      if (flags["spine-claims-json"] !== undefined) {
+        const path = resolve(cwd, parseNonEmptyPathFlag(flags["spine-claims-json"], "spine-claims-json"));
+        spineClaims = spineClaimRows(loadJsonFile(path, "Spine claims JSON"));
+        if (!spineClaims) throw new Error("Spine claims JSON must be an array or an object with a claims array");
+      } else if (flags["spine-claims"] || env.SPINE_WORK_QUEUE_CLAIMS === "1") {
+        const live = loadSpineActiveClaims({ spineCliPath, spawnFn, env });
+        spineClaims = live.claims;
+        spineClaimsWarning = live.warning;
+      }
+
       const relQueueFile = resolveRepoRelativeQueueFile(filePath, cwd);
       const result = pickNextSlice({
         queue,
@@ -2667,6 +2770,8 @@ export function runCli(
         boardClaims,
         staleBoardClaims,
         boardWarning,
+        spineClaims,
+        spineClaimsWarning,
         budget,
         nowMs: now,
         caller,

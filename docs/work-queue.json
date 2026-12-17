@@ -295,11 +295,11 @@
         "plugins/cookbook/skills/cookbook/recipes/work-queue.md"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Keep universal plugins/cookbook/skills/cookbook/scripts/work-queue.mjs in sync with Spine active symbol-claims overlap checking: add normalizeSpineOverlapClaims(rawClaims) and fail-open loadSpineActiveClaims({ spineCliPath, spawnFn, env }) (invoking spine claims list --active --limit 1000 only when the Spine CLI exists, never blocking when offline/absent), accept optional --spine-claims-json <path> on next for deterministic fixture testing, include normalized active Spine symbol claims in pickNextSlice overlap checks alongside board.mjs and in-progress claims, expose activeSpineClaims and spineClaimsWarning when applicable, add unit tests in scripts/work-queue.test.mjs, and update recipes/work-queue.md if needed within its byte budget (verify node scripts/check.mjs --room).",
       "priority": 20,
-      "note": "Queued by 17 Dec 2026 daily cross-repo harvest scan."
+      "note": "Added opt-in Spine symbol overlap checks and deterministic --spine-claims-json fixtures. Claims skip conflicting files without consuming lanes. Live lookup failures warn and allow refill."
     }
   ]
 }

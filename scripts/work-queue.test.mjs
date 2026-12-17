@@ -42,9 +42,11 @@ import {
   loadJsonFile,
   loadLiveBoard,
   loadLiveBudget,
+  loadSpineActiveClaims,
   markItem,
   normalizeBoardClaims,
   normalizeRepo,
+  normalizeSpineOverlapClaims,
   parseBoardLookOutput,
   parseClaimWakeAtMs,
   parseSliceAreaTag,
@@ -3233,5 +3235,151 @@ describe("work-queue.mjs canonical baseRef resolution, workspaceStrategy, and la
       assert.equal(runCli(["status", "--file", queuePath, "--base-ref", "origin/main"], { cwd: dir }).code, 1);
       assert.equal(runCli(["validate", "--file", queuePath, "--work-root", dir], { cwd: dir }).code, 1);
     });
+  });
+});
+
+describe("work-queue.mjs optional Spine symbol claims", () => {
+  const { repo } = makeItem();
+  const claim = { repo, changeId: "chg_1", actor: "agent-a", file: "scripts/sample.mjs", releasedAt: null };
+  const rawBudget = { source: "live", decision: { model: "opus", claude: { model: "opus", available: true } } };
+  const budget = interpretBudget(rawBudget);
+
+  it("groups symbols by normalized repo and Change, deduplicates paths and ignores released or unusable rows", () => {
+    const claims = normalizeSpineOverlapClaims({ claims: [
+      claim,
+      { ...claim, repo: repo.toLowerCase(), file: "./scripts\\sample.mjs", symbol: "second" },
+      { ...claim, file: "lib/shared.mjs" },
+      { ...claim, changeId: "chg_2" },
+      { ...claim, repo: "example/other" },
+      { ...claim, file: "old", releasedAt: "2026-12-16T00:00:00Z" },
+      { repo, files: ["old"], releasedAt: 0 },
+      null, {}, { repo, file: 4 }, { file: "no-repo" }, { repo, files: [] },
+    ] });
+    assert.equal(claims.length, 3);
+    assert.equal(claims[0].chat, "spine-claim:chg_1(agent-a)");
+    assert.deepEqual(claims[0].files, ["scripts/sample.mjs", "lib/shared.mjs"]);
+    assert.equal(claims[1].chat, "spine-claim:chg_2(agent-a)");
+    assert.equal(claims[2].repo, "example/other");
+    assert.deepEqual(normalizeSpineOverlapClaims(claims), claims);
+    assert.deepEqual(normalizeSpineOverlapClaims(null), []);
+  });
+
+  it("combines all three overlap sources without consuming lanes or blocking other repos and shared queues", () => {
+    const queue = makeQueue([
+      makeItem({ id: "busy", status: "in-progress", areas: ["busy"], ownedFiles: [] }),
+      makeItem({ id: "board", areas: ["held"], ownedFiles: [] }),
+      makeItem({ id: "queued", areas: ["busy/part"], ownedFiles: [] }),
+      makeItem({ id: "symbol", ownedFiles: ["scripts"] }),
+      makeItem({ id: "free", ownedFiles: ["docs/work-queue.json", "other"] }),
+    ]);
+    const result = pickNextSlice({
+      queue, budget, baseRef: "origin/main",
+      boardClaims: [{ chat: "on-board", repo, areas: ["held"] }],
+      spineClaims: [claim, { ...claim, file: "docs/work-queue.json" }, { repo: "example/other", file: "other" }],
+    });
+    assert.equal(result.action, "launch");
+    assert.equal(result.item.id, "free");
+    assert.equal(result.activeLanes, 2);
+    assert.equal(result.activeBoardClaims, 1);
+    assert.equal(result.activeSpineClaims, 2);
+    assert.deepEqual(result.skipped.map((s) => s.id), ["board", "queued", "symbol"]);
+    assert.match(result.skipped[2].reason, /spine-claim:chg_1\(agent-a\).*file:scripts\/sample.mjs/);
+    assert.match(formatNextText(result), /activeSpineClaims=2/);
+  });
+
+  it("does not spawn for a missing CLI or a directory and fails open on process and response errors", () => {
+    withTempDir((dir) => {
+      let calls = 0;
+      for (const spineCliPath of [dir, join(dir, "absent.mjs")]) {
+        const res = loadSpineActiveClaims({ spineCliPath, spawnFn: () => { calls++; } });
+        assert.equal(res.ok, false);
+        assert.deepEqual(res.claims, []);
+        assert.ok(res.warning);
+      }
+      assert.equal(calls, 0);
+    });
+    for (const spawnFn of [
+      () => { throw new Error("offline"); },
+      () => ({ error: new Error("timeout") }),
+      () => ({ status: null, signal: "SIGTERM" }),
+      () => ({ status: 1, stderr: "private diagnostic" }),
+      ...["", "private diagnostic", '{"error":"private diagnostic"}'].map((stdout) => () => ({ status: 0, stdout })),
+    ]) {
+      const res = loadSpineActiveClaims({ spineCliPath: WORK_QUEUE_SCRIPT, spawnFn });
+      assert.equal(res.ok, false);
+      assert.deepEqual(res.claims, []);
+      assert.match(res.warning, /spine claims list/i);
+      assert.doesNotMatch(res.warning, /private diagnostic/);
+    }
+  });
+
+  it("reports partial coverage without dropping the returned claims", () => {
+    const res = loadSpineActiveClaims({
+      spineCliPath: WORK_QUEUE_SCRIPT,
+      spawnFn: () => ({ status: 0, stdout: JSON.stringify({ claims: [claim], total: 2 }) }),
+    });
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.claims[0].files, [claim.file]);
+    assert.match(res.warning, /only part/);
+  });
+
+  it("opts in by flag or environment, bounds the CLI call, and lets fixtures override both", () => {
+    withTempDir((cwd) => {
+      writeJsonAtomic(join(cwd, "queue.json"), makeQueue());
+      writeJsonAtomic(join(cwd, "budget.json"), rawBudget);
+      writeJsonAtomic(join(cwd, "board.json"), []);
+      const args = ["next", "--file", "queue.json", "--budget-json", "budget.json", "--board-json", "board.json",
+        "--base-ref", "origin/main", "--json"];
+      const calls = [];
+      const deps = {
+        cwd, env: {}, spineCliPath: WORK_QUEUE_SCRIPT,
+        spawnFn: (...params) => {
+          calls.push(params);
+          return { status: 0, stdout: JSON.stringify({ claims: [claim] }) };
+        },
+      };
+      const run = (...extra) => {
+        const res = runCli([...args, ...extra], deps);
+        assert.equal(res.code, 0, res.out);
+        return JSON.parse(res.out);
+      };
+      const off = run();
+      assert.equal(off.action, "launch");
+      assert.equal(off.activeSpineClaims, undefined);
+      assert.equal(off.spineClaimsWarning, undefined);
+      assert.equal(calls.length, 0);
+      assert.equal(run("--spine-claims").action, "idle");
+      deps.env = { SPINE_WORK_QUEUE_CLAIMS: "1" };
+      assert.equal(run().activeSpineClaims, 1);
+      const [node, argv, options] = calls[1];
+      assert.equal(node, process.execPath);
+      assert.deepEqual(argv, [WORK_QUEUE_SCRIPT, "claims", "list", "--active", "--limit", "1000"]);
+      assert.equal(options.env, deps.env);
+      assert.equal(options.shell, false);
+      assert.ok(options.timeout > 0 && options.timeout <= 10000);
+
+      const fixture = join(cwd, "claims.json");
+      writeJsonAtomic(fixture, []);
+      assert.equal(run("--spine-claims", "--spine-claims-json", "claims.json").action, "launch");
+      writeJsonAtomic(fixture, { claims: [{ repo, files: ["scripts/**"], chat: "fixture" }] });
+      const result = run("--spine-claims-json=claims.json");
+      assert.equal(result.action, "idle");
+      assert.match(result.skipped[0].reason, /fixture/);
+      assert.equal(result.activeLanes, 0);
+      writeJsonAtomic(fixture, {});
+      for (const path of ["", "missing.json", "claims.json"]) {
+        assert.equal(runCli([...args, "--spine-claims-json", path], deps).code, 1);
+      }
+      assert.equal(calls.length, 2);
+      deps.spawnFn = () => ({ status: 1 });
+      const offline = run();
+      assert.equal(offline.action, "launch");
+      assert.match(offline.spineClaimsWarning, /exited 1/);
+      assert.match(formatNextText(offline), /Warning: spine claims list exited 1/);
+    });
+    for (const cmd of ["mark", "validate", "status", "add"]) {
+      assert.match(runCli([cmd, "--spine-claims-json", "x"]).out, /unknown flag/);
+      assert.match(runCli([cmd, "--spine-claims"]).out, /unknown flag/);
+    }
   });
 });
