@@ -1044,7 +1044,7 @@ describe("fast-check property invariants", () => {
   });
 
   test("12. limited-failover drain sweep: never stuck on a drained pool, never into one, never below flagship-high or out of scope", () => {
-    const cov = { moved: 0, continued: 0, midTurn: 0, waited: 0, outOfScopeClaude: 0, pinnedConfigureOnly: 0 };
+    const cov = { moved: 0, continued: 0, midTurn: 0, waited: 0, outOfScopeClaude: 0, pinnedConfigureOnly: 0, snoozedConfigureOnly: 0, snoozedPastReset: 0 };
     const PROVS = ["claudeAgent", "antigravity", "codex"];
     const arb = fc.record({
       provider: fc.constantFrom(...PROVS),
@@ -1054,6 +1054,7 @@ describe("fast-check property invariants", () => {
       claudeOnlyText: fc.boolean(),
       noCodexText: fc.boolean(),
       pinned: fc.boolean(),
+      snooze: fc.constantFrom("none", "short", "long"),
       fit: fc.constantFrom("standard", "hard", "neon", "astra"),
     });
     const modelFor = { claudeAgent: DEFAULT_MODELS.opus, antigravity: DEFAULT_MODELS.gemini, codex: DEFAULT_MODELS.codex };
@@ -1071,6 +1072,7 @@ describe("fast-check property invariants", () => {
           modelSelection: { instanceId: x.provider, model: sel.model, options: Object.entries(sel.options).map(([id, value]) => ({ id, value })) },
           worktreePath: "/home/agent/.t3/worktrees/example/wt-1",
           pinnedAt: x.pinned ? new Date(BASE_NOW - HOUR).toISOString() : null,
+          snoozedUntil: x.snooze === "none" ? null : new Date(BASE_NOW + (x.snooze === "short" ? 0.25 : 3) * HOUR).toISOString(),
           activeRunId: x.state === "running" ? "run:prop:2" : null,
           pendingRequestCount: 0,
         };
@@ -1106,7 +1108,12 @@ describe("fast-check property invariants", () => {
         };
         const tick = planTick({ snapshot, budget, state: emptyState(), nowMs: BASE_NOW, minAgeMs: 0 });
         const scope = classifyThreadScope({ repoSlug: x.repo || null, worktreePath: thread.worktreePath, title: thread.title, firstUserMessage: msg });
-        const pressured = (p) => tick.pools[p]?.near === true;
+        // Expected pressure from the generated inputs alone: the budget reading, plus this tick's own evidence
+        // (a quota failure, or a quota notice that ended the turn, on the thread's provider).
+        const pressured = (p) =>
+          (p === "claudeAgent" ? x.pools.claudeAgent === "near" : x.pools[p] !== "ok") || (p === x.provider && (x.state === "failedLimit" || x.state === "quotaNotice"));
+        for (const p of PROVS) assert.equal(tick.pools[p]?.near === true, pressured(p), `pool pressure for ${p} (${JSON.stringify(x)})`);
+        const snoozedMs = thread.snoozedUntil ? Date.parse(thread.snoozedUntil) : null;
 
         for (const a of tick.actions) {
           assert.ok(isAllowedFlagshipTarget(a.target), "never below flagship-high");
@@ -1122,13 +1129,20 @@ describe("fast-check property invariants", () => {
             assert.equal(a.kind, "configure", "pinned threads are never messaged by the sweep");
             cov.pinnedConfigureOnly += 1;
           }
+          if (snoozedMs !== null) {
+            assert.equal(a.source, "sweep", "a snoozed thread is never failed over reactively");
+            assert.equal(a.kind, "configure", "snoozed threads are never messaged by the sweep");
+            cov.snoozedConfigureOnly += 1;
+          }
         }
 
         if (x.state === "running") {
           assert.equal(tick.actions.length, 0, "a running turn is never switched from outside");
           if (pressured(x.provider)) {
-            assert.equal(tick.skipped[0]?.code, "busy_on_drained");
-            cov.midTurn += 1;
+            const resetAtMs = tick.pools[x.provider].resetAtMs;
+            const pastReset = snoozedMs !== null && resetAtMs !== null && snoozedMs >= resetAtMs;
+            assert.equal(tick.skipped.at(-1)?.code, pastReset ? "snoozed_past_reset" : "busy_on_drained");
+            if (!pastReset) cov.midTurn += 1;
           }
           return;
         }
@@ -1137,6 +1151,13 @@ describe("fast-check property invariants", () => {
           p !== x.provider && !pressured(p) && (p === "claudeAgent" || (p === "antigravity" && scope.allowGemini) || (p === "codex" && scope.allowCodex));
         const anyRoom = PROVS.some(roomFor);
         if (pressured(x.provider)) {
+          const resetAtMs = tick.pools[x.provider].resetAtMs;
+          if (snoozedMs !== null && resetAtMs !== null && snoozedMs >= resetAtMs) {
+            assert.equal(tick.actions.length, 0, "snoozed past the pool's reset: left in place");
+            assert.equal(tick.skipped.at(-1)?.code, "snoozed_past_reset");
+            cov.snoozedPastReset += 1;
+            return;
+          }
           if (anyRoom) {
             assert.equal(tick.actions.length, 1, `idle thread on a pressured pool must move (${JSON.stringify(x)})`);
             if (tick.actions[0].kind === "continue") cov.continued += 1;

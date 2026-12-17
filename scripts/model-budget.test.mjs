@@ -1926,3 +1926,33 @@ test("3-provider Codex GPT-6.3 Astra: parseCodex, codexStatus, resolveModels, de
   assert.equal(rStale.codex, null);
 });
 });
+
+test("Gemini/Codex nearly spent: 95% boundary on either window, reset time kept, expired window ignored, routing avoids it", () => {
+  const reading = (s, w, { sReset = NOW + 2 * HOUR, wReset = NOW + 40 * HOUR } = {}) => ({ session: { used: s, resetsAt: sReset }, week: { used: w, resetsAt: wReset } });
+  for (const status of [geminiStatus, codexStatus]) {
+    for (const [s, w] of [[94, 10], [10, 94], [94.9, 94.9]]) assert.equal(status(reading(s, w), NOW).available, true, `${s}/${w} has room`);
+    for (const [s, w] of [[95, 10], [10, 95], [98, 10], [10, 98]]) {
+      const st = status(reading(s, w), NOW);
+      assert.deepEqual([st.available, st.drained, st.near, st.target], [false, false, true, null], `${s}/${w} is nearly spent`);
+    }
+    // The reset of the nearly spent window is reported (the watcher keeps snoozed threads past it in place).
+    assert.equal(status(reading(96, 10), NOW).wait.until, NOW + 2 * HOUR);
+    assert.equal(status(reading(10, 96), NOW).wait.until, NOW + 40 * HOUR);
+    assert.equal(status(reading(96, 96), NOW).wait.until, NOW + 40 * HOUR, "both near: the later reset");
+    // A window whose reset already passed is not pressure.
+    assert.equal(status(reading(98, 10, { sReset: NOW - 1000 }), NOW).available, true);
+    assert.equal(status(reading(10, 98, { wReset: NOW - 1000 }), NOW).available, true);
+    assert.equal(status(reading(99, 10), NOW).drained, true, "99% is spent, not near");
+  }
+  // Routing: a nearly spent Gemini never gets new work, whichever fit.
+  const gemNear = reading(10, 96);
+  for (const fit of FITS) {
+    const d = decide(usage({ week: 30, fable: 30 }), NOW, { gemini: gemNear, fit });
+    assert.notEqual(d.model, "gemini", fit);
+    assert.equal(d.gemini.near, true, fit);
+    if (d.target) assert.doesNotMatch(d.target.model, /^gemini-/, fit);
+  }
+  // Claude spent and Gemini only nearly spent: wait, never start on Gemini.
+  const spent = decide(usage({ week: 99, fable: 100 }), NOW, { gemini: gemNear });
+  assert.notEqual(spent.model, "gemini");
+});

@@ -46,18 +46,29 @@ Replay score (`node scripts/limited-failover-replay.mjs`, 14 sanitized cases inc
 
 ## What changed
 
-- `scripts/limited-failover/core.mjs`: proactive drain sweep (`planDrainSweep`, `planTick`, `poolPressure`): idle top-level threads on a pool at `>=95%` (or one that failed a turn on a limit) switch in place before their next turn; turns that ended on a quota notice or ran empty get a continuation; pinned and snoozed threads are only reconfigured; targets must have room in every window (Gemini/Codex `near`, Claude `claudeNear`); limit failures anywhere in a thread's recent turns mark the pool; Gemini quota text detected; failure age 15 s -> 5 s.
-- `scripts/limited-failover/limited-failover.mjs`: reads latest-turn facts for threads on pressured pools, ignores stale queued turns behind newer ended ones, times empty turns from their start, adds Claude pressure, configure-only moves, `pools` in `--json`, `kind` in the log.
-- `limited-failover.timer`: every 30 s (was 1 min).
-- `model-budget.mjs`: Gemini/Codex window `>=95%` = nearly spent (`near: true`, `available: false`), so `byFit`, Inbox launches and work-queue dispatches no longer start work on a pool about to run dry.
-- New recipe `recipes/drain-watcher.md`; `recipes/model-budget.md` links it.
+- `plugins/cookbook/skills/cookbook/scripts/limited-failover/core.mjs`: proactive drain sweep (`planDrainSweep`, `planTick`, `poolPressure`): idle top-level threads on a pool at `>=95%` (or one that failed a turn on a limit) switch in place before their next turn; turns that ended on a quota notice or ran empty get a continuation; pinned and snoozed threads are only reconfigured; targets must have room in every window (Gemini/Codex `near`, Claude `claudeNear`); limit failures anywhere in a thread's recent turns mark the pool; Gemini quota text detected; failure age 15 s -> 5 s.
+- `plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.mjs`: reads latest-turn facts for threads on pressured pools, ignores stale queued turns behind newer ended ones, times empty turns from their start, adds Claude pressure, configure-only moves, `pools` in `--json`, `kind` in the log.
+- `plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.timer`: every 30 s (was 1 min).
+- `plugins/cookbook/skills/cookbook/scripts/model-budget.mjs`: Gemini/Codex window `>=95%` = nearly spent (`near: true`, `available: false`), so `byFit`, Inbox launches and work-queue dispatches no longer start work on a pool about to run dry.
+- New recipe `plugins/cookbook/skills/cookbook/recipes/drain-watcher.md`; `recipes/model-budget.md` links it.
 - Tests: `scripts/limited-failover-replay.test.mjs` + harness `scripts/limited-failover-replay.mjs` + fixture `scripts/fixtures/limited-failover-2026-12-17-replay.json`; fast-check property 12 in `scripts/property-invariants.test.mjs` (never stuck idle on a pressured pool while a pool has room, never into a pressured pool, never below flagship-high, never out of scope, never messages pinned threads, never touches a running turn).
+
+### Follow-up Change: AI review findings on `chg_6d5c26ff6c90` (7 medium, 4 low; all fixed)
+
+- `rev_5dbaac2d296d`: only pool-wide evidence marks a pool spent (quota class, quota code, quota text); a bare `rate_limit_exceeded` throttle or T3's `limitRecovery` flag moves that thread alone (`poolWide` on the detection result).
+- `rev_2685166c0847`: a completed turn that ended on a quota notice marks its pool spent for 30 minutes (`quotaNoticeLimits`), so the rest of that pool's idle threads move before the budget reading catches up; the reader now reads recent turns on every pool for this.
+- `rev_738f17694bae`: a failed or blocked sweep move is recorded per thread; after 3 in the 4-hour window the thread is left alone (`sweep_backoff`), so no retry every 30 s.
+- `rev_970979474d74`: when the switch took but the continuation send failed, the move is logged with its undo command and the send is retried on later ticks (up to 3 times, within 1 hour, only while nothing else ran on the thread), without a second switch.
+- `rev_ab89eb7f3957`, `rev_02c7c0cdbbe9`, `rev_7412459d2232`: tests for the "has an active turn" refusal at exit 0, configure-only never sending, the 94/95/98% boundaries on both windows, expired windows and routing; property 12 now takes pool pressure from its generated inputs and also checks it against `tick.pools`.
+- Low: full paths here (`rev_3aaf37733f37`); a pool first seen spent this tick waits one tick for its turn facts and repo origin (`newly_pressured`, `rev_2ee0cb3cd3cc`); a nearly spent Gemini/Codex window now reports its reset time (`rev_3daeef41fe59`); property 12 generates snoozed threads (`rev_3f2adc744fee`).
 
 ## Verification
 
 - Live dry-run against Spine's `statev2.sqlite` (19:57 UTC): 0 actions, 1 skip (`snoozed_past_reset`, the WeCare-Wix thread); pools: Gemini and Codex drained, Claude has room.
 - Spine sandbox suite (`spine-sandbox.mjs --push .`): first run 1 fail (old test assumed the 15 s grace, now 5 s; test updated); rerun `# tests 1251 # pass 1249 # fail 0 # skipped 2`, `exit=0`.
 - Replay: before (HEAD watcher) 0 automatic / 14 missed; after 8 automatic / 6 mid-turn / 0 missed. Property 12 (1500 runs) passes.
+- Landed: Spine Change `chg_6d5c26ff6c90` (proof 563 pass), mirrored to `spine-mirror/main`; the Spine plugin checkout auto-updated to it. Timer copied to `~/.config/systemd/user/` (old copy backed up as `~/.local/share/claude-cookbook/limited-failover/limited-failover.timer.bak-20261217`), `daemon-reload`, restarted: fires every 30 s.
+- Live dry-run after deploy (20:31 UTC): pools Gemini and Codex spent, Claude has room; 0 actions; skips `snoozed_past_reset` (WeCare-Wix) and `busy_on_drained` (one Gemini thread mid-turn, moves when its turn ends).
 - Atlas Guard local analyzers on the changed code: 0 findings. Recipe audit by an independent reader: PASS after fixes (2 MEDIUM, 4 LOW fixed; 2 LOW from the fixes fixed).
 
 ## Outstanding

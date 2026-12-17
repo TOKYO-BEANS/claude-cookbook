@@ -8,6 +8,9 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
 import { DEFAULT_MODELS } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import * as core from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/core.mjs";
+import { applyInPlaceFailover } from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.mjs";
+import { budgetFor } from "./limited-failover-replay.mjs";
 import {
   FAILOVER_WINDOW_MS,
   MAX_FAILOVERS_PER_WINDOW,
@@ -486,5 +489,140 @@ describe("limited-failover watcher", () => {
     const r = spawnSync(process.execPath, [linkPath, "--help"], { encoding: "utf8", timeout: 10_000 });
     assert.equal(r.status, 0);
     assert.match(r.stdout, /usage: limited-failover\.mjs/);
+  });
+});
+
+describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => {
+  const T0 = Date.parse("2026-12-17T20:00:00Z");
+  const iso = (ms) => new Date(ms).toISOString();
+  const TID = "mcp:review-fix-1";
+  const gem = { instanceId: "antigravity", model: DEFAULT_MODELS.gemini.model, options: [{ id: "thought_level", value: "high" }] };
+  const thread = (over = {}) => ({ threadId: TID, projectId: "p1", title: "Review fix", providerInstanceId: "antigravity", modelSelection: gem, worktreePath: "/srv/wt-1", pendingRequestCount: 0, ...over });
+  const snap = ({ th = thread(), runs, items = new Map(), stats = new Map() }) => ({
+    threads: [th],
+    projectsById: new Map([["p1", { projectId: "p1", workspaceRoot: "/srv/app" }]]),
+    runsByThread: new Map([[TID, runs]]),
+    itemsByRun: items,
+    firstMsgByThread: new Map([[TID, "Repository: TOKYO-BEANS/sample-app"]]),
+    latestRunStats: stats,
+  });
+  const completedRun = (id, endMs, prov = "antigravity") => ({ runId: id, ordinal: 1, providerInstanceId: prov, status: "completed", requestedAt: iso(endMs - 600_000), completedAt: iso(endMs) });
+  const runMain = async ({ snapshot, budget, stateDir, nowMs, apply }) => {
+    const lines = [];
+    await main(["--json", "--state-dir", stateDir, "--db", "/nonexistent.sqlite"], {
+      home: stateDir,
+      nowMs,
+      scriptsDir: "/nonexistent",
+      budget,
+      readSnapshot: async () => snapshot,
+      resolveOrigin: () => "TOKYO-BEANS/sample-app",
+      startCheck: () => ({ ok: true, code: 0, output: "ok" }),
+      applyFailover: apply,
+      log: (s) => lines.push(s),
+      warn: () => {},
+    });
+    return JSON.parse(lines.join("\n"));
+  };
+  const tmpState = (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "lf-review-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  };
+
+  test("applyInPlaceFailover: 'has an active turn' at exit 0 fails; configure-only never sends; send-only never configures", () => {
+    const target = DEFAULT_MODELS.opus;
+    const calls = [];
+    const spawn = (out) => (bin, args) => (calls.push(args[1]), { status: 0, stdout: out, stderr: "" });
+    assert.deepEqual(applyInPlaceFailover({ threadId: TID, target, prompt: "go", spawnFn: spawn("Thread has an active turn. Wait for it to finish.") }), { ok: false, step: "configure", error: "thread has an active turn" });
+    assert.deepEqual(calls, ["configure"], "no send after a refused configure");
+    calls.length = 0;
+    assert.deepEqual(applyInPlaceFailover({ threadId: TID, target, prompt: null, spawnFn: spawn("ok") }), { ok: true, step: "configured" });
+    assert.deepEqual(calls, ["configure"]);
+    calls.length = 0;
+    assert.deepEqual(applyInPlaceFailover({ threadId: TID, target: null, prompt: "go", skipConfigure: true, spawnFn: spawn("sent") }), { ok: true, step: "sent" });
+    assert.deepEqual(calls, ["send"]);
+  });
+
+  test("a throttle (rate_limit_exceeded) or T3's limitRecovery flag moves that thread only, never marks the pool", () => {
+    const failed = { runId: "r1", ordinal: 1, providerInstanceId: "antigravity", status: "failed", requestedAt: iso(T0 - 120_000), completedAt: iso(T0 - 60_000) };
+    const throttle = [{ type: "error", status: "failed", failure: { class: "provider_rate_limit", code: "rate_limit_exceeded", message: "Too many requests" } }];
+    const quota = [{ type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded" } }];
+    assert.equal(detectUsageLimitFailure(thread(), failed, throttle, { nowMs: T0, minAgeMs: 0 }).poolWide, false);
+    assert.equal(detectUsageLimitFailure(thread(), failed, quota, { nowMs: T0, minAgeMs: 0 }).poolWide, true);
+    assert.equal(detectUsageLimitFailure(thread({ limitRecovery: { reason: "limited" } }), failed, [], { nowMs: T0, minAgeMs: 0 }).poolWide, false);
+    const budget = budgetFor({}, DEFAULT_MODELS);
+    const tick = core.planTick({ snapshot: snap({ runs: [failed], items: new Map([["r1", throttle]]) }), budget, nowMs: T0, minAgeMs: 0 });
+    assert.equal(tick.pools.antigravity.near, false, "a throttle is not pool-wide");
+    assert.equal(tick.actions.length, 1, "the throttled thread itself still moves");
+    const tick2 = core.planTick({ snapshot: snap({ runs: [failed], items: new Map([["r1", quota]]) }), budget, nowMs: T0, minAgeMs: 0 });
+    assert.equal(tick2.pools.antigravity.drained, true);
+  });
+
+  test("a turn that ended on a quota notice marks its pool spent, even before the budget reading catches up", () => {
+    const budget = budgetFor({}, DEFAULT_MODELS);
+    const stats = new Map([[TID, { assistantCount: 2, quotaNotice: true, durationMs: 600_000 }]]);
+    const fresh = core.planTick({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats }), budget, nowMs: T0 });
+    assert.equal(fresh.pools.antigravity.drained, true);
+    assert.equal(fresh.providerLimits.antigravity.untilMs, T0 - 60_000 + core.PROVIDER_COOLDOWN_MS);
+    assert.equal(fresh.actions[0]?.kind, "continue");
+    assert.equal(fresh.actions[0]?.target.providerInstanceId === "antigravity", false);
+    const old = core.planTick({ snapshot: snap({ runs: [completedRun("r1", T0 - core.PROVIDER_COOLDOWN_MS - 1)], stats }), budget, nowMs: T0 });
+    assert.equal(old.pools.antigravity.near, false, "an old notice is no evidence");
+    // A pool first seen pressured in this tick waits one tick for its turn facts and repo origin.
+    const gated = core.planTick({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats }), budget, nowMs: T0, sweepProviders: new Set() });
+    assert.equal(gated.actions.length, 0);
+    assert.equal(gated.skipped.at(-1).code, "newly_pressured");
+  });
+
+  test("failed sweep moves back off after 3 tries in the window; no retry loop every tick", async (t) => {
+    const dir = tmpState(t);
+    const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS, { gemini: T0 + 48 * 3_600_000 });
+    const snapshot = snap({ runs: [completedRun("r1", T0 - 3_600_000)] });
+    let calls = 0;
+    const apply = () => (calls++, { ok: false, step: "configure", error: "t3 thread configure failed (exit 1): boom" });
+    for (let i = 0; i < 3; i++) {
+      const out = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + i * 30_000, apply });
+      assert.equal(out.actions[0].status, "error", `tick ${i}`);
+    }
+    const out = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + 90_000, apply });
+    assert.equal(out.actions.length, 0);
+    assert.equal(out.skipped.at(-1).code, "sweep_backoff");
+    assert.equal(calls, 3);
+    const later = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + core.FAILOVER_WINDOW_MS + 60_000, apply });
+    assert.equal(later.actions[0]?.status, "error", "tries again once the window has passed");
+  });
+
+  test("switch took but the continuation send failed: logged with undo, then the send is retried without a second switch", async (t) => {
+    const dir = tmpState(t);
+    const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS, { gemini: T0 + 48 * 3_600_000 });
+    const stats = new Map([[TID, { assistantCount: 2, quotaNotice: true, durationMs: 600_000 }]]);
+    const applied = [];
+    let first = true;
+    const apply = (arg) => {
+      applied.push(arg);
+      if (first) return (first = false), { ok: false, step: "send", error: "t3 thread send failed (exit 1): busy" };
+      return { ok: true, step: "sent" };
+    };
+    const out1 = await runMain({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats }), budget, stateDir: dir, nowMs: T0, apply });
+    assert.equal(out1.actions[0].status, "moved_send_pending");
+    assert.match(out1.actions[0].undoCmd, /t3 thread configure/);
+    const log = readFileSync(join(dir, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(log.at(-1).kind, "configure");
+    assert.ok(log.at(-1).undoCmd);
+    const state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    assert.equal(state.threads[TID].pendingSend.runId, "r1");
+    assert.equal(state.threads[TID].events.at(-1).toProvider, "claudeAgent");
+    // Next tick: the thread is on Claude now, same last turn: only the send is retried.
+    const onClaude = thread({ providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: DEFAULT_MODELS.opus.model, options: [{ id: "effort", value: "high" }] } });
+    const out2 = await runMain({ snapshot: snap({ th: onClaude, runs: [completedRun("r1", T0 - 60_000)] }), budget, stateDir: dir, nowMs: T0 + 30_000, apply });
+    assert.equal(out2.actions[0].status, "resent");
+    assert.equal(applied.at(-1).skipConfigure, true);
+    assert.equal(applied.at(-1).prompt, applied[0].prompt);
+    const state2 = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    assert.equal(state2.threads[TID].pendingSend, undefined);
+    // Nothing more to do on the tick after.
+    const out3 = await runMain({ snapshot: snap({ th: onClaude, runs: [completedRun("r1", T0 - 60_000)] }), budget, stateDir: dir, nowMs: T0 + 60_000, apply });
+    assert.equal(out3.actions.length, 0);
+    assert.equal(applied.length, 2);
   });
 });

@@ -180,7 +180,8 @@ function peerStatus(usage, now, target, name) {
   const nearSession = usage.session.used >= RULES.peerNearAt && (usage.session.resetsAt === null || usage.session.resetsAt > now);
   if (nearWeek || nearSession) {
     const why = nearWeek ? `${name} weekly limit is nearly spent` : `${name} 5-hour limit is nearly spent`;
-    return { available: false, drained: false, near: true, why, wait: null, target: null };
+    const resets = [nearWeek ? usage.week.resetsAt : null, nearSession ? usage.session.resetsAt : null].filter((v) => v !== null);
+    return { available: false, drained: false, near: true, why, wait: resets.length ? { until: Math.max(...resets) } : null, target: null };
   }
   return { available: true, drained: false, why: `${name} has capacity`, wait: null, target };
 }

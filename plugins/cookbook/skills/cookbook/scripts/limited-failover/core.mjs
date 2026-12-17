@@ -14,6 +14,11 @@ export const STATE_RETENTION_MS = 14 * 86_400_000;
 export const NEAR_DRAIN_PCT = 95;
 export const MAX_CONFIGURES_PER_TICK = 20;
 export const EMPTY_RUN_MAX_MS = 60_000;
+// A thread whose sweep move failed this many times in the window is left alone (no retry loop).
+export const MAX_SWEEP_FAILURES_PER_WINDOW = 3;
+// A continuation whose send failed after the switch took is retried this many times, within this long.
+export const MAX_PENDING_SEND_ATTEMPTS = 3;
+export const PENDING_SEND_MAX_AGE_MS = 60 * 60_000;
 
 export const SAFE_THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{3,199}$/;
 export const SAFE_OPTION_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -118,7 +123,11 @@ export function detectUsageLimitFailure(thread, latestRun, turnItems = [], { now
     const msg = typeof failure.message === "string" ? failure.message : typeof item.text === "string" ? item.text : "";
     if (NON_LIMIT_ERROR_CLASSES.has(cls)) continue;
     if (cls === "usage_limit" || USAGE_LIMIT_CODES.has(code) || /^usage limit reached$/i.test(title.trim()) || (item.status === "failed" && USAGE_LIMIT_MSG_RE.test(msg))) {
+      // Pool-wide evidence: a quota class, quota code or quota text. A bare rate_limit_exceeded may be a short
+      // per-request throttle, so it moves this thread only and never marks the whole pool spent.
+      const poolWide = cls === "usage_limit" || (USAGE_LIMIT_CODES.has(code) && code !== "rate_limit_exceeded") || /^usage limit reached$/i.test(title.trim()) || USAGE_LIMIT_MSG_RE.test(msg);
       matched = {
+        poolWide,
         title: title || "Usage limit reached",
         code: typeof failure.code === "string" ? failure.code : "usage_limit",
         message: msg,
@@ -135,6 +144,7 @@ export function detectUsageLimitFailure(thread, latestRun, turnItems = [], { now
       const lr = thread.limitRecovery;
       const resetRaw = typeof lr.resetAt === "string" ? lr.resetAt : typeof lr.resumeAt === "string" ? lr.resumeAt : null;
       matched = {
+        poolWide: false,
         title: "Usage limit reached",
         code: typeof lr.code === "string" ? lr.code : "limit_recovery",
         message: typeof lr.reason === "string" ? lr.reason : "Thread marked limited by T3 Code",
@@ -165,6 +175,7 @@ export function detectUsageLimitFailure(thread, latestRun, turnItems = [], { now
     resetAtMs: matched.resetAtMs,
     code: matched.code,
     reason: matched.message || matched.title,
+    poolWide: matched.poolWide === true,
   };
 }
 
@@ -327,12 +338,13 @@ export function planFailovers({
     }
   }
 
-  // Any recent limit failure marks its pool, even when a later queued run hides it (17 Dec 2026 replay).
+  // Any recent quota failure marks its pool, even when a later queued run hides it (17 Dec 2026 replay).
+  // Only pool-wide evidence counts here; a throttle or T3's own limitRecovery flag moves that thread alone.
   for (const thread of threads) {
     for (const r of runsByThread.get(thread.threadId ?? thread.id) ?? []) {
       if (r.status !== "failed") continue;
       const f = detectUsageLimitFailure({ ...thread, activeRunId: null, pendingRequestCount: 0, settledAt: null, pinnedAt: null, snoozedUntil: null, parentThreadId: null }, r, itemsByRun.get(r.runId ?? r.id) ?? [], { nowMs, minAgeMs: 0 });
-      if (!f) continue;
+      if (!f || !f.poolWide) continue;
       const untilMs = f.resetAtMs ?? (f.completedAtMs !== null ? f.completedAtMs + providerCooldownMs : null);
       if (untilMs === null || untilMs <= nowMs) continue;
       if (!observedProviderLimits[f.failedProvider] || untilMs > (observedProviderLimits[f.failedProvider].untilMs ?? 0)) {
@@ -352,7 +364,7 @@ export function planFailovers({
     const failure = detectUsageLimitFailure(thread, latestRun, itemsByRun.get(runId) ?? [], { nowMs, minAgeMs });
     if (!failure) continue;
     const untilMs = failure.resetAtMs ?? (failure.completedAtMs ? failure.completedAtMs + providerCooldownMs : nowMs + providerCooldownMs);
-    if (!observedProviderLimits[failure.failedProvider] || untilMs > (observedProviderLimits[failure.failedProvider].untilMs ?? 0)) {
+    if (failure.poolWide && (!observedProviderLimits[failure.failedProvider] || untilMs > (observedProviderLimits[failure.failedProvider].untilMs ?? 0))) {
       observedProviderLimits[failure.failedProvider] = { untilMs, seenAtMs: nowMs };
     }
     detected.push({ thread, runs, failure });
@@ -472,6 +484,7 @@ export function planDrainSweep({
   onlyThreadId = null,
   skipThreadIds = new Set(),
   excludedProviders = new Set(),
+  sweepProviders = null,
   maxPerWindow = MAX_FAILOVERS_PER_WINDOW,
   windowMs = FAILOVER_WINDOW_MS,
   maxConfigures = MAX_CONFIGURES_PER_TICK,
@@ -490,6 +503,16 @@ export function planDrainSweep({
     const prov = normalizeProvider(thread.providerInstanceId ?? thread.modelSelection?.instanceId);
     const pool = prov ? pools?.[prov] : null;
     if (!pool?.near) continue;
+    // A pool first seen spent this tick has no turn facts or repo origin read yet: the next tick (30 s) moves it.
+    if (sweepProviders instanceof Set && !sweepProviders.has(prov)) {
+      skipped.push({ threadId, provider: prov, code: "newly_pressured", why: `${pool.why ?? prov}; moves on the next tick` });
+      continue;
+    }
+    const failures = (Array.isArray(threadState[threadId]?.failures) ? threadState[threadId].failures : []).filter((f) => typeof f?.atMs === "number" && nowMs - f.atMs < windowMs);
+    if (failures.length >= MAX_SWEEP_FAILURES_PER_WINDOW) {
+      skipped.push({ threadId, provider: prov, code: "sweep_backoff", why: `${pool.why ?? prov}; ${failures.length} failed moves within ${Math.round(windowMs / 3_600_000)}h, left alone (last: ${cleanInline(failures[failures.length - 1]?.error ?? "error", 80)})` });
+      continue;
+    }
     const snoozedUntilMs = parseIsoMs(thread.snoozedUntil);
     const snoozed = snoozedUntilMs !== null && snoozedUntilMs > nowMs;
     if (snoozed && pool.resetAtMs !== null && snoozedUntilMs >= pool.resetAtMs) {
@@ -561,10 +584,58 @@ export function planDrainSweep({
   return { actions, skipped };
 }
 
-// One watcher tick, pure: the reactive plan for failed turns, then the proactive drain sweep.
-export function planTick({ snapshot, repoByCheckout = new Map(), budget, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, minAgeMs = MIN_FAILED_AGE_MS, maxPerTick = MAX_FAILOVERS_PER_TICK }) {
-  const plan = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
-  const providerLimits = { ...(isObj(state?.providerLimits) ? state.providerLimits : {}), ...plan.observedProviderLimits };
+// A completed turn that ended on a provider's quota notice ("Individual quota reached") is pool-wide
+// evidence too: the provider said so, though the turn did not fail (17 Dec 2026 review).
+export function quotaNoticeLimits({ threads = [], runsByThread = new Map(), latestRunStats = new Map(), nowMs = Date.now(), providerCooldownMs = PROVIDER_COOLDOWN_MS }) {
+  const out = {};
+  for (const t of threads) {
+    const tid = t.threadId ?? t.id;
+    if (latestRunStats.get(tid)?.quotaNotice !== true) continue;
+    const rs = runsByThread.get(tid) ?? [];
+    const last = rs[rs.length - 1];
+    if (!last || last.status !== "completed") continue;
+    const prov = normalizeProvider(last.providerInstanceId ?? last.provider ?? t.providerInstanceId);
+    const endMs = parseIsoMs(last.completedAt);
+    if (!prov || endMs === null || nowMs - endMs >= providerCooldownMs) continue;
+    const untilMs = endMs + providerCooldownMs;
+    if (!out[prov] || untilMs > out[prov].untilMs) out[prov] = { untilMs, seenAtMs: nowMs };
+  }
+  return out;
+}
+
+// Continuations whose send failed after the switch took: retry while nothing else ran on the thread.
+export function planPendingSends({ threads = [], runsByThread = new Map(), state = emptyState(), nowMs = Date.now(), onlyThreadId = null }) {
+  const actions = [];
+  const skipped = [];
+  const byId = new Map(threads.map((t) => [t.threadId ?? t.id, t]));
+  for (const [tid, entry] of Object.entries(isObj(state?.threads) ? state.threads : {})) {
+    const ps = entry?.pendingSend;
+    if (!isObj(ps) || (onlyThreadId && tid !== onlyThreadId)) continue;
+    const t = byId.get(tid);
+    if (!t) continue;
+    const rs = runsByThread.get(tid) ?? [];
+    const latest = rs[rs.length - 1] ?? null;
+    const stale = typeof ps.atMs !== "number" || nowMs - ps.atMs >= PENDING_SEND_MAX_AGE_MS || (ps.attempts ?? 0) >= MAX_PENDING_SEND_ATTEMPTS;
+    const moved = (latest?.runId ?? latest?.id ?? null) !== (ps.runId ?? null) || normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId) !== ps.toProvider;
+    if (stale || moved || t.deletedAt || t.archivedAt || t.settledAt) {
+      skipped.push({ threadId: tid, code: "pending_send_dropped", why: stale ? "continuation retries used up" : "thread moved on since the failed send" , drop: true });
+      continue;
+    }
+    if (t.activeRunId || (latest && BUSY_RUN_STATUSES.has(latest.status)) || (t.pendingRequestCount ?? 0) > 0) continue;
+    actions.push({ kind: "send", source: "pending", threadId: tid, title: t.title ?? "", runId: ps.runId ?? null, failedProvider: ps.toProvider, prompt: ps.prompt, target: ps.target, why: "retry the continuation whose send failed after the switch" });
+  }
+  return { actions, skipped };
+}
+
+// One watcher tick, pure: retries of failed sends, the reactive plan for failed turns, then the proactive drain sweep.
+export function planTick({ snapshot, repoByCheckout = new Map(), budget, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, minAgeMs = MIN_FAILED_AGE_MS, maxPerTick = MAX_FAILOVERS_PER_TICK, sweepProviders = null }) {
+  const pending = planPendingSends({ ...snapshot, state, nowMs, onlyThreadId });
+  const pendingIds = new Set(pending.actions.map((a) => a.threadId));
+  const plan = planFailovers({ ...snapshot, threads: (snapshot.threads ?? []).filter((t) => !pendingIds.has(t.threadId ?? t.id)), repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
+  const noticed = quotaNoticeLimits({ ...snapshot, latestRunStats: snapshot.latestRunStats ?? new Map(), nowMs });
+  const observed = { ...plan.observedProviderLimits };
+  for (const [p, info] of Object.entries(noticed)) if (!observed[p] || info.untilMs > (observed[p].untilMs ?? 0)) observed[p] = info;
+  const providerLimits = { ...(isObj(state?.providerLimits) ? state.providerLimits : {}), ...observed };
   const pools = poolPressure(budget, providerLimits, nowMs);
   const sweep = planDrainSweep({
     ...snapshot,
@@ -575,14 +646,15 @@ export function planTick({ snapshot, repoByCheckout = new Map(), budget, state =
     state,
     nowMs,
     onlyThreadId,
-    skipThreadIds: new Set([...plan.actions, ...plan.skipped].map((a) => a.threadId)),
-    excludedProviders: new Set(Object.keys(plan.observedProviderLimits)),
+    skipThreadIds: new Set([...plan.actions, ...plan.skipped, ...pending.actions].map((a) => a.threadId)),
+    excludedProviders: new Set(Object.keys(observed)),
+    sweepProviders,
     maxContinues: maxPerTick,
   });
   return {
-    actions: [...plan.actions.map((a) => ({ ...a, kind: "continue", source: "reactive" })), ...sweep.actions.map((a) => ({ ...a, source: "sweep" }))],
-    skipped: [...plan.skipped, ...sweep.skipped],
-    observedProviderLimits: plan.observedProviderLimits,
+    actions: [...pending.actions, ...plan.actions.map((a) => ({ ...a, kind: "continue", source: "reactive" })), ...sweep.actions.map((a) => ({ ...a, source: "sweep" }))],
+    skipped: [...pending.skipped, ...plan.skipped, ...sweep.skipped],
+    observedProviderLimits: observed,
     providerLimits,
     pools,
   };

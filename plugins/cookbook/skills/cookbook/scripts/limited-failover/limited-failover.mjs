@@ -126,7 +126,9 @@ function pruneState(state, nowMs) {
   }
   for (const [tid, entry] of Object.entries(state?.threads ?? {})) {
     const events = (Array.isArray(entry?.events) ? entry.events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < STATE_RETENTION_MS);
-    if (events.length) out.threads[tid] = { events };
+    const failures = (Array.isArray(entry?.failures) ? entry.failures : []).filter((f) => typeof f?.atMs === "number" && nowMs - f.atMs < STATE_RETENTION_MS).slice(-10);
+    const pendingSend = entry?.pendingSend && typeof entry.pendingSend.atMs === "number" && nowMs - entry.pendingSend.atMs < STATE_RETENTION_MS ? entry.pendingSend : null;
+    if (events.length || failures.length || pendingSend) out.threads[tid] = { events, ...(failures.length ? { failures } : {}), ...(pendingSend ? { pendingSend } : {}) };
   }
   for (const [prov, info] of Object.entries(state?.providerLimits ?? {})) {
     const untilMs = parseIsoMs(info?.untilMs);
@@ -136,7 +138,7 @@ function pruneState(state, nowMs) {
   return out;
 }
 
-export async function readT3Snapshot(dbPath, { onlyThreadId = null, providersOfInterest = null } = {}) {
+export async function readT3Snapshot(dbPath, { onlyThreadId = null, providersOfInterest = null, nowMs = Date.now() } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
@@ -257,12 +259,15 @@ export async function readT3Snapshot(dbPath, { onlyThreadId = null, providersOfI
     // Latest-turn facts for idle threads on a drained or nearly spent pool (proactive sweep).
     const latestRunStats = new Map();
     const interest = providersOfInterest instanceof Set ? providersOfInterest : null;
-    if (interest && interest.size > 0) {
+    {
       for (const t of threads) {
         if (t.parentThreadId || t.activeRunId) continue;
-        if (!interest.has(normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId))) continue;
         const rs = runsByThread.get(t.threadId) ?? [];
         const last = rs[rs.length - 1];
+        // Pressured pools need every idle thread's latest turn; any other pool only recent turns (a fresh quota notice).
+        const onInterest = !!interest && interest.has(normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId));
+        const endMs = parseIsoMs(last?.completedAt);
+        if (!onInterest && !(last?.status === "completed" && endMs !== null && nowMs - endMs < PROVIDER_COOLDOWN_MS)) continue;
         if (last && last.status === "completed") {
           try {
             let assistantCount = 0;
@@ -280,7 +285,7 @@ export async function readT3Snapshot(dbPath, { onlyThreadId = null, providersOfI
             // optional in minimal fixtures
           }
         }
-        if (!firstMsgByThread.has(t.threadId)) {
+        if (onInterest && !firstMsgByThread.has(t.threadId)) {
           try {
             for (const m of db.prepare("SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 5").all(t.threadId)) {
               const p = safeJsonParse(m.payload_json);
@@ -335,8 +340,12 @@ export async function loadBudgetSnapshot({ scriptsDir, home = homedir(), nowMs =
   };
 }
 
-export function applyInPlaceFailover({ threadId, target, prompt, t3Bin = "t3", spawnFn = spawnSync }) {
+export function applyInPlaceFailover({ threadId, target, prompt, t3Bin = "t3", spawnFn = spawnSync, skipConfigure = false }) {
   if (typeof threadId !== "string" || !SAFE_THREAD_ID_RE.test(threadId)) return { ok: false, step: "validate", error: "invalid threadId" };
+  if (skipConfigure) {
+    if (typeof prompt !== "string" || !prompt) return { ok: false, step: "validate", error: "send-only needs a prompt" };
+    return sendPrompt({ threadId, prompt, t3Bin, spawnFn });
+  }
   if (!isAllowedFlagshipTarget(target)) return { ok: false, step: "validate", error: "target failed flagship High+ validation" };
   const cfgArgs = ["thread", "configure", "--provider", target.providerInstanceId, "--model", target.model];
   if (isObj(target.options)) {
@@ -351,8 +360,13 @@ export function applyInPlaceFailover({ threadId, target, prompt, t3Bin = "t3", s
   // The CLI prints a refusal yet exits 0 when the thread has an active turn: verify the switch took.
   if (/has an active turn/i.test(String(cfg.stdout ?? "") + String(cfg.stderr ?? ""))) return { ok: false, step: "configure", error: "thread has an active turn" };
   if (prompt === null || prompt === undefined) return { ok: true, step: "configured" };
+  return sendPrompt({ threadId, prompt, t3Bin, spawnFn });
+}
+
+function sendPrompt({ threadId, prompt, t3Bin, spawnFn }) {
   const send = spawnFn(t3Bin, ["thread", "send", threadId, prompt], { encoding: "utf8", timeout: 25_000 });
   if (send.status !== 0) return { ok: false, step: "send", error: `t3 thread send failed (exit ${send.status}): ${String(send.stderr || send.stdout || "").trim().slice(0, 240)}` };
+  if (/has an active turn/i.test(String(send.stdout ?? "") + String(send.stderr ?? ""))) return { ok: false, step: "send", error: "thread has an active turn" };
   return { ok: true, step: "sent" };
 }
 
@@ -406,7 +420,7 @@ export async function main(args, opts = {}) {
 
   let snapshot;
   try {
-    snapshot = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: cli.thread, providersOfInterest });
+    snapshot = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: cli.thread, providersOfInterest, nowMs });
   } catch (err) {
     const msg = `limited-failover: T3 state unreadable (${err?.code ?? err?.message ?? "error"})`;
     if (cli.json) log(JSON.stringify({ ok: false, error: msg, actions: [], skipped: [] }));
@@ -427,8 +441,17 @@ export async function main(args, opts = {}) {
     }
   }
 
-  const tick = planTick({ snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId: cli.thread, minAgeMs: opts.minAgeMs ?? MIN_FAILED_AGE_MS, maxPerTick: cli.maxPerTick });
+  const tick = planTick({ snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId: cli.thread, minAgeMs: opts.minAgeMs ?? MIN_FAILED_AGE_MS, maxPerTick: cli.maxPerTick, sweepProviders: providersOfInterest });
   state.providerLimits = tick.providerLimits;
+  const threadEntry = (tid) => (state.threads[tid] = { events: [], ...(state.threads[tid] ?? {}) });
+  const noteFailure = (act, step, error) => {
+    if (act.kind === "send" || act.source === "reactive") return;
+    const e = threadEntry(act.threadId);
+    e.failures = [...(Array.isArray(e.failures) ? e.failures : []), { atMs: nowMs, kind: act.kind, step, error: String(error ?? "").slice(0, 240) }].slice(-10);
+  };
+  if (!cli.dryRun) {
+    for (const s of tick.skipped) if (s.drop && state.threads[s.threadId]) delete state.threads[s.threadId].pendingSend;
+  }
   const { pools } = tick;
   const allActions = tick.actions;
   const allSkipped = tick.skipped;
@@ -438,9 +461,9 @@ export async function main(args, opts = {}) {
   const applyFn = opts.applyFailover ?? ((arg) => applyInPlaceFailover({ ...arg, t3Bin: cli.t3Bin, spawnFn }));
 
   for (const act of allActions) {
-    let chosen = null;
+    let chosen = act.kind === "send" ? act.target : null;
     let deniedReason = null;
-    for (const cand of [act.target, ...act.alternatives]) {
+    for (const cand of act.kind === "send" ? [] : [act.target, ...act.alternatives]) {
       if (cand.providerInstanceId === "claudeAgent") {
         chosen = cand;
         break;
@@ -458,17 +481,18 @@ export async function main(args, opts = {}) {
     }
     if (!chosen) {
       results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "blocked", why: deniedReason ?? "start check denied" });
+      if (!cli.dryRun) noteFailure(act, "start_check", deniedReason ?? "start check denied");
       continue;
     }
 
     const prompt =
       act.kind === "configure"
         ? null
-        : chosen === act.target
+        : act.kind === "send" || chosen === act.target
           ? act.prompt
           : buildContinuationPrompt({ failedProvider: act.failedProvider, failedModel: act.failedModel, target: chosen, repoSlug: act.scope.repoSlug, resetAt: act.resetAt });
     if (cli.dryRun) {
-      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "would_move" : "would_switch", why: act.why, undoCmd: act.undoCmd });
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "would_move" : act.kind === "send" ? "would_resend" : "would_switch", why: act.why, undoCmd: act.undoCmd });
       continue;
     }
 
@@ -494,19 +518,42 @@ export async function main(args, opts = {}) {
       continue;
     }
 
-    const applied = applyFn({ threadId: act.threadId, target: chosen, prompt });
+    const applied = applyFn({ threadId: act.threadId, target: chosen, prompt, ...(act.kind === "send" ? { skipConfigure: true } : {}) });
     const prevAttempts = act.runId ? (state.handledRuns[act.runId]?.attempts ?? 0) : 0;
-    if (applied.ok) {
+    const writeLog = (kind) => {
+      mkdirSync(stateDir, { recursive: true });
+      appendFileSync(join(stateDir, "log.jsonl"), `${JSON.stringify({ at: new Date(nowMs).toISOString(), kind, source: act.source, threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope?.repoSlug ?? null, from: act.from ?? null, to: { providerInstanceId: chosen.providerInstanceId, model: chosen.model, options: chosen.options }, reason: act.why, undoCmd: act.undoCmd ?? null })}\n`, { mode: 0o600 });
+    };
+    const addEvent = (kind) => {
+      const e = threadEntry(act.threadId);
+      e.events = [...(Array.isArray(e.events) ? e.events : []), { atMs: nowMs, runId: act.runId, kind, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model }];
+    };
+    if (applied.ok && act.kind === "send") {
+      delete threadEntry(act.threadId).pendingSend;
+      if (act.runId) state.handledRuns[act.runId] = { ...(state.handledRuns[act.runId] ?? {}), status: "switched", atMs: nowMs, attempts: prevAttempts + 1 };
+      writeLog("send");
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, to: chosen, status: "resent", why: act.why });
+    } else if (applied.ok) {
       if (act.runId && act.kind === "continue") {
         state.handledRuns[act.runId] = { status: "switched", atMs: nowMs, attempts: prevAttempts + 1, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model };
       }
-      const prevEvents = Array.isArray(state.threads[act.threadId]?.events) ? state.threads[act.threadId].events : [];
-      state.threads[act.threadId] = { events: [...prevEvents, { atMs: nowMs, runId: act.runId, kind: act.kind, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model }] };
-      mkdirSync(stateDir, { recursive: true });
-      appendFileSync(join(stateDir, "log.jsonl"), `${JSON.stringify({ at: new Date(nowMs).toISOString(), kind: act.kind, source: act.source, threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: { providerInstanceId: chosen.providerInstanceId, model: chosen.model, options: chosen.options }, reason: act.why, undoCmd: act.undoCmd })}\n`, { mode: 0o600 });
+      addEvent(act.kind);
+      writeLog(act.kind);
       results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "moved" : "switched", why: act.why, undoCmd: act.undoCmd });
+    } else if (act.kind === "send") {
+      const e = threadEntry(act.threadId);
+      if (e.pendingSend) e.pendingSend = { ...e.pendingSend, attempts: (e.pendingSend.attempts ?? 0) + 1, lastError: String(applied.error ?? "").slice(0, 240) };
+      results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "error", step: applied.step, error: applied.error });
+    } else if (applied.step === "send") {
+      // The switch took but the continuation did not: record the move (with undo) and retry the send next tick.
+      if (act.runId) state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, step: "send", error: applied.error };
+      addEvent("configure");
+      writeLog("configure");
+      threadEntry(act.threadId).pendingSend = { runId: act.runId, prompt, atMs: nowMs, attempts: 1, toProvider: normalizeProvider(chosen.providerInstanceId), target: chosen, lastError: String(applied.error ?? "").slice(0, 240) };
+      results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, from: act.from, to: chosen, status: "moved_send_pending", step: applied.step, error: applied.error, undoCmd: act.undoCmd });
     } else {
       if (act.runId && act.kind === "continue") state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, error: applied.error };
+      noteFailure(act, applied.step, applied.error);
       results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "error", step: applied.step, error: applied.error });
     }
   }
