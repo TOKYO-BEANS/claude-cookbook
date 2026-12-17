@@ -13,16 +13,15 @@ test("every hook of the plugin says how its rule holds for Claude Code, Codex an
   const { errors, gaps } = audit(manifest, { hookFiles, read, commands });
   assert.deepEqual(errors, []);
   assert.equal(gaps.length, manifest.maxGaps);
-  // The freshness gate is on a hook of Claude Code and of Gemini. Codex's hook is proven on spine
-  // (a real Codex session showed the refusal and the card, 17 December 2026), but a PC without the
-  // owner's trust of it gets neither, so Codex stays a counted gap until every PC that runs Codex
-  // has it: a hook that does not run everywhere is not written down as enforced. The per-model card
-  // rides the same Codex hook line.
+  // The freshness gate and the per-model card are on a hook of all three providers. Codex counted
+  // as a gap until every PC that runs Codex had the owner's trust of its hook and a real Codex
+  // session there showed the refusal and the card (spine and laptop, 17 December 2026): a hook
+  // that does not run everywhere is not written down as enforced. The card rides the same line.
   for (const id of ["freshness", "model-guidance"]) {
     const r = manifest.rules.find((x) => x.id === id);
-    assert.deepEqual(PROVIDERS.map((p) => r[p].level), ["hook", "instruction", "hook"]);
-    assert.equal(isGap(r.codex), true);
-    assert.match(r.codex.gap, /laptop/i);
+    assert.deepEqual(PROVIDERS.map((p) => r[p].level), ["hook", "hook", "hook"]);
+    assert.equal(isGap(r.codex), false);
+    assert.match(r.codex.how, /spine and (on )?the laptop|spine and laptop/i);
   }
 });
 
