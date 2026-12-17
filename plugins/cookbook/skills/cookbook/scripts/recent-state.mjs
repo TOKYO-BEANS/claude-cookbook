@@ -20,7 +20,7 @@
 // ~/.local/share/claude-cookbook/recent/; read that file with Read and offset/limit (never cut).
 import { spawnSync } from "node:child_process";
 import { accessSync, existsSync, constants as fsConstants, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -180,25 +180,50 @@ export function gitBin(paths = GIT_PATHS) {
   return null;
 }
 
-// The one environment git gets wherever it writes or reads the shared mirror: the user's home and
-// login, the ssh agent and gh's folder (credentials only: a server is still checked against
-// known_hosts and the system's certificates) and a fixed PATH; nothing else of the caller's. Not
-// kept, as each can point the fetch at another server or certificate and so write a false
-// landed head that other chats then read: git's own variables, XDG_CONFIG_HOME (a second user
-// config), proxy and certificate variables (a fetch behind a proxy is then "not known").
-const KEEP_ENV = ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR"];
-export function cleanEnv(env = process.env) {
-  const out = { PATH: "/usr/local/bin:/usr/bin:/bin" };
+// The user's home folder from the password database, never the caller's HOME: the mirror's path and
+// git's user config follow it, so a commit run with another HOME cannot measure against a mirror
+// it filled (review rev_b40c988139db). Only where this user has no entry there (some containers)
+// does the environment's home stand in.
+export function userHome() {
+  try {
+    const h = userInfo().homedir;
+    if (typeof h === "string" && isAbsolute(h)) return h;
+  } catch {
+    // no entry for this user
+  }
+  return homedir();
+}
+
+// The one environment git gets wherever it writes or reads the shared mirror: `home` (the user's,
+// from the password database) and the caller's login, language, ssh agent and gh folder
+// (credentials only: a server is still checked against known_hosts and the system's
+// certificates), and a fixed PATH that starts with the folder of the git that runs (its credential
+// helpers sit beside it); nothing else of the caller's. Not kept, as each can point the fetch at
+// another server or certificate and so write a false landed head that other chats then read:
+// HOME, git's own variables, XDG_CONFIG_HOME (a second user config), proxy and certificate
+// variables (a fetch behind a proxy is then "not known").
+const KEEP_ENV = ["USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR"];
+const FIXED_PATH = ["/usr/local/bin", "/usr/bin", "/bin"];
+export function cleanEnv(env = process.env, { home = userHome(), bin = "" } = {}) {
+  const dirs = [...new Set([...(isAbsolute(str(bin)) ? [dirname(bin)] : []), ...FIXED_PATH])];
+  const out = { PATH: dirs.join(":"), HOME: home };
   for (const k of KEEP_ENV) if (typeof env[k] === "string") out[k] = env[k];
   return out;
 }
 
-function realGit(cwd, args, opts = {}, timeout = 120_000) {
-  const bin = gitBin();
-  if (!bin) return { ok: false, out: "" };
-  const { argv, env } = gitInvocation(args, cleanEnv(), opts);
-  const r = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, maxBuffer: 8 * 1024 * 1024, env });
-  return { ok: r.status === 0, out: str(r.stdout) };
+// The git runner of every writer and reader of the shared mirror: git by absolute path (gitBin)
+// with cleanEnv for `home`. `objects` lends a checkout's object files (data, never settings).
+// `spawn`, `find` and `env` are seams for tests. No git in the system's folders: { ok: false,
+// nogit: true }, nothing started.
+export function gitAt(home = userHome(), { spawn = spawnSync, find = gitBin, env = process.env, timeoutMs = 120_000, maxBuffer = 8 * 1024 * 1024 } = {}) {
+  return (cwd, args, opts = {}, timeout = timeoutMs) => {
+    const bin = find();
+    if (!bin) return { ok: false, out: "", nogit: true };
+    const { argv, env: childEnv } = gitInvocation(args, cleanEnv(env, { home, bin }), opts);
+    if (opts.objects) childEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES = opts.objects;
+    const r = spawn(bin, argv, { cwd, encoding: "utf8", timeout, maxBuffer, env: childEnv });
+    return { ok: r.status === 0, out: str(r?.stdout) };
+  };
 }
 
 async function realChats(home) {
@@ -274,8 +299,10 @@ export function originOf(root, { readFile = (f) => readFileSync(f, "utf8") } = {
   return m ? { name: m[2], ssh: !urls[0].startsWith("https://") } : null;
 }
 
+const NO_GIT = `no git in the system's folders (${GIT_PATHS.join(", ")}), so nothing could be read`;
+
 // The script's own mirror: cloned once (bare, no blobs until read), fetched on each run.
-export function ensureMirror({ name, home, fetch = true, ssh = false, git = realGit, exists = existsSync, mkdir = mkdirSync, source = SOURCE }) {
+export function ensureMirror({ name, home, fetch = true, ssh = false, git = gitAt(home), exists = existsSync, mkdir = mkdirSync, source = SOURCE }) {
   const root = join(home, ".local", "share", "claude-cookbook", "recent", "mirrors");
   const dir = join(root, `${name}.git`);
   if (!exists(dir)) {
@@ -283,13 +310,14 @@ export function ensureMirror({ name, home, fetch = true, ssh = false, git = real
     mkdir(root, { recursive: true });
     const url = source(name, { ssh });
     const c = git(root, ["clone", "-q", "--bare", "--filter=blob:none", "--no-tags", url, dir]);
-    return c.ok ? { dir, fetched: true } : { error: `clone of ${url} failed` };
+    return c.ok ? { dir, fetched: true } : { error: c.nogit ? NO_GIT : `clone of ${url} failed` };
   }
-  const fetched = fetch ? git(dir, ["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/heads/*"]).ok : false;
-  return { dir, fetched };
+  const f = fetch ? git(dir, ["fetch", "-q", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/heads/*"]) : { ok: false };
+  if (f.nogit) return { error: NO_GIT };
+  return { dir, fetched: f.ok };
 }
 
-export function repoState({ dir, name, sinceMs, fetched = false, offline = false, git: rawGit = realGit }) {
+export function repoState({ dir, name, sinceMs, fetched = false, offline = false, git: rawGit = gitAt() }) {
   const git = (cwd, args) => rawGit(cwd, args, { offline });
   const unread = [];
   const show = (ref, path) => {
@@ -335,7 +363,7 @@ const flag = (argv, name) => {
 // mirror itself a moment ago, so the branch tips are not fetched a second time; files are still
 // read online (a blobless mirror fetches each new file on first read), unlike --no-fetch (why,
 // 17 December 2026, duplicate-work audit #7: one catch-up fetched the same mirror twice).
-export async function run({ argv, now = Date.now(), home = homedir(), git = realGit, chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, source = SOURCE, readFile = (f) => readFileSync(f, "utf8"), refsFresh = false }) {
+export async function run({ argv, now = Date.now(), home = userHome(), git = gitAt(home), chats = realChats, write = writeFileSync, mkdir = mkdirSync, exists = existsSync, source = SOURCE, readFile = (f) => readFileSync(f, "utf8"), refsFresh = false }) {
   const sinceMs = sinceFrom({ days: flag(argv, "--days"), since: flag(argv, "--since"), now });
   const fetch = !argv.includes("--no-fetch");
   const outDir = join(home, ".local", "share", "claude-cookbook", "recent");

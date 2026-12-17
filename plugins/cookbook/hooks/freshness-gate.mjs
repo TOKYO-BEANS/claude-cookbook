@@ -10,9 +10,9 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { userHome } from "../skills/cookbook/scripts/recent-state.mjs";
 
 const SELF = fileURLToPath(import.meta.url);
 const KEEP_MS = 7 * 24 * 3_600_000;
@@ -42,7 +42,7 @@ const startSync = (root) => spawn(process.execPath, [join(root, "skills", "cookb
 // One hook call: what the provider's hook prints (an object), or null for nothing.
 // `deps` replaces the measuring, card lookup, commit-check install and background sync in tests:
 // { check, checkoutAt, startSync, sessionCard, commitHook }.
-export async function gate({ input, provider = "claude", home = homedir(), now = Date.now(), delegate = false, threadId = "", loadedRoot = resolve(dirname(SELF), ".."), deps = null }) {
+export async function gate({ input, provider = "claude", home = userHome(), now = Date.now(), delegate = false, threadId = "", loadedRoot = resolve(dirname(SELF), ".."), deps = null }) {
   const { PROMPT_MS, START_BUDGET_MS, TOOL_BUDGET_MS, decide, normalize, ownSessionOf, render } = await import("./freshness-gate-lib.mjs");
   const { safeReadRegularFileNoFollow, writeFileAtomic } = await import("../skills/cookbook/scripts/lib/atomic-io.mjs");
   const d = deps ?? { ...(await import("../skills/cookbook/scripts/freshness.mjs")), startSync, commitHook };
@@ -74,7 +74,7 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
     delegate,
     locate: (path) => d.checkoutAt(path),
     check: async (path, { catchUp, kind }) => {
-      const c = await d.check({ path, now, provider, loadedRoot, catchUp, budgetMs: kind === "start" ? START_BUDGET_MS : TOOL_BUDGET_MS });
+      const c = await d.check({ path, home, now, provider, loadedRoot, catchUp, budgetMs: kind === "start" ? START_BUDGET_MS : TOOL_BUDGET_MS });
       oldCookbook ||= Boolean(c.cb && !c.cb.error && ((c.cb.clone?.behind ?? 0) > 0 || (c.cb.loaded?.behind ?? 0) > 0));
       return c;
     },
@@ -117,7 +117,12 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
   if (norm.kind === "start" && !norm.sub) {
     try {
       const row = d.commitHook ? await d.commitHook(norm.cwd, home) : null;
-      if (row && row.state !== "wired") gap = `Freshness check (the Cookbook, recipes/freshness.md): the commit check (git hook) is NOT in this clone (${row.state}, ${row.file}), so a commit here is not measured. Run \`node ${join(loadedRoot, "skills", "cookbook", "scripts", "freshness-setup.mjs")} install\`${row.state === "custom" ? " and add the line it prints to that hooks folder" : row.state === "conflict" ? " and do what it prints for this clone (two earlier hooks to merge by hand)" : ""}.`;
+      const setup = `node ${join(loadedRoot, "skills", "cookbook", "scripts", "freshness-setup.mjs")}`;
+      const what =
+        row?.state === "custom"
+          ? "this clone points git at its own hooks folder (core.hooksPath, husky or the like), which the Cookbook never writes; Spine's submit check still refuses a stale branch (recipes/freshness-commit.md)."
+          : `Run \`${setup} install\`${row?.state === "conflict" ? " and do what it prints for this clone (two earlier hooks to merge by hand)" : ""}.`;
+      if (row && row.state !== "wired") gap = `Freshness check (the Cookbook, recipes/freshness.md): the commit check (git hook) is NOT in this clone (${row.state}, ${row.file}), so a commit here is not measured. ${what}`;
     } catch {
       gap = "Freshness check (the Cookbook, recipes/freshness.md): whether the commit check (git hook) is in this clone could not be checked, so a commit here may not be measured. Run `freshness-setup.mjs status`.";
     }

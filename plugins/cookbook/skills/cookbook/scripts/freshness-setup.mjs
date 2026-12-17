@@ -19,7 +19,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
-import { checkoutAt, cleanEnv, gitBin, marketplace } from "./freshness.mjs";
+import { checkoutAt, cleanEnv, gitBin, marketplace, userHome } from "./freshness.mjs";
 import { gitFolders } from "./lib/git-folders.mjs";
 import { gitInvocation } from "./recent-state.mjs";
 
@@ -248,8 +248,10 @@ export function askCodexHooks({ home = homedir(), bin = "codex", timeoutMs = 20_
 
 // The commit check inside git (recipes/freshness.md): a small prepare-commit-msg dispatcher in the
 // hooks folder of each of OUR clones (origin TOKYO-BEANS/*; never a third-party clone). git runs it
-// for every commit, `--no-verify` included, from whatever spelling or program made it, and hands it
-// a file in the git folder the commit lands in. Worktrees share their clone's hooks folder. A hook
+// for porcelain commits, `--no-verify` included, whatever spelling made them, unless that one call
+// points git's hooks elsewhere (recipes/freshness-commit.md, threat model), and hands it a file in
+// the git folder the commit lands in. The home whose mirror is measured is written into it (a
+// commit's HOME never chooses it). Worktrees share their clone's hooks folder. A hook
 // already there is kept and run after the check, unchanged, under the name below.
 export const DISPATCH_MARK = "cookbook-freshness-dispatcher";
 export const PRIOR_SUFFIX = ".before-cookbook";
@@ -260,17 +262,19 @@ export const gateScript = (home = homedir()) => join(marketplace(home), "plugins
 export const commitScript = (home = homedir()) => join(marketplace(home), "plugins", "cookbook", "hooks", "freshness-commit.mjs");
 const nodeBin = () => (existsSync("/usr/bin/node") ? "/usr/bin/node" : process.execPath);
 
-export function dispatcherText({ node = nodeBin(), script = commitScript() } = {}) {
+export function dispatcherText({ node = nodeBin(), script = commitScript(), home = userHome() } = {}) {
   return [
     "#!/bin/sh",
     `# ${DISPATCH_MARK}: written by the Cookbook's freshness-setup.mjs install (recipes/freshness.md).`,
-    "# Every commit in this clone (--no-verify too) is refused while its branch is behind what landed;",
+    "# Porcelain commits in this clone (--no-verify too) are refused while its branch is behind what landed",
+    "# (what is not caught: recipes/freshness-commit.md);",
     `# then the hook that stood here before runs, unchanged, as ${HOOK}${PRIOR_SUFFIX}.`,
     `node=${quote(node)}`,
     `check=${quote(script)}`,
+    `home=${quote(home)}`,
     'if [ -x "$node" ] && [ -f "$check" ]; then',
     "  # The commit's own NODE_OPTIONS and NODE_PATH never reach the check; the earlier hook keeps them.",
-    '  env -u NODE_OPTIONS -u NODE_PATH "$node" "$check" "$@"',
+    '  env -u NODE_OPTIONS -u NODE_PATH "$node" "$check" --home "$home" "$@"',
     "  rc=$?",
     `  if [ "$rc" -eq ${REFUSE_CODE} ]; then exit 1; fi`,
     '  if [ "$rc" -ne 0 ]; then echo "Freshness check (the Cookbook, recipes/freshness.md): NOT KNOWN for this commit (the check failed, exit $rc). That is not \\"up to date\\": run git fetch origin && git rev-list --count HEAD..origin/spine-mirror/main and merge when it is not 0." >&2; fi',
@@ -336,9 +340,9 @@ const lstatOrNull = (p) => {
 // that it runs the check; `file` then names the folder), "conflict" (a hook of someone else is there and an earlier one is
 // already kept aside: never moved over it, the owner merges the two) or "unreadable". Idempotent; a
 // hook of anyone else is moved aside to run after the check, never deleted.
-export function installCommitHook(git, { home = homedir(), write = true, node, script } = {}) {
+export function installCommitHook(git, { home = userHome(), write = true, node, script } = {}) {
   const where = hooksFolder(git, { home });
-  const check = { node: node ?? nodeBin(), script: script ?? commitScript(home) };
+  const check = { node: node ?? nodeBin(), script: script ?? commitScript(home), home };
   if (where.error) return { provider: "git", file: git.shared, top: git.top, state: "unreadable", wrote: false };
   if (where.custom) return { provider: "git", file: where.custom, top: git.top, state: "custom", wrote: false };
   const file = join(where.dir, HOOK);
@@ -534,7 +538,7 @@ export function installedSha(home = homedir()) {
 // What `install` (write) or `status` (look only) finds on this PC: the provider hooks, the commit
 // check in every clone of ours, the scripts they start and Codex's trust. { lines, code }: code 1
 // when anything is not in place (a gap is never a pass), else 0.
-export async function report({ cmd = "status", home = homedir(), clones = null, askCodex = () => askCodexHooks({ home }) } = {}) {
+export async function report({ cmd = "status", home = userHome(), clones = null, askCodex = () => askCodexHooks({ home }) } = {}) {
   const write = cmd === "install";
   const lines = [];
   const rows = install({ home, write });

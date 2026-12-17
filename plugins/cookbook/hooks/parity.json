@@ -16,7 +16,7 @@
       ],
       "claude": {
         "level": "hook",
-        "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit). Porcelain commits in our clones with the dispatcher, whoever runs them: the prepare-commit-msg dispatcher `freshness-setup.mjs install` writes into each clone of ours (freshness-commit.mjs measures the git folder the commit lands in; `--no-verify` does not skip it; gaps: recipes/freshness-commit.md threat model)."
+        "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit), measured on Linux and macOS only (on Windows no git is found in the system's folders, so nothing is measured: NOT KNOWN, never refused). Porcelain commits in our clones with the dispatcher, whoever runs them: the prepare-commit-msg dispatcher `freshness-setup.mjs install` writes into each clone of ours (freshness-commit.mjs measures the git folder the commit lands in; `--no-verify` does not skip it; gaps: recipes/freshness-commit.md threat model)."
       },
       "codex": {
         "level": "hook",
@@ -26,7 +26,7 @@
         "level": "hook",
         "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart and PreInvocation (turn start, invocationNum === 0) note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR). Porcelain commits are also checked by the git hook in our clones with the dispatcher (gaps: recipes/freshness-commit.md threat model; real Gemini commit proof waits on its quota, reset 20 December 2026)."
       },
-      "sha256": "8093fa733b61ba19d5cf187d66a04fa6a9e7341a484ed232b87d5fb473d0b34f"
+      "sha256": "bd884816368757a5f7044eb78af7010c039f3688247762cc6257f4b80a35dd35"
     },
     {
       "id": "codex-start-gate",

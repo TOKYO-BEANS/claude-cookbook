@@ -8,10 +8,11 @@ import fc from "fast-check";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { PASS_MS, PROMPT_MS, PROVIDERS, RETRY_MS, START_BUDGET_MS, TOOL_BUDGET_MS, commits, decide, normalize, patchFiles, render, plainChain, shellTargets } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
-import { bounded, check, checkoutAt, cleanEnv, gitBin, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
+import { bounded, check, checkoutAt, cleanEnv, gitBin, userHome, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
+import { gitAt } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { GEMINI_HOOK, codexGateKeys, codexTrust, gateCommand, install, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitFolders, headCommit } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
@@ -435,7 +436,7 @@ test("the gate's stamp and notes are written beside and renamed over: a link at 
   }
 });
 
-test("the hook as a program: bad input, empty input and an unknown provider end in exit 0 with nothing said", () => {
+test("the hook as a program: bad input, empty input and an unknown provider end in exit 0 with nothing said", async () => {
   const home = mkdtempSync(join(tmpdir(), "freshness-program-"));
   try {
     const read = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s", cwd: home, tool_name: "Read", tool_input: { file_path: join(home, "a") } });
@@ -445,6 +446,9 @@ test("the hook as a program: bad input, empty input and an unknown provider end 
       assert.equal(r.status, 0, `${args.join(" ")} ${stdin.slice(0, 20)}: ${r.stderr}`);
       assert.equal(r.stdout, "", `${args.join(" ")} ${stdin.slice(0, 20)}`);
     }
+    // The program takes the user's home from the password database, so the same edit in-process,
+    // with this home, shows that a call that measures nothing writes nothing.
+    assert.equal(await gate({ input: JSON.parse(edit), provider: "claude", home }), null);
     assert.equal(existsSync(join(home, ".local")), false, "a call that measures nothing writes nothing");
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -1455,7 +1459,8 @@ test("a chat's messages put the commit check into its clone, and say so when the
     const wired = await gate({ input, provider: "claude", home, now: NOW, deps: { ...base, commitHook: async (cwd) => (asked.push(cwd), { state: "wired", file: "/r/.git/hooks/prepare-commit-msg" }) } });
     assert.deepEqual([wired, asked], [null, ["/r"]], "installed (or already there): nothing to say");
     const gap = await gate({ input: { ...input, session_id: "gap2" }, provider: "claude", home, now: NOW, deps: { ...base, commitHook: async () => ({ state: "custom", file: ".husky/_" }) } });
-    assert.match(gap.hookSpecificOutput.additionalContext, /commit check \(git hook\) is NOT in this clone \(custom, \.husky\/_\)[\s\S]*freshness-setup\.mjs install[\s\S]*add the line it prints/);
+    assert.match(gap.hookSpecificOutput.additionalContext, /commit check \(git hook\) is NOT in this clone \(custom, \.husky\/_\)[\s\S]*its own hooks folder[\s\S]*never writes; Spine's submit check/);
+    assert.doesNotMatch(gap.hookSpecificOutput.additionalContext, /add the line|freshness-setup\.mjs install/, "no line to add: install prints none for an own hooks folder");
     // Said to the chat at most once per 30 minutes, never to a subagent.
     const custom = { ...base, commitHook: async () => ({ state: "custom", file: ".husky/_" }) };
     const said = (o) => /commit check \(git hook\) is NOT/.test(o?.hookSpecificOutput?.additionalContext ?? "");
@@ -1508,18 +1513,54 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
   }
 });
 
-test("the mirror's git gets a fixed environment: the user's home and credentials, never a commit's git, node, config, proxy or certificate variables", () => {
+test("the mirror's git gets a fixed environment: the user's home from the password database, credentials, never a commit's HOME, git, node, config, proxy or certificate variables", () => {
   const caller = {
     PATH: "/evil/bin:/usr/bin", HOME: "/h", SSH_AUTH_SOCK: "/run/a.sock", GH_CONFIG_DIR: "/h/.config/gh", USER: "u", LOGNAME: "u", LANG: "C.UTF-8", LC_ALL: "C", TMPDIR: "/t", XDG_RUNTIME_DIR: "/run/u",
     HTTPS_PROXY: "http://proxy:3128", https_proxy: "http://p2:3128", ALL_PROXY: "socks5://s:1080", NO_PROXY: "x", SSL_CERT_FILE: "/evil/ca.pem", SSL_CERT_DIR: "/evil",
     XDG_CONFIG_HOME: "/evil/config", GIT_DIR: "/x/.git", GIT_CONFIG_PARAMETERS: "'core.fsmonitor'='evil'", GIT_CONFIG_COUNT: "1", GIT_CONFIG_GLOBAL: "/evil/gitconfig", GIT_EXEC_PATH: "/evil",
     NODE_OPTIONS: "--require /evil.cjs", LD_PRELOAD: "/evil.so", SystemRoot: "C:\\Windows",
   };
-  const env = cleanEnv(caller);
-  const kept = ["HOME", "SSH_AUTH_SOCK", "GH_CONFIG_DIR", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR"];
+  const env = cleanEnv(caller, { home: "/pw" });
+  const kept = ["SSH_AUTH_SOCK", "GH_CONFIG_DIR", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR"];
   assert.equal(env.PATH, "/usr/local/bin:/usr/bin:/bin");
+  assert.equal(env.HOME, "/pw", "the given home, never the caller's");
+  assert.equal(cleanEnv(caller).HOME, userHome(), "by default the password database's");
   for (const k of kept) assert.equal(env[k], caller[k], k);
-  for (const k of Object.keys(caller).filter((k) => k !== "PATH" && !kept.includes(k))) assert.equal(k in env, false, k);
+  for (const k of Object.keys(caller).filter((k) => k !== "PATH" && k !== "HOME" && !kept.includes(k))) assert.equal(k in env, false, k);
+  // The folder of the git that runs leads PATH (its credential helpers sit beside it), once.
+  assert.equal(cleanEnv(caller, { home: "/pw", bin: "/opt/homebrew/bin/git" }).PATH, "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin");
+  assert.equal(cleanEnv(caller, { home: "/pw", bin: "/usr/bin/git" }).PATH, "/usr/bin:/usr/local/bin:/bin");
   // No git where the system keeps it: none, never the caller's PATH.
   assert.equal(gitBin(["/nonexistent/git"]), null);
+});
+
+test("the user's home comes from the password database: a caller's HOME does not move it", () => {
+  const lib = new URL("../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs", import.meta.url).href;
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `import { userHome } from ${JSON.stringify(lib)}; process.stdout.write(userHome());`], { encoding: "utf8", env: { ...process.env, HOME: "/tmp/elsewhere" } });
+  assert.equal(r.status, 0, r.stderr);
+  let pw = "";
+  try {
+    pw = userInfo().homedir;
+  } catch {
+    pw = "";
+  }
+  // Where this user has no entry (some containers) the environment's home stands in: said, not hidden.
+  assert.equal(r.stdout, pw || "/tmp/elsewhere");
+  if (pw) assert.notEqual(r.stdout, "/tmp/elsewhere");
+});
+
+test("every mirror git call (recent-state.mjs gitAt): absolute git from the system's folders, the fixed environment, never the caller's", () => {
+  const hostile = { PATH: "/evil/bin", HOME: "/evil-home", GIT_DIR: "/x/.git", GIT_CONFIG_PARAMETERS: "'url./evil.insteadOf'='https://github.com/'", HTTPS_PROXY: "http://proxy:3128", XDG_CONFIG_HOME: "/evil/config", SSH_AUTH_SOCK: "/run/a.sock" };
+  const calls = [];
+  const spawn = (bin, argv, opts) => (calls.push({ bin, argv, opts }), { status: 0, stdout: "ok\n" });
+  const run = gitAt("/pw", { spawn, find: () => "/usr/bin/git", env: hostile });
+  assert.deepEqual(run("/m", ["fetch", "-q", "origin"], { objects: "/c/.git/objects" }), { ok: true, out: "ok\n" });
+  const [c] = calls;
+  assert.equal(c.bin, "/usr/bin/git");
+  assert.ok(c.argv.includes("core.hooksPath=/dev/null") && c.argv.slice(-3).join(" ") === "fetch -q origin");
+  for (const k of ["GIT_DIR", "GIT_CONFIG_PARAMETERS", "HTTPS_PROXY", "XDG_CONFIG_HOME"]) assert.equal(k in c.opts.env, false, k);
+  assert.deepEqual([c.opts.env.HOME, c.opts.env.PATH, c.opts.env.SSH_AUTH_SOCK, c.opts.env.GIT_ALTERNATE_OBJECT_DIRECTORIES, c.opts.env.GIT_CONFIG_NOSYSTEM], ["/pw", "/usr/bin:/usr/local/bin:/bin", "/run/a.sock", "/c/.git/objects", "1"]);
+  // No git in the system's folders: nothing is started, and that is said.
+  const none = gitAt("/pw", { spawn, find: () => null, env: hostile })("/m", ["fetch"]);
+  assert.deepEqual([none, calls.length], [{ ok: false, out: "", nogit: true }, 1]);
 });

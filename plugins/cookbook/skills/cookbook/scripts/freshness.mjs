@@ -10,16 +10,14 @@
 // Git is never run in the checkout (its settings could start a program). The checkout's HEAD is
 // read as a file, the landed head comes from this script's own mirror (recent-state.mjs), and the
 // commits between them are counted in that mirror with the checkout's object files lent to it.
-import { spawnSync } from "node:child_process";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
 import { gitFolders, gitFoldersOfGitDir, gitText, headCommit, mergeHeads } from "./lib/git-folders.mjs";
-import { cleanEnv, ensureMirror, gitBin, gitInvocation, originOf, run as recentState } from "./recent-state.mjs";
+import { cleanEnv, ensureMirror, gitAt, gitBin, originOf, run as recentState, userHome } from "./recent-state.mjs";
 
-export { cleanEnv, gitBin };
+export { cleanEnv, gitBin, userHome };
 
 export const COOKBOOK = "claude-cookbook";
 export const FETCH_TTL_MS = 2 * 60_000; // a mirror fetched this lately is not fetched again
@@ -54,16 +52,10 @@ function checkoutOf(git) {
   return { top: git.top, objects: join(git.shared, "objects"), name: origin.name, ssh: origin.ssh, head: head?.sha ?? "", branch: head?.branch ?? "", merging: mergeHeads(git) };
 }
 
-// Git in the script's own mirror only. `objects` lends it a checkout's object files (data, never
-// settings), so a commit the checkout made can be counted without running git there.
-function realGit(cwd, args, { offline = false, objects = "" } = {}, timeout = 20_000) {
-  const bin = gitBin();
-  if (!bin) return { ok: false, out: "" }; // no git where the system keeps it: not known
-  const { argv, env } = gitInvocation(args, cleanEnv(), { offline });
-  if (objects) env.GIT_ALTERNATE_OBJECT_DIRECTORIES = objects;
-  const r = spawnSync(bin, argv, { cwd, encoding: "utf8", timeout, maxBuffer: 4 * 1024 * 1024, env });
-  return { ok: r.status === 0, out: str(r.stdout) };
-}
+// Git in the script's own mirror only, for `home` (recent-state.mjs gitAt: absolute git, fixed
+// environment). `objects` lends it a checkout's object files (data, never settings), so a commit
+// the checkout made can be counted without running git there.
+const realGit = (home) => gitAt(home, { timeoutMs: 20_000, maxBuffer: 4 * 1024 * 1024 });
 
 // A git runner that stops starting work at a deadline: each call gets what is left of the budget
 // and none once it is spent, so a hook answers inside its own time limit ("not known") instead
@@ -114,10 +106,11 @@ const counter = (git, dir, objects) => (from, to) => {
 
 // How far a checkout is behind what landed: { name, ref, tip, behind, ahead, stale, merging } with
 // null for a count that could not be taken, or { name, error }. `merging`: the checkout is behind,
-// and a merge under way is bringing in a commit that landed (it stopped on a conflict). Until its
+// and a merge under way is bringing in a commit that landed (stopped on a conflict, or its commit
+// being made now). Until its
 // merge commit is made HEAD stays behind, so without this the gate would refuse the very edits
 // and the commit that finish the merge it asked for.
-export function measure({ checkout, home = homedir(), now = Date.now(), git = realGit, source, ttlMs }) {
+export function measure({ checkout, home = userHome(), now = Date.now(), git = realGit(home), source, ttlMs }) {
   if (!SHA.test(checkout.head)) return { name: checkout.name, error: "the checkout's HEAD could not be read" };
   const m = landed({ name: checkout.name, ssh: checkout.ssh, home, now, git, source, ttlMs });
   if (m.error) return { name: checkout.name, error: m.error };
@@ -137,7 +130,7 @@ export const marketplace = (home) => join(home, ".claude", "plugins", "marketpla
 // loaded: { sha, behind, changed, more } | null } or { error }. `loadedRoot` is the plugin folder
 // a Claude Code session loaded, named by its commit (recipes/plugin-version.md); Codex and Gemini
 // read the marketplace clone itself, so they pass none.
-export function cookbookState({ home = homedir(), now = Date.now(), git = realGit, loadedRoot = "", source, ttlMs }) {
+export function cookbookState({ home = userHome(), now = Date.now(), git = realGit(home), loadedRoot = "", source, ttlMs }) {
   const m = landed({ name: COOKBOOK, ssh: false, home, now, git, source, ttlMs });
   if (m.error) return { error: m.error };
   const at = checkoutAt(marketplace(home));
@@ -162,7 +155,7 @@ export function branchLines(checkout, m) {
   if (m.behind === null) return [`- Branch of ${m.name}: NOT KNOWN against ${where} (the commits could not be counted). That is not "up to date": in the checkout run \`git fetch origin && git rev-list --count HEAD..origin/${m.ref}\` and merge when it is not 0.`];
   if (m.behind > 0 && m.merging) {
     return [
-      `- Branch of ${m.name}: ${m.behind} commit${m.behind === 1 ? "" : "s"} BEHIND ${where}, and a merge of what landed is under way (it stopped on a conflict). Finish it: resolve the conflicts, then \`git -C ${quote(checkout.top)} commit --no-edit\`. File edits and that commit pass; a Spine submit is refused until the merge commit is made.`,
+      `- Branch of ${m.name}: ${m.behind} commit${m.behind === 1 ? "" : "s"} BEHIND ${where}, and a merge of what landed is under way. Finish it: resolve any conflicts, then \`git -C ${quote(checkout.top)} commit --no-edit\`. File edits and that commit pass; a Spine submit is refused until the merge commit is made.`,
     ];
   }
   if (m.behind > 0) {
@@ -177,7 +170,7 @@ export function branchLines(checkout, m) {
 }
 
 // The lines about the Cookbook: none when the copy in use is the landed one.
-export function cookbookLines(cb, { home = homedir(), provider = "claude" } = {}) {
+export function cookbookLines(cb, { home = userHome(), provider = "claude" } = {}) {
   if (!cb || cb.error) return [`- Cookbook: NOT KNOWN whether the copy in use is the landed one (${cb?.error ?? "not checked"}).`];
   const lines = [];
   const sync = `node ${quote(join(marketplace(home), "plugins", "cookbook", "skills", "cookbook", "scripts", "freshness-setup.mjs"))} sync`;
@@ -210,7 +203,7 @@ export function verdictOf(checkout, m) {
 // One whole check: { verdict, checkout, m, cb, cookbookStale, text }. `budgetMs`: all of its git
 // calls together take no longer. `catchUp` adds recent-state.mjs's report
 // of the repository (recipes/catch-up.md); it fetches the files it reads from the same mirror.
-export async function check({ path, checkout: given = null, home = homedir(), now = Date.now(), provider = "claude", loadedRoot = "", catchUp = true, git: rawGit = realGit, budgetMs = 0, source, ttlMs, recent = recentState, chats }) {
+export async function check({ path, checkout: given = null, home = userHome(), now = Date.now(), provider = "claude", loadedRoot = "", catchUp = true, git: rawGit = realGit(home), budgetMs = 0, source, ttlMs, recent = recentState, chats }) {
   const git = budgetMs > 0 ? bounded(rawGit, Date.now() + budgetMs) : rawGit;
   const checkout = given ?? checkoutAt(path);
   const m = checkout ? measure({ checkout, home, now, git, source, ttlMs }) : null;

@@ -245,9 +245,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/catch-up.md": {
-      "compressed_sha": "8a3ac526481c00be",
-      "bytes": 2754,
-      "est_tokens": 689,
+      "compressed_sha": "3dc0b7af0350eb2e",
+      "bytes": 3082,
+      "est_tokens": 771,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -427,9 +427,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness-commit.md": {
-      "compressed_sha": "8e3345873c0561fc",
-      "bytes": 5655,
-      "est_tokens": 1414,
+      "compressed_sha": "7698bf08e8c82530",
+      "bytes": 6579,
+      "est_tokens": 1645,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -441,9 +441,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness.md": {
-      "compressed_sha": "16d42f8fc443aadb",
-      "bytes": 7788,
-      "est_tokens": 1947,
+      "compressed_sha": "587df31851382c74",
+      "bytes": 7953,
+      "est_tokens": 1989,
       "audited": true,
       "updated_at": "2026-12-17"
     },

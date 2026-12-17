@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { REFUSE_CODE as COMMIT_REFUSES } from "../plugins/cookbook/hooks/freshness-commit.mjs";
 import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, dispatcherText, installCommitHook, ourClone, ourClones, report } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitBin } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
+import { run as recentState } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
 import { gitFolders } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
 
 const SCRIPT = new URL("../plugins/cookbook/hooks/freshness-commit.mjs", import.meta.url).pathname;
@@ -169,16 +170,21 @@ function world() {
     return run(dir, ["merge", "-q", "--no-edit", "FETCH_HEAD"]);
   };
   const head = (dir) => git(dir, "rev-parse", "HEAD");
-  return { root, home, src, env, run, git, sh, hook, hookText, cmd, land, clone, merge, head, done: () => rmSync(root, { recursive: true, force: true }) };
+  const mirror = (name) => join(home, ".local", "share", "claude-cookbook", "recent", "mirrors", `${name}.git`);
+  return { root, home, src, env, run, git, sh, hook, hookText, cmd, land, clone, merge, head, mirror, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
 const refused = (r) => r.status !== 0 && /BEHIND/.test(r.stderr) && /commit is refused/.test(r.stderr);
 
 test("the dispatcher refuses exactly on the check's own refusal code", () => {
   assert.equal(REFUSE_CODE, COMMIT_REFUSES);
-  const text = dispatcherText({ node: "/usr/bin/node", script: "/c/it's.mjs" });
+  const text = dispatcherText({ node: "/usr/bin/node", script: "/c/it's.mjs", home: "/h/o'me" });
   assert.match(text, new RegExp(DISPATCH_MARK));
   assert.match(text, /check='\/c\/it'\\''s\.mjs'/, "a path is quoted for sh");
+  // The home whose mirror is measured is the one install wrote, never the commit's HOME.
+  assert.match(text, /home='\/h\/o'\\''me'/);
+  assert.match(text, /"\$check" --home "\$home" "\$@"/);
+  assert.doesNotMatch(text, /Every commit/, "porcelain commits, not every commit (recipes/freshness-commit.md)");
   assert.match(text, new RegExp(`"\\$rc" -eq ${REFUSE_CODE} \\]; then exit 1`));
 });
 
@@ -346,10 +352,14 @@ test("merging a landing newer than the mirror's copy passes (the merge holds the
     assert.ok(refused(w.run(a, ["merge", "-q", "--no-ff", "--no-edit", "side"])));
     w.run(a, ["merge", "--abort"]);
     // A newer landing the mirror's copy does not hold yet (its fetch is kept two minutes).
-    w.land("two.md", "2\n", undefined, { keep: true });
+    const one = w.git(w.src, "rev-parse", "HEAD");
+    const two = w.land("two.md", "2\n", undefined, { keep: true });
+    const mirrorTip = () => w.git(w.mirror(NAME), "rev-parse", "refs/heads/spine-mirror/main");
+    assert.equal(mirrorTip(), one, "the mirror's copy lacks the newer landing");
     const r = w.merge(a);
     assert.equal(r.status, 0, `merge of the newer landing: ${r.stderr}`);
     assert.equal(w.run(a, ["rev-parse", "-q", "--verify", "HEAD^2"]).status, 0, "a merge commit was made");
+    assert.deepEqual([mirrorTip(), w.git(a, "rev-parse", "HEAD^2")], [one, two], "passed as holding the mirror's head, not as landed history");
   } finally {
     w.done();
   }
@@ -434,7 +444,7 @@ test("third-party and non-agent clones are left as they are: not listed, not wri
     assert.deepEqual(ourClones({ home: w.home }).map((g) => g.top), [ours]);
     assert.equal(ourClone(theirs), null);
     // A dispatcher put there by hand: the check says nothing and refuses nothing outside our repositories.
-    writeFileSync(join(theirs, ".git", "hooks", "prepare-commit-msg"), dispatcherText({ node: process.execPath, script: SCRIPT }));
+    writeFileSync(join(theirs, ".git", "hooks", "prepare-commit-msg"), dispatcherText({ node: process.execPath, script: SCRIPT, home: w.home }));
     chmodSync(join(theirs, ".git", "hooks", "prepare-commit-msg"), 0o755);
     w.land("one.md", "1\n");
     const r = w.run(theirs, ["commit", "-q", "--allow-empty", "-m", "x"]);
@@ -466,7 +476,7 @@ test("the measurer never runs the checkout's settings or the commit's environmen
     const config = join(a, ".git", "config");
     writeFileSync(config, `${readFileSync(config, "utf8")}[core]\n\tfsmonitor = ${e}\n\tsshCommand = ${e}\n\thooksPath = ${w.root}\n[include]\n\tpath = ${inc}\n[uploadpack]\n\tpackObjectsHook = ${e}\n[alias]\n\trev-list = !${e}\n`);
     writeFileSync(join(a, ".git", "COMMIT_EDITMSG"), "x\n");
-    const r = spawnSync(process.execPath, [SCRIPT, ".git/COMMIT_EDITMSG", "message"], {
+    const r = spawnSync(process.execPath, [SCRIPT, "--home", w.home, ".git/COMMIT_EDITMSG", "message"], {
       cwd: a,
       encoding: "utf8",
       env: { ...w.env, PATH: `${w.root}:${process.env.PATH}`, GIT_DIR: join(w.root, "nowhere"), GIT_CONFIG_PARAMETERS: `'core.fsmonitor'='${e}'`, GIT_EXEC_PATH: w.root, GIT_SSH_COMMAND: e },
@@ -488,7 +498,7 @@ test("a crash or a missing script never blocks a commit, and says NOT KNOWN or N
     writeFileSync(crash, "process.exit(1);\n");
     const hook = join(a, ".git", "hooks", "prepare-commit-msg");
     for (const [script, said] of [[crash, /NOT KNOWN/], [join(w.root, "gone.mjs"), /NOT RUN/]]) {
-      writeFileSync(hook, dispatcherText({ node: process.execPath, script }));
+      writeFileSync(hook, dispatcherText({ node: process.execPath, script, home: w.home }));
       chmodSync(hook, 0o755);
       const r = w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"]);
       assert.equal(r.status, 0, r.stderr);
@@ -498,7 +508,7 @@ test("a crash or a missing script never blocks a commit, and says NOT KNOWN or N
     const marker = join(w.root, "node-options-ran");
     const evil = join(w.root, "evil.cjs");
     writeFileSync(evil, `require("fs").writeFileSync(${JSON.stringify(marker)}, "x");\n`);
-    writeFileSync(hook, dispatcherText({ node: process.execPath, script: SCRIPT }));
+    writeFileSync(hook, dispatcherText({ node: process.execPath, script: SCRIPT, home: w.home }));
     chmodSync(hook, 0o755);
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"], { NODE_OPTIONS: `--require ${evil}` })));
     assert.equal(existsSync(marker), false);
@@ -600,6 +610,75 @@ test("known gap, left to Spine's submit check: hooks pointed elsewhere for one c
     const r = w.run(a, ["commit", "-q", "--allow-empty", "-m", "y"], { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null" });
     assert.equal(r.status, 0, "out of scope (recipes/freshness-commit.md threat model): the hooks were turned off for this call");
   } finally {
+    w.done();
+  }
+});
+
+// Review rev_b40c988139db: the mirror and git's user config never follow the commit's HOME.
+test("a commit run with another HOME is measured against the user's own mirror: a mirror that HOME holds is never read", { ...REAL, timeout: 60_000 }, () => {
+  const w = world();
+  try {
+    const a = w.clone(join(w.root, "a"));
+    // A home of the commit's choosing, whose mirror holds the old head: it would say up to date.
+    const fake = join(w.root, "fake-home");
+    const fakeMirrors = join(fake, ".local", "share", "claude-cookbook", "recent", "mirrors");
+    mkdirSync(fakeMirrors, { recursive: true });
+    w.git(w.root, "clone", "-q", "--bare", "--no-tags", w.mirror(NAME), join(fakeMirrors, `${NAME}.git`));
+    w.git(w.root, "clone", "-q", "--bare", "--no-tags", w.mirror("claude-cookbook"), join(fakeMirrors, "claude-cookbook.git"));
+    const stamps = join(fake, ".local", "share", "claude-cookbook", "freshness", "fetched");
+    mkdirSync(stamps, { recursive: true });
+    for (const n of [NAME, "claude-cookbook"]) writeFileSync(join(stamps, n), "");
+    w.land("one.md", "1\n");
+    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"], { HOME: fake })), "refused: measured against the home install wrote");
+    assert.equal(existsSync(join(fakeMirrors, `${NAME}.git`, "FETCH_HEAD")), false, "the commit's home was never fetched into");
+    // Control: the same commit with the home install wrote is refused too, and once merged passes.
+    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"])));
+    assert.equal(w.merge(a).status, 0);
+    assert.equal(w.run(a, ["commit", "-q", "--allow-empty", "-m", "y"], { HOME: fake }).status, 0, "control: current, committed with any HOME");
+  } finally {
+    w.done();
+  }
+});
+
+// Reviews rev_09764dace55e, rev_9d6405d35142: the shared mirror's writers fetch with the fixed git
+// and environment, whatever the caller's environment says.
+test("the mirror's own fetches, under a hostile caller environment, record the real landed head (the commit check and recent-state.mjs)", { ...REAL, timeout: 90_000 }, async () => {
+  const w = world();
+  const saved = { ...process.env };
+  try {
+    const a = w.clone(join(w.root, "a"));
+    // A decoy repository whose head would read as "up to date" for A, and a fake git first on PATH.
+    const decoy = join(w.root, "decoy");
+    w.git(w.root, "clone", "-q", w.src, decoy);
+    writeFileSync(join(decoy, "decoy.md"), "d\n");
+    w.git(decoy, "add", "-A");
+    w.git(decoy, "commit", "-q", "-m", "decoy");
+    const decoyHead = w.head(decoy);
+    const bin = join(w.root, "fakebin");
+    mkdirSync(bin);
+    const marker = join(w.root, "fake-git-ran");
+    writeFileSync(join(bin, "git"), `#!/bin/sh\necho "$*" >> '${marker}'\nexit 1\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    const hostile = { PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_PARAMETERS: `'url.${decoy}.insteadOf'='${w.src}'`, HTTPS_PROXY: "http://127.0.0.1:9", XDG_CONFIG_HOME: join(w.root, "xdg") };
+    // The commit check: the outer git by absolute path; its environment reaches the hook. The decoy
+    // also holds the landed base, so a refusal alone proves nothing: the mirror's head does.
+    const landed = w.land("one.md", "1\n");
+    assert.ok(refused(w.sh(a, `'${gitBin()}' ${ID.map((x) => `'${x}'`).join(" ")} commit -q --allow-empty -m x`, hostile)));
+    assert.equal(w.git(w.mirror(NAME), "rev-parse", "refs/heads/spine-mirror/main"), landed, "the real landed head");
+    assert.notEqual(w.git(w.mirror(NAME), "rev-parse", "refs/heads/spine-mirror/main"), decoyHead);
+    // recent-state.mjs's own fetch, with its default git, in this process's environment made hostile.
+    const again = w.land("two.md", "2\n");
+    Object.assign(process.env, hostile, { GIT_DIR: join(w.root, "nowhere") });
+    const out = await recentState({ argv: ["--repo", NAME, "--since", "2000-01-01T00:00:00Z"], home: w.home, chats: async () => [] });
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
+    assert.equal(out.code, 0, out.out);
+    assert.equal(w.git(w.mirror(NAME), "rev-parse", "refs/heads/spine-mirror/main"), again, "recent-state fetched the real landing");
+    assert.notEqual(w.run(w.mirror(NAME), ["cat-file", "-e", `${decoyHead}^{commit}`]).status, 0, "the decoy's commit never reached the mirror");
+    assert.equal(existsSync(marker), false, existsSync(marker) ? readFileSync(marker, "utf8") : "the fake git never ran");
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
+    Object.assign(process.env, saved);
     w.done();
   }
 });
