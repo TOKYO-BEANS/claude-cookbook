@@ -12,5 +12,7 @@ Route: official `browse` CLI (1 short cmd -> 1 short JSON answer; no plugin or M
   - Before any task opening > a few sessions: read `browse cloud projects usage <project id>` (`browse cloud projects list` prints id).
   - Stop at allowance & report it.
   - Batch that could use > 10 browser hrs -> needs owner's yes before starting, regardless of remaining allowance.
+- **Functions (`browse functions`):** enabled on our plan (`GET /v1/functions` 200; `us-west-2` only, 60–900 s timeout, no `keepAlive`/persistent storage, shared `/tmp` not isolated, 25 MB build, 64 KB params). Does NOT replace `browse` (1-step/script) or Stagehand (interactive multi-step); consider only for deployed API/webhook-triggered public-page TypeScript jobs (requires vetting `@browserbasehq/sdk-functions` >24 h + 3 scans + Spine `--vet`; NEVER attach private logins/secrets via `browse functions secrets` w/o Stop #4 owner yes).
+- **External catalog hygiene:** NEVER run `browse skills add`, `browse skills install`, or `browse templates clone` unvetted (external unvetted code/instructions; `browse skills show` bundled local guide is safe).
 
 More: [limits and what stays out](cloud-browser-rules.md), [setup and updates](cloud-browser-setup.md), [Browser automation in a session (Stagehand)](stagehand.md).

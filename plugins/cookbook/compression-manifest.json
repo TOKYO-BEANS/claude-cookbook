@@ -287,11 +287,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/cloud-browser.md": {
-      "compressed_sha": "e07961b7c23fe46e",
-      "bytes": 1695,
-      "est_tokens": 424,
+      "compressed_sha": "a5c3490794b793c0",
+      "bytes": 2453,
+      "est_tokens": 614,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/cloudflare.md": {
       "compressed_sha": "46962946f5d633b2",
@@ -427,11 +427,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/firecrawl.md": {
-      "compressed_sha": "2f93dfccf3c6e8fd",
-      "bytes": 2662,
-      "est_tokens": 666,
+      "compressed_sha": "a43d8d1590d0e0b9",
+      "bytes": 4229,
+      "est_tokens": 1058,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/gemini-teaming.md": {
       "compressed_sha": "b38c7014835e05e5",

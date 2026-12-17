@@ -300,6 +300,27 @@
       "brief": "Keep universal plugins/cookbook/skills/cookbook/scripts/work-queue.mjs in sync with Spine active symbol-claims overlap checking: add normalizeSpineOverlapClaims(rawClaims) and fail-open loadSpineActiveClaims({ spineCliPath, spawnFn, env }) (invoking spine claims list --active --limit 1000 only when the Spine CLI exists, never blocking when offline/absent), accept optional --spine-claims-json <path> on next for deterministic fixture testing, include normalized active Spine symbol claims in pickNextSlice overlap checks alongside board.mjs and in-progress claims, expose activeSpineClaims and spineClaimsWarning when applicable, add unit tests in scripts/work-queue.test.mjs, and update recipes/work-queue.md if needed within its byte budget (verify node scripts/check.mjs --room).",
       "priority": 20,
       "note": "Added opt-in Spine symbol overlap checks and deterministic --spine-claims-json fixtures. Claims skip conflicting files without consuming lanes. Live lookup failures warn and allow refill."
+    },
+    {
+      "id": "firecrawl-v130-browserbase-capability-audit",
+      "title": "Audit Firecrawl v1.30.0 (interact/agent/parse/mcp) and Browserbase browse-functions",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/firecrawl-browserbase-audit"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/recipes/firecrawl.md",
+        "plugins/cookbook/skills/cookbook/recipes/cloud-browser.md",
+        "plugins/cookbook/compression-manifest.json",
+        "handoff/2026-12-17-firecrawl-browserbase-capability-audit.md"
+      ],
+      "dependsOn": [],
+      "status": "done",
+      "preferredTeammate": "auto",
+      "brief": "Audit Firecrawl v1.30.0 interact, agent (within 5 free daily runs), parse (PDF), gov, and v2/mcp-search vs v2/mcp plus Browserbase browse-functions availability and stack fit at USD 0 spend; update recipes only where proven wins warrant it and record findings in handoff.",
+      "priority": 20,
+      "note": "Verified Firecrawl v1.30.0 agent (0 credits), gov (0 credits), parse (1 cr/page, public-only Stop #4 guard), interact (2 cr/min code vs 7 cr/min prompt), v2/mcp (44 tools) vs OAuth-only v2/mcp-search (HTTP 401 on API keys), and Browserbase Functions (HTTP 200 enabled, us-west-2 niche only); updated firecrawl.md and cloud-browser.md."
     }
   ]
 }

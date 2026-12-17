@@ -1,8 +1,10 @@
 # Firecrawl without surprises
 
-- Behind tool search (`"alwaysLoad": false`, 16 November 2026: -10,031 tok/session): before 1st call in session, load via `ToolSearch` w/ `select:mcp__firecrawl__firecrawl_scrape` (or needed tool).
-- Scrape/map/search spend credits; JSON/extract cost extra. Check balance before batches.
-- Every crawl needs explicit `limit`; every agent run needs explicit `maxCredits` & `effort: "low"`.
+- Behind tool search (`"alwaysLoad": false`, 16 November 2026: -10,031 tok/session): before 1st call in session, load via `ToolSearch` w/ `select:mcp__firecrawl__firecrawl_scrape` (or needed tool). Keep API-key MCP configs (`~/.claude.json`, `~/.codex/config.toml`) on `https://mcp.firecrawl.dev/v2/mcp` (44 tools, ~205 KB behind tool search); NEVER point API-key configs at plugin URL `https://mcp.firecrawl.dev/v2/mcp-search` (OAuth-only for `claude.ai` connectors; rejects Bearer API keys w/ HTTP 401).
+- Scrape/map/search spend credits; JSON/extract cost extra. Check balance (`firecrawl credit-usage --json`) before batches. `firecrawl gov` (US federal/state law/regs) & Research Index cost `0` credits.
+- Every crawl needs explicit `limit`; every `agent` run (5 free daily runs -> `creditsUsed: 0`, `--model spark-2`) needs explicit `maxCredits`/`--max-credits` (`>2500` bills paid), `effort: "low"`, & `--no-alexandria` unless paid Alexandria calls are intended. Follow-up `--thread` turns inherit `schema`/`urls` but NOT `maxCredits` -> re-pass `--max-credits` each turn.
+- **`parse` (`/v2/parse`):** local files <=50 MB (PDF/DOCX/XLSX/HTML; PDF = 1 credit/page; `pages`/`blocks`/`pageMarkers` add `0` credits). **PUBLIC files ONLY** (why: uploads file to `parse.firecrawl.dev` -> Stop #4 forbids private/client/internal docs w/o owner yes; use local `pdf`/`docx`/`xlsx` skills instead).
+- **`interact` (live browser after scrape):** 2 credits/min code mode (`-c`), 7 credits/min w/ AI prompt (1-min min, prorated/s after; TTL 10 min, idle 5 min). ALWAYS run `firecrawl interact stop` & run outside repo or keep `.firecrawl/` ignored (why: writes scrape state to `.firecrawl/` in CWD & dirties git checkouts); NEVER pass logins or `profile` auth (keep logins on local `agent-browser`). Prefer Browserbase (`browse`/Stagehand, 100 hrs/mo included) for general browser work; use `interact` only for quick public follow-up on an already-scraped page.
 - Monitors need explicit schedule & reading `estimatedCreditsPerMonth` before creation. Recurring monitor spends monthly -> NEEDS owner's yes for that task.
 - Blocked/bot-protected site: retrying elsewhere won't fix it -> report it.
 - HTTP 402 ("Insufficient credits") stops Firecrawl: report, use Parallel where it covers need, name refill date (10th). HTTP 429 (rate limit): wait & retry.
