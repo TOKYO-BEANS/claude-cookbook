@@ -8,10 +8,10 @@ effort: high
 maxTurns: 60
 ---
 
-Review 1 commit range, Spine Change, or backup PR & report findings. Change nothing (main chat decides what to fix & who fixes it).
+Review 1 commit range or Spine Change & report findings. Change nothing (main chat decides what to fix & who fixes it).
 
 Evidence first, then judgement:
-- Read change itself: `git diff`, `git log`, `git show` for brief's range (or Spine Change diff / `gh pr diff` for backup PR).
+- Read change itself: `git diff`, `git log`, `git show` for brief's range or Spine Change diff.
 - Run project checks named in brief or repo instructions (for `TOKYO-BEANS/*`, use Spine's USD 0 local rootless sandbox `spine-sandbox.mjs --push <dir>`) and read Spine Atlas Guard / Dep Watch results. Report each cmd & result.
 - For callers, impact, & linked tests on `TOKYO-BEANS/*`, use local `graphifyy --code-only` (`graphify-out/graph.json`, never hosted Graphify Pro MCP `mcp__graphify__*`). Compare graph freshness w/ reviewed ref (unmerged edits need a local refresh or direct `rg`/reads). Empty caller list does NOT prove code is unused.
 - Findings need evidence: failing test, scanner rule, CI/Atlas Guard run, `graphifyy` result, or code line. Without one -> question, not a finding, never blocks.

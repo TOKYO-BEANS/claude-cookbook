@@ -142,7 +142,7 @@ test("the To update line follows the installed kind", () => {
   assert.equal(update({ installedKind: "skill", name: "stop-slop" }),
     '- To update: say "update stop-slop" (read the diff, copy the skill, record the commit).');
   assert.equal(update({ installedKind: "project", name: "ts-rust", repository: "o/app" }),
-    '- To update: say "update ts-rust" (the version pull request in o/app, which Dependabot opens).');
+    '- To update: say "update ts-rust" (the version Change in o/app, which Spine Dep Watch opens).');
   // The tool line names the kind.
   assert.equal(lines({ installedKind: "plugin", name: "Superpowers" })[2], "Superpowers 0.11.3 -> 0.11.4, plugin");
   assert.equal(lines({ installedKind: "command", name: "Git" })[2], "Git 0.11.3 -> 0.11.4, installed command");
@@ -998,7 +998,7 @@ test("a project dependency: the lockfile is read from the mapped repository, and
   const next = await cli(["run", ...at(state, "2026-11-14", "--no-read")], fakes({ npm: "1.32.0", gh: lock("1.31.0") }), cat);
   assert.equal(next.code, 0, next.err);
   assert.ok(next.out.includes("1.31.0 -> 1.32.0, dependency in example-owner/site-one\n"), next.out);
-  assert.ok(next.out.includes("(the version pull request in example-owner/site-one, which Dependabot opens)"), next.out);
+  assert.ok(next.out.includes("(the version Change in example-owner/site-one, which Spine Dep Watch opens)"), next.out);
   assert.equal(readJson(join(state, "runs", "2026-11-14", "result.json")).changes[0].repository, "example-owner/site-one");
 });
 
@@ -1245,8 +1245,8 @@ test("recipeText: every recipe the real catalog names is found; setup and eviden
     assert.equal(text.match(/^# /gm).length, 1, t.id + ": one page only");
   }
   // The page that says how the tool is used goes; the page with this PC's paths and key names does not.
-  const sandboxes = recipeText(pages, "Sandboxes (Spine primary, Depot backup)");
-  assert.match(sandboxes, /Every job goes through the script/);
+  const sandboxes = recipeText(pages, "Sandboxes (Spine)");
+  assert.match(sandboxes, /Every vetting job goes through the script/);
   assert.doesNotMatch(sandboxes, /The state folder|\.local\/share\/sandbox-run/);
 });
 

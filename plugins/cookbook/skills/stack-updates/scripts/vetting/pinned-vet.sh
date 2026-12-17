@@ -5,7 +5,7 @@
 # (same overrides, the new version), unpacks it without running any script, and runs
 # OSV-Scanner, Gitleaks and Trivy. Nothing is executed on this PC and the install is not
 # touched. It stops when the lockfile or the unpack fails. Last, pinned-sandbox.sh runs the
-# package once in the vetting sandbox (Spine primary via sandbox-run.mjs --vet; Depot warm backup), and prints what that did.
+# package once in Spine's vetting sandbox (via sandbox-run.mjs --vet), and prints what that did.
 set -uo pipefail
 FOLDER="$1"; PKG="$2"; VER="$3"
 # Before any `cd`: started by a relative path, the folder of this file is found only from here.

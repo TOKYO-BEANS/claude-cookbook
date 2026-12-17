@@ -2,7 +2,7 @@
 
 Standing route since 27 Nov 2026 (trial kept same day; owner dialog "option 2"): not all threads need to start on boat—use when fitting, compute-limited, or proactively before limits so PC never throttles again. Why: local chat uses 0.3–4 GB RAM w/ children vs 1 local `ssh` forward (6 MB) for boat.
 
-- **What:** T3 Code server in boat sandbox via `boat forward`, linked to local T3 as an environment. Full T3 chat: Claude Code runs on owner's subscription via boat's AI credentials proxy (placeholder keys only; plan token NEVER enters sandbox, unlike [Depot](sandboxes-claude.md)). Opus 5.5, high effort.
+- **What:** T3 Code server in boat sandbox via `boat forward`, linked to local T3 as an environment. Full T3 chat: Claude Code runs on owner's subscription via boat's AI credentials proxy (placeholder keys only; plan token NEVER enters sandbox). Opus 5.5, high effort.
 - **Money:** boat plan USD 20/mo (next 16 Dec 2026); proxy USD 1/day while on (same-day restart adds nothing, seen 27 Nov) + USD 1/1,000 reqs from wallet. Both inside owner's standing yes.
 - **Stops:** wallet top-up, larger plan, or size > `default` stops for owner. `boat-chat.mjs up` warns aloud if wallet < USD 5.
 

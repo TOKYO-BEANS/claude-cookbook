@@ -45,8 +45,6 @@ export const VERSION_COMMANDS = Object.freeze({
   "git/cli": { argv: ["git", "--version"], pattern: /^git version (\S+)/m },
   "node/runtime": { argv: ["node", "--version"], pattern: /^v(\d+\.\d+\.\d+)\s*$/m },
   "github/gh-cli": { argv: ["gh", "--version"], pattern: /^gh version (\d+\.\d+\.\d+)/m },
-  "depot/cli": { argv: ["depot", "--version"], pattern: /^depot version (\d+\.\d+\.\d+)/m },
-  "semgrep/cli": { argv: ["semgrep", "--version"], pattern: /^(\d+\.\d+\.\d+)\s*$/m },
   "gitleaks/cli": { argv: ["gitleaks", "version"], pattern: /^(\d+\.\d+\.\d+)\s*$/m },
   "trivy/cli": { argv: ["trivy", "--version"], pattern: /^Version: (\d+\.\d+\.\d+)/m },
   "osv-scanner/cli": { argv: ["osv-scanner", "--version"], pattern: /^osv-scanner version: (\d+\.\d+\.\d+)/m },
@@ -94,7 +92,7 @@ export const VERSION_COMMANDS = Object.freeze({
 // balance line), not just a zero exit. Each pattern was written against the real
 // output on the owner's PC on 13 November 2026, except `proton-pass-cli`, which
 // was signed out that day (its pattern was written against the signed-in output
-// on 14 November 2026), and `depot`, written on the Ubuntu laptop on 19 November 2026.
+// on 14 November 2026).
 // No result keeps account detail: only the service name and, on a failure, a
 // scrubbed error of at most 200 characters. Jev has no entry: `connect.mjs` reads
 // the Jev compaction plugin's decision log instead. `claude mcp list` is run once by `connect.mjs`
@@ -102,11 +100,6 @@ export const VERSION_COMMANDS = Object.freeze({
 const shim = (name, ...args) => [`{bin}/${name}`, ...args];
 export const CONNECTION_CHECKS = Object.freeze({
   github: { argv: ["gh", "api", "user", "--jq", ".login"], ok: /^(?!(?:null|error|none|undefined|true|false)\s*$)[A-Za-z0-9][A-Za-z0-9-]{0,38}\s*$/im },
-  // Depot answers with the organisation token of the key store (`depot-org`): the CLI is not
-  // signed in on Linux, and this read never asks for a login. One finalized invoice comes back
-  // as JSON (seen on 19 November 2026); the result keeps none of it. Not `org credits`: Depot
-  // allows that read once a minute, so a second run in that minute would read as broken.
-  depot: { argv: ["node", "{bin}/with-key.mjs", "depot-org", "DEPOT_TOKEN", "depot", "org", "invoices", "list", "--page-size", "1"], ok: /^\{\s*"invoices":\s*\[/ },
   firecrawl: { argv: shim("firecrawl", "--status"), ok: /Credits: [\d,]+ \/ [\d,]+/ },
   browserbase: { argv: shim("browse", "cloud", "projects", "list"), ok: /"concurrency":\s*\d+/ },
   // A signed-in CLI answers with "- Key: value" lines, among them "- Personal Access Token:
@@ -120,8 +113,7 @@ export const CONNECTION_CHECKS = Object.freeze({
 // The hosted MCP servers watched for skills (Skills over MCP): when one serves skills, the
 // report says so, and our own skill for that job is retired (Cookbook
 // `options/mcp-features.md`). `lib/mcp-skills.mjs` asks with no key, so only a server that
-// answers `initialize` without a sign-in is here: Graphify answers 401 (25 November 2026)
-// and is checked by hand at its releases. A count is news once, when it changes (the state keeps it).
+// answers `initialize` without a sign-in is here. A count is news once, when it changes (the state keeps it).
 export const MCP_SKILL_SERVERS = Object.freeze([
   { service: "Firecrawl", argv: ["node", "{lib}/mcp-skills.mjs", "https://mcp.firecrawl.dev/v2/mcp"] },
   { service: "Parallel", argv: ["node", "{lib}/mcp-skills.mjs", "https://mcp.parallel.ai/mcp/claude"] },

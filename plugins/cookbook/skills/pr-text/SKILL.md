@@ -1,6 +1,6 @@
 ---
 name: pr-text
-description: Use when writing the text of a Spine Change (`spine bridge submit`) or pull request (its title and body), before submitting a Change or backup PR, or when asked for a change/PR description.
+description: Use when writing the text of a Spine Change (`spine bridge submit`) or pull request (its title and body), before submitting a Change, or when asked for a change description.
 ---
 
 Write the body in three parts. Keep it short and use the project's own words.

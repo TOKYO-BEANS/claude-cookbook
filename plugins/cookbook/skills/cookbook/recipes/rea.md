@@ -1,7 +1,7 @@
 # Reverse engineering (REA)
 
 - **Use:** Claim depends on shipped software w/o source (vendor binary, .NET assembly, Electron/JS app, installer/archive, DB file, saved HAR/SAZ capture). Jobs: closed-system storage/export, diff between 2 app versions, how someone's feature works before building yours.
-- **NOT for:** Repos w/ source (Graphify, `rg`), live web pages (Firecrawl), or unauthorized targets. REA disclaimer forbids bypassing DRM, licence checks, anti-cheat, or auth, & copying protected code.
+- **NOT for:** Repos w/ source (`graphifyy`, `rg`), live web pages (Firecrawl), or unauthorized targets. REA disclaimer forbids bypassing DRM, licence checks, anti-cheat, or auth, & copying protected code.
 - **Workflow (`reverse-engineer-anything` skill):** Route by target type, take summary first, cite Evidence IDs, separate observed / inferred / unknown. Close native sessions w/ `close_binary`. Verify consequential conclusions w/ a second evidence kind (why: decompiled output can be wrong).
 - **Static before runtime:** Browser/process capture, Frida, & adb run or attach to target -> use ONLY when static evidence cannot answer. Ask first before touching a live third-party system (incl. logins & licence pools) or production machine.
 - **Copies & privacy:** Work on copies; open live SQLite DB ONLY via quiescent backup snapshot. Keep creds & personal data out of opened files (why: REA runs locally, but results go to model).

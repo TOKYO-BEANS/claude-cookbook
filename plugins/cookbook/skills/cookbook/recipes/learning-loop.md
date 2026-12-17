@@ -20,7 +20,7 @@ Every session is kept, reviewed weekly, and recurring mistakes & owner directive
   - info agent searched long for or couldn't see;
   - tool call reading far more than it used;
   - recurring walls of text in assistant replies (`>= 1,500` chars spotlight in digest — review signal, NOT a cap; never enforce a char/line limit; check whether verbose templates, scheduled prompts, or inline dumps caused unnecessary fatigue; [owner-replies.md](owner-replies.md)).
-- **Promote** via normal Spine Change (or owner-approved direct edit w/ backup for local `~/.claude/CLAUDE.md`; explicit backup PR only when requested) following the 3-tier shared hierarchy above:
+- **Promote** via normal Spine Change (or owner-approved direct edit w/ backup for local `~/.claude/CLAUDE.md`) following the 3-tier shared hierarchy above:
   - NEVER loosen a check to make a repeat go away.
   - Ask owner first for any law changing how owner works (incl. global `~/.claude/CLAUDE.md` edits).
   - Bash mistake visible in cmd text -> shell guard (`hooks/shell-guard-lib.mjs`, run by Bash hook), denying w/ exact next step. Since 23 Nov 2026 stops `pkill -f` patterns matching their own shell & `rm -rf`.

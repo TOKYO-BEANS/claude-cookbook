@@ -169,11 +169,11 @@ test("review of #108: an odd quote in a commit message's here-document, and a qu
   assert.deepEqual(r.map((x) => x.dir), ["C:/r/sub"]);
 });
 
-test("decide: a listed repository is denied with the route; others run", () => {
+test("decide: a listed or TOKYO-BEANS/* repository is denied with the Spine route; others run", () => {
   const out = decide({ input: ask("npm test"), deps: deps() });
   assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /github\.com\/o\/r is on sandbox-run's upload list/);
-  assert.match(out.hookSpecificOutput.permissionDecisionReason, /node "C:\/p\/sandbox-run\.mjs" --type default --timeout 1200 --push "C:\/w\/r" -- bash -c 'npm test'/);
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /github\.com\/o\/r routes tests and scans/);
+  assert.match(out.hookSpecificOutput.permissionDecisionReason, /Depot sandboxes were retired on 17 December 2026/);
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /# local-run: <why>/);
   // The escape is a closed list of three cases, and names nothing of Windows.
   assert.match(out.hookSpecificOutput.permissionDecisionReason, /only when it needs this PC itself: its key store, its display, or an app installed on it/);
@@ -184,10 +184,11 @@ test("decide: a listed repository is denied with the route; others run", () => {
   assert.equal(decide({ input: ask("git status"), deps: deps() }), null);
   assert.equal(decide({ input: { tool_name: "Read", tool_input: { file_path: "npm test" } }, deps: deps() }), null);
   assert.equal(decide({ input: ask("npm test", "PowerShell"), deps: deps() }).hookSpecificOutput.permissionDecision, "deny");
-  assert.match(decide({ input: ask("semgrep ci"), deps: deps() }).hookSpecificOutput.permissionDecisionReason, /Spine Atlas Guard & Dep Watch/);
+  assert.match(decide({ input: ask("semgrep ci"), deps: deps() }).hookSpecificOutput.permissionDecisionReason, /Semgrep was retired on 17 December 2026.*Spine Atlas Guard & Dep Watch/);
+  assert.match(decide({ input: ask("semgrep scan --config p/default ."), deps: deps() }).hookSpecificOutput.permissionDecisionReason, /Semgrep was retired on 17 December 2026/);
 
-  // TOKYO-BEANS/* own repos route tests to zero-flag $0 Spine local rootless sandbox (omitting `-- <command>`).
-  const ownRepo = { ...REPO, key: "github.com/tokyo-beans/claude-cookbook", top: "/home/agent/work/claude-cookbook" };
+  // TOKYO-BEANS/* own repos route tests strictly to zero-flag $0 Spine local rootless sandbox (zero Depot fallback).
+  const ownRepo = { ...REPO, listed: false, key: "github.com/tokyo-beans/claude-cookbook", top: "/home/agent/work/claude-cookbook" };
   assert.equal(isOwnRepo(ownRepo.key), true);
   assert.equal(isOwnRepo(REPO.key), false);
   assert.equal(spineInstead(ownRepo, { spineScript: "/s/spine-sandbox.mjs" }), 'node "/s/spine-sandbox.mjs" --push "/home/agent/work/claude-cookbook"');
@@ -198,7 +199,7 @@ test("decide: a listed repository is denied with the route; others run", () => {
   assert.equal(ownOut.hookSpecificOutput.permissionDecision, "deny");
   assert.match(ownOut.hookSpecificOutput.permissionDecisionReason, /Spine's \$0 local rootless sandbox/);
   assert.match(ownOut.hookSpecificOutput.permissionDecisionReason, /node "\/s\/spine-sandbox\.mjs" --push "\/home\/agent\/work\/claude-cookbook"/);
-  assert.match(ownOut.hookSpecificOutput.permissionDecisionReason, /Warm backup only on real exit-75/);
+  assert.doesNotMatch(ownOut.hookSpecificOutput.permissionDecisionReason, /Warm backup|Depot/);
 });
 
 test("decide: while memory is short, a run waits in any folder, past # local-run", () => {
@@ -210,7 +211,7 @@ test("decide: while memory is short, a run waits in any folder, past # local-run
     const why = out.hookSpecificOutput.permissionDecisionReason;
     assert.match(why, /^Not run now: this laptop is short of memory \(memory available 9% \(1\.3 GB\), under 25%\)/);
     assert.match(why, /spine-sandbox\.mjs --push <dir>/);
-    assert.match(why, /sandbox-run\.mjs/);
+    assert.match(why, /Semgrep and Depot sandboxes were retired/);
   }
   // Enough memory: the route as before. No reading: the same.
   assert.equal(decide({ input: ask("npm test"), deps: withLoad(null, []) }), null);

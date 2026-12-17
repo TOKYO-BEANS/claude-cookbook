@@ -42,8 +42,6 @@ import {
   SPINE_VET_PROBE_SCRIPT,
   buildSanitizedSpineEnv,
   buildSpineVetArgs,
-  envelope,
-  frames,
   masker,
   parseVetProbeCommand,
   validateSpineVetReport,
@@ -555,8 +553,8 @@ describe("fast-check property invariants", () => {
     }
   });
 
-  test("7. build-budget matchGlob, secure-env scrubbing, and sandbox-run masker/frames", () => {
-    const cov = { globHit: 0, globMiss: 0, masked: 0, framed: 0 };
+  test("7. build-budget matchGlob, secure-env scrubbing, and sandbox-run masker", () => {
+    const cov = { globHit: 0, globMiss: 0, masked: 0 };
 
     // matchGlob literal reflexivity & mid-segment **/ safety (no slash -> no match).
     fc.assert(
@@ -595,7 +593,7 @@ describe("fast-check property invariants", () => {
       { seed: 2026121415, numRuns: 250 },
     );
 
-    // sandbox-run masker removes secret across arbitrary split points; frames round-trips envelopes.
+    // sandbox-run masker removes secret across arbitrary split points.
     fc.assert(
       fc.property(
         fc.stringMatching(/^[A-Za-z0-9]{10,24}$/),
@@ -617,35 +615,6 @@ describe("fast-check property invariants", () => {
         },
       ),
       { seed: 2026121416, numRuns: 300 },
-    );
-
-    fc.assert(
-      fc.property(
-        fc.array(
-          fc.record({
-            seq: fc.integer({ min: 0, max: 1000 }),
-            ok: fc.boolean(),
-            msg: fc.string({ maxLength: 60 }),
-          }),
-          { minLength: 1, maxLength: 5 },
-        ),
-        (payloads) => {
-          const encoded = Buffer.concat(payloads.map((p) => envelope(p)));
-          const decoded = [];
-          const parser = frames();
-          // Feed in small chunks to exercise streaming reassembly.
-          for (let i = 0; i < encoded.length; i += 7) {
-            decoded.push(...parser(encoded.subarray(i, Math.min(encoded.length, i + 7))));
-          }
-          assert.equal(decoded.length, payloads.length);
-          for (let i = 0; i < payloads.length; i += 1) {
-            assert.equal(decoded[i].end, false);
-            assert.deepEqual(decoded[i].msg, { ...payloads[i] });
-          }
-          cov.framed += 1;
-        },
-      ),
-      { seed: 2026121417, numRuns: 250 },
     );
 
     for (const [branch, count] of Object.entries(cov)) {

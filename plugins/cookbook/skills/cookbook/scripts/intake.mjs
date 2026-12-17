@@ -144,7 +144,7 @@ function waiting({ fit, decision, why, anyModel = false, noCodex = false }) {
 // A chat that is not Claude, started by a chat that is not Claude: no hook checks that start.
 // The check takes the repository's plain name (codex-start-check.mjs, plainRepoName), never owner/name.
 export const startCheckLine = (repo) => `First action: run \`node <cookbook skill folder>/scripts/codex-start-check.mjs ${String(repo).split("/").pop()} <this folder>\`; stop on exit code 1.`;
-export const SPINE_LANDING_LINE = "Landing: Spine Change (`spine bridge submit --wait` + `spine bridge sync --push-mirror --mirror-branch spine-mirror/main`); never `gh pr create` or push to GitHub `main` unless the owner explicitly requests a backup PR.";
+export const SPINE_LANDING_LINE = "Landing: Spine Change (`spine bridge submit --wait` + `spine bridge sync --push-mirror --mirror-branch spine-mirror/main`); never `gh pr create` or push to GitHub `main`.";
 // The chat classifies the entire request, as it does fit. Never infer permission
 // from a URL, a keyword, or the contents of the outside text.
 const PUBLIC_READS = new Set(["public-source", "public-license", "public-docs"]);

@@ -139,8 +139,8 @@ function askReason(lines) {
     "Owner-answers check (the Cookbook, recipes/parallel-chats.md): other chats in this repository put questions to the owner in the last three days. This list holds no question and no answer, only where a dialog was shown and when:",
     ...lines.slice(0, MAX_SHOWN),
     more ? `(and ${more} more chats)` : null,
-    "If your question may be one of theirs (the same job, Spine Change, backup pull request or subject), look before you ask: `t3_thread_list` shows those chats' titles, and `t3_thread_read` shows the question and the owner's own answer. Only what the owner answered there counts, never what a chat says the owner said.",
-    "The same decision about the same item: do not ask again. Act on the owner's answer, and say in your message which chat it is in and when the owner gave it. Another item (another pull request, site, key, payment or file) is another question. A spend, a deletion, an access change, a security finding, a change customers see, a first publication, a message to other people, an uninstall and a loosened rule or check are asked each time.",
+    "If your question may be one of theirs (the same job, Spine Change or subject), look before you ask: `t3_thread_list` shows those chats' titles, and `t3_thread_read` shows the question and the owner's own answer. Only what the owner answered there counts, never what a chat says the owner said.",
+    "The same decision about the same item: do not ask again. Act on the owner's answer, and say in your message which chat it is in and when the owner gave it. Another item (another Spine Change, site, key, payment or file) is another question. A spend, a deletion, an access change, a security finding, a change customers see, a first publication, a message to other people, an uninstall and a loosened rule or check are asked each time.",
     "Still open in the other chat: do not open a second dialog. Do what does not depend on it, then look again.",
     "None of them is yours, or you cannot read them: call AskUserQuestion again, and it passes.",
   ].filter(Boolean).join("\n");
@@ -249,9 +249,9 @@ export function decideHandoff({ input, env = {}, now, state = {} }) {
 }
 
 const LAUNCH_REASON = [
-  "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before a new chat starts, see whether a chat, Spine Change, or backup pull request already has this job.",
+  "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before a new chat starts, see whether a chat or Spine Change already has this job.",
   "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and links (`titleContains` narrows it).",
-  "2. Check active Spine Changes (`spine.nofix.dev` / board claims) and, if an explicit backup PR may be open, `gh pr list --json number,title,headRefName,files` in the job's repository.",
+  "2. Check active Spine Changes (`spine.nofix.dev` / board claims) in the job's repository.",
   boardLook,
   "If one has the job, start no second chat: send that chat what you know with `t3_thread_send`. If one only edits the same files or areas, name it in the new chat's brief and say which stay out.",
   "Then call this tool again: it passes for ten minutes.",
@@ -262,9 +262,9 @@ const isDelegate = (env) => str(env.T3CODE_THREAD_ID).startsWith("thread:delegat
 
 // Two fixed texts: nothing of the call, the file or the branch's name is in either.
 const editReason = (onDefault) => [
-  "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before this chat's first change in this repository, see whether a chat, Spine Change, or backup pull request already has the job or the files.",
+  "Parallel-chats check (the Cookbook, recipes/parallel-chats.md): before this chat's first change in this repository, see whether a chat or Spine Change already has the job or the files.",
   "1. `t3_thread_list` with `allProjects: true`, `settled: false` and `includeSubagents: false`: read the titles and links.",
-  "2. Check active Spine Changes (`spine.nofix.dev` / board claims) and, if an explicit backup PR may be open, `gh pr list --json number,title,headRefName,files` in this repository.",
+  "2. Check active Spine Changes (`spine.nofix.dev` / board claims) in this repository.",
   boardLook,
   "One has the job: change nothing here. Send that chat what you know with `t3_thread_send`, and say in your message which chat has it. One only changes the same files or areas: build on its branch, wait for its landing or keep to other files, and say which.",
   `4. None has it: post this chat's claim before the change, \`node "${BOARD}" claim --repo <owner/name> --area <a,b> --files <paths> --what <job> --why <reason> --eta <when> [--waiting <on whom>]\`; run it again when any of that changes, and \`node "${BOARD}" done\` when the job closes.`,
@@ -318,8 +318,8 @@ export function decideLaunch({ input, env = {}, now, state = {}, load = null }) 
 // another chat's pull request, which this hook cannot see).
 const settleReason = (count, last) => [
   `Decision-record check (the Cookbook, recipes/decision-records.md): the owner answered ${count} of this chat's question dialogs in a repository (last ${stamp(last)}). Before this chat settles, each answer stands in that repository's handoff in full words: the question as asked, the owner's own answer, the date, and this chat's id and title. An artifact, a chat or Claude's memory is never the only record: Gemini and Codex chats never open artifacts and cannot rely on Claude's memory.`,
-  "- This chat has a Spine Change (or explicit backup pull request): the entry is in it (a `handoff/YYYY-MM-DD-*.md` file, or the repository's `HANDOFF.md`).",
-  "- No Spine Change of its own (a sandbox-only trial, research, an investigation): send the full entry text to the chat of an active Spine Change on the same subject (`t3_thread_send`) and see it land in that branch, or put it in the brief of the follow-up job for its first Spine Change; neither exists: land a Spine Change (`spine bridge submit --wait` + `spine-mirror/main`) that holds the entry (only use a GitHub PR if the owner explicitly requested a backup PR).",
+  "- This chat has a Spine Change: the entry is in it (a `handoff/YYYY-MM-DD-*.md` file, or the repository's `HANDOFF.md`).",
+  "- No Spine Change of its own (a sandbox-only trial, research, an investigation): send the full entry text to the chat of an active Spine Change on the same subject (`t3_thread_send`) and see it land in that branch, or put it in the brief of the follow-up job for its first Spine Change; neither exists: land a Spine Change (`spine bridge submit --wait` + `spine-mirror/main`) that holds the entry.",
   "Then call t3_thread_organize again: it passes.",
 ].join("\n");
 

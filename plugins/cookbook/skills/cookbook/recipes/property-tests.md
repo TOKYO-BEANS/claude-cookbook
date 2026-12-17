@@ -7,7 +7,7 @@ Property test = rule stated once, checked on many generated inputs; breaking inp
   2. A rule must hold for EVERY input & is statable w/o re-implementing the code. Rule shapes: "never X when Y"; "result ignores key order / list order"; "same input, same result"; "never throws on any JSON value"; "encode -> decode gives input back"; "adding irrelevant data never changes verdict"; "worse evidence never gives better verdict".
   3. Wrong answer is costly: gates & verdicts (release policy, merge condition, 24h install age rule), money, permissions, parsers & validators of outside input.
 - **Do NOT write one for:**
-  - Glue to outside services (GitHub, Cloudflare, Depot, Wix, Shopify) (why: bugs live in service behaviour, which generated input does not show) -> example tests + real-call proof.
+  - Glue to outside services (GitHub, Cloudflare, Wix, Shopify) (why: bugs live in service behaviour, which generated input does not show) -> example tests + real-call proof.
   - UI, pages, theme code -> visual check.
   - Code whose only statable rule is "output equals what code computes" (why: test re-implements code, proves nothing).
   - One known bug -> plain failing example test first ([debugging.md](debugging.md)).
@@ -25,7 +25,7 @@ Property test = rule stated once, checked on many generated inputs; breaking inp
 - **Stateful code (queue, state machine):** model-based commands (`fc.commands`, `fc.modelRun`): simple model & real code get same random command sequence; invariants checked after each step.
 - **Install:**
   - `npm install --save-dev --save-exact --ignore-scripts --before=<now minus 24 h> fast-check@<version>`.
-  - CI installs after Safe Chain step (`npm ci --ignore-scripts`). Dependabot moves version.
+  - Spine CI runs offline from vetted immutable `:ro` volumes; Spine Dep Watch moves version (Safe Chain & Dependabot retired 17 Dec 2026).
   - Repo w/o `package.json`: adding one + CI install step = hand CI edit -> owner first ([ci-releases.md](ci-releases.md)).
   - Shipped code NEVER imports `fast-check` (tests only).
 - **Vetted 7 December 2026:** `fast-check` 4.11.0 (published 21 November 2026) + `pure-rand` 8.4.2. OSV-Scanner: 2 pkgs, 0 advisories; Gitleaks: 0 findings; Trivy: 0 vulns, 0 secrets; no install scripts. 2 Depot sandbox runs: install asked only `registry.npmjs.org`, wrote no file outside project, left no process; real run (true rule passed 200 runs, false rule caught) made no network call. Evidence: `~/.local/share/vetting/fast-check-4.11.0/out/`.

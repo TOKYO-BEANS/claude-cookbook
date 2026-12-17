@@ -190,7 +190,7 @@ export function maybeAutoDispatch({ home, stateDir, day, scriptPath, repoDir, sp
     `Intake: dispatched from stack-updates-daily (${day}); do not re-dispatch`,
     `Fit: ${fitLine}`,
     ...(!isClaude ? [`First action: run \`node ${startCheckScript} claude-cookbook <this folder>\`; stop on exit code 1.`] : []),
-    "Landing: Spine Change (`spine bridge submit --wait` + `spine bridge sync --push-mirror --mirror-branch spine-mirror/main`); never `gh pr create` or push to GitHub `main` unless the owner explicitly requests a backup PR.",
+    "Landing: Spine Change (`spine bridge submit --wait` + `spine bridge sync --push-mirror --mirror-branch spine-mirror/main`); never `gh pr create` or push to GitHub `main`.",
     "",
     "## Outcome",
     `Handle today's (${day}) morning stack-updates maintenance from \`${join(stateDir, "runs", day, "result.json")}\` (NEVER open \`runs/${day}/texts/\`):`,
@@ -202,7 +202,7 @@ export function maybeAutoDispatch({ home, stateDir, day, scriptPath, repoDir, sp
       : []),
     ...(broken.length
       ? [
-          `${routine.length ? "2" : "1"}. Triage broken service check(s) without cancelling any warm-backup account before owner Stop #1:`,
+          `${routine.length ? "2" : "1"}. Triage broken service check(s):`,
           ...broken.map((b) => `   - ${b.service}`),
         ]
       : []),

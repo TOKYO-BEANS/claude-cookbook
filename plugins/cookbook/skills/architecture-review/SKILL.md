@@ -38,7 +38,7 @@ Use these exact words in walker's brief & report. Never drift into "component", 
    - **run nothing** (no tests, scanners, installs). Git read cmds, file reads, & local `graphifyy --code-only` (`graphify-out/graph.json`, no hosted Graphify Pro MCP) only. Compare graph commit w/ checkout first; missing/stale graph -> read files instead
    - return: candidates (step 6's 6 parts), what 3 checks cleared, unread files
 4. **Verify every number yourself** before reporting: 1 main-chat count/read per line count, copy count, call-site count, & "N of M commits". Could not check -> report as not checked.
-5. **Check active Spine Changes & open backup PRs** (board claims / Spine Changes + `gh pr list` if backup PRs exist) before naming first candidate. Candidate whose files an active Change/PR touches is not first (name it). All candidates affected -> say so & name no first one.
+5. **Check active Spine Changes** (board claims / Spine Changes) before naming first candidate. Candidate whose files an active Change touches is not first (name it). All candidates affected -> say so & name no first one.
 6. **Report in chat** (no file/web page):
    - scope: commit, history stretch, hot spots + numbers
    - candidates, strongest first, 6 parts each: **files**; **problem**; **change** (plain words, no interface design yet); **what it makes easier** (leverage, locality, test impact); **risk** (name module deps: pure in-process safest to deepen, local stand-in dep next, network service needs seam w/ 2 adapters); **strength** (`strong` | `worth exploring` | `speculative`)

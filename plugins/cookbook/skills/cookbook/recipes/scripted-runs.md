@@ -11,7 +11,7 @@ From 94 local headless runs (Claude Code 2.1.314, Oct 2026); each rule below was
 - Bash results can end w/ harness line ("Shell cwd was reset to …"). Runs told to end w/ cmd output copied it & dropped line 1 until prompt named both: keep every line from 1st, omit harness line.
 - **Subscription only, NEVER API usage** (owner, 20 Nov 2026: "we should not run over API usage, only Claude Subscription Token"). No Claude API key & no Messages API calls.
   - Script needing Claude runs locked-down `claude -p` w/ plan token (key store `claude-plan-review`, made w/ `claude setup-token` under subscription login) as `CLAUDE_CODE_OAUTH_TOKEN` in that run only, in empty env (so no `ANTHROPIC_API_KEY` reaches it), and refuses any run whose `apiKeySource` is a key.
-  - Patterns: Spine AI Change Reviewer / Depot `ai-review` ([ai-review](ai-review.md)) & 1st site's visual-check judge ([how it is built](visual-check-build.md)): name model every run, cap spend at API list rates (`--max-budget-usd`), log usage beside output.
-  - Long jobs away from the laptop run on Spine (`spine`, [spine-roundtrip](spine-roundtrip.md)); Depot `sandbox-claude.mjs` (`claude-depot`, [sandboxes-claude](sandboxes-claude.md)) is warm backup only until 17 Dec 2026 Stop #1.
+  - Patterns: Spine AI Change Reviewer ([ai-review](ai-review.md)) & 1st site's visual-check judge ([how it is built](visual-check-build.md)): name model every run, cap spend at API list rates (`--max-budget-usd`), log usage beside output.
+  - Long jobs away from the laptop run on Spine (`spine`, [spine-roundtrip](spine-roundtrip.md)) or boat ([sandboxes-boat-chat](sandboxes-boat-chat.md)).
 - Run changing something people use (files, mail, data, page) leaves summary, changes & undo: [agent-changes](agent-changes.md).
 - More: [permission rules and limits](scripted-runs-rules.md).

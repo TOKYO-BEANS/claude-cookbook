@@ -262,7 +262,7 @@ test("a new chat is stopped once, then passes for ten minutes", () => {
   const out = run({ input: launch("me"), env: {}, now: NOW, io: s.io });
   assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
   assert.match(reason(out), /t3_thread_list/);
-  assert.match(reason(out), /gh pr list/);
+  assert.match(reason(out), /spine\.nofix\.dev/);
   assert.match(reason(out), /board\.mjs" look`: the board/);
   assert.ok(existsSync(BOARD), "the board script the text names is there");
   assert.equal(run({ input: launch("me"), env: {}, now: NOW + 60_000, io: s.io }), null);
@@ -622,7 +622,7 @@ test("a chat's first change in a repository is stopped once, then passes for fou
   assert.ok(denied(out));
   assert.match(reason(out), /t3_thread_list/);
   assert.match(reason(out), /includeSubagents/);
-  assert.match(reason(out), /gh pr list --json number,title,headRefName,files/);
+  assert.match(reason(out), /Check active Spine Changes \(`spine\.nofix\.dev` \/ board claims\)/);
   assert.match(reason(out), /board\.mjs" look`/);
   assert.match(reason(out), /board\.mjs" claim --repo <owner\/name> --area/);
   assert.match(reason(out), /board\.mjs" done`/);

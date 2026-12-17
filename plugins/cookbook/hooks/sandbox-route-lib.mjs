@@ -1,8 +1,8 @@
 // The sandbox route (recipes/sandboxes.md): a local `npm test`, `node --test`, `pytest` or
-// `semgrep scan|ci` in a repository on sandbox-run's upload list is stopped before it starts,
-// and the denial names the sandbox-run.mjs command to use instead. A run that needs Windows or
-// this PC ends with a `# local-run: <why>` comment. Everything here is pure; the hook file
-// (sandbox-route.mjs) brings git and the upload list.
+// retired `semgrep scan|ci` in a `TOKYO-BEANS/*` or listed repository is stopped before it starts,
+// and the denial names Spine's $0 local rootless sandbox (`bin/spine-sandbox.mjs --push <dir>`)
+// instead. A run that needs this PC ends with a `# local-run: <why>` comment. Everything here is
+// pure; the hook file (sandbox-route.mjs) brings git and the upload list.
 import { posix, win32 } from "node:path";
 
 // Cheap first look: most commands name none of these, and they leave without a parse.
@@ -479,27 +479,26 @@ export function decide({ input, deps }) {
   const repos = new Set();
   for (const run of found.runs) {
     const repo = deps.repo(run.dir);
-    if (!repo || !repo.listed) continue;
+    if (!repo || (!repo.listed && !isOwnRepo(repo.key))) continue;
     repos.add(repo.key);
-    if (run.kind === "semgrep-ci") {
-      lines.push(`- \`${run.raw}\`: \`semgrep ci\` needs the Semgrep token, which does not go into a sandbox; Spine Atlas Guard & Dep Watch scan every Change on push (\`spine bridge submit --wait\`; Depot CI \`semgrep\` job is warm backup only).`);
-    } else if (isOwnRepo(repo.key) && run.kind !== "semgrep") {
+    if (run.kind === "semgrep-ci" || run.kind === "semgrep") {
+      lines.push(`- \`${run.raw}\`: Semgrep was retired on 17 December 2026 (owner Stop #1); Spine Atlas Guard & Dep Watch scan every Change on push (\`spine bridge submit --wait\`).`);
+    } else if (isOwnRepo(repo.key)) {
       const spine = spineInstead(repo, { spineScript: deps.spineScript ?? DEFAULT_SPINE_SANDBOX_SCRIPT });
-      const backup = instead(run, repo, { script: deps.script, shell });
       lines.push(
-        `- \`${run.raw}\` in Spine's $0 local rootless sandbox (omit \`-- <command>\` so Spine's allowlisted suite runs at $0/run):\n  ${spine}\n  (Warm backup only on real exit-75 missing \`:ro\` volume gap: ${backup})`,
+        `- \`${run.raw}\` in Spine's $0 local rootless sandbox (omit \`-- <command>\` so Spine's allowlisted suite runs at $0/run):\n  ${spine}`,
       );
     } else {
-      lines.push(`- \`${run.raw}\` in a Depot sandbox (warm backup):\n  ${instead(run, repo, { script: deps.script, shell })}`);
+      lines.push(`- \`${run.raw}\`: Depot sandboxes were retired on 17 December 2026 (Stop #1); untrusted outside code runs through Spine's \`--vet\` vetting sandbox (\`sandbox-run.mjs --vet\`, recipes/vetting-sandbox.md).`);
     }
   }
   if (!lines.length) return null;
   const anyOwn = [...repos].some((k) => isOwnRepo(k));
   const targetDesc = anyOwn
-    ? "Spine's $0 local rootless sandbox (primary for TOKYO-BEANS/*; Depot sandbox-run.mjs is warm backup only)"
-    : "a Depot sandbox (recipes/sandboxes.md)";
+    ? "Spine's $0 local rootless sandbox (`bin/spine-sandbox.mjs --push <dir>`)"
+    : "Spine's vetting sandbox (`sandbox-run.mjs --vet`)";
   const reason = [
-    `Not run on this PC: ${[...repos].join(", ")} ${repos.size === 1 ? "is" : "are"} on sandbox-run's upload list, so tests and scans run in ${targetDesc} (recipes/sandboxes.md).`,
+    `Not run on this PC: ${[...repos].join(", ")} ${repos.size === 1 ? "routes" : "route"} tests and scans to ${targetDesc} (recipes/sandboxes.md).`,
     ...lines,
     "A run stays here only when it needs this PC itself: its key store, its display, or an app installed on it (owner, 19 November 2026). End such a command with `# local-run: <why>`, a reason of at least ten characters that says which of the three. Everything else runs in a sandbox.",
   ].join("\n");
@@ -513,6 +512,6 @@ export function waitReason(runs, short) {
   return [
     `Not run now: this laptop is short of memory (${short.join("; ")}). A test run or scan started now pushes it into swap and slows every open chat (recipes/sandboxes.md).`,
     ...runs.map((r) => `- \`${r.raw}\``),
-    "Run it in Spine's $0 local rootless sandbox (`spine-sandbox.mjs --push <dir>` for TOKYO-BEANS/*) or Depot warm backup (`sandbox-run.mjs`), or wait a few minutes and try again; `semgrep ci` waits, since its token does not go into a sandbox. This holds with `# local-run:` too.",
+    "Run it in Spine's $0 local rootless sandbox (`spine-sandbox.mjs --push <dir>` for TOKYO-BEANS/*) or wait a few minutes and try again (Semgrep and Depot sandboxes were retired 17 December 2026). This holds with `# local-run:` too.",
   ].join("\n");
 }

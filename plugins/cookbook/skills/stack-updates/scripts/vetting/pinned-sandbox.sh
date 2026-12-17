@@ -5,24 +5,24 @@
 # It sends only the vetted package.json and package-lock.json (plus pre-unpacked node_modules
 # when present, so Spine's offline --network none vetting container can execute the binary) and
 # sandbox-probe.sh through the Cookbook's sandbox-run.mjs (--vet, Spine rootless vetting sandbox
-# primary; Depot warm backup via --backend depot until owner Stop #1 decision, review 17 Dec 2026).
+# only; Depot sandboxes retired on 17 Dec 2026 under owner Stop #1).
 # The second form (binary-vet.sh's step) sends the unpacked release in <name>-<version>/copy
+# (plus any tag lockfiles from <name>-<version>/lock into .vet-lock/ for Spine's pre-run OSV scan)
 # instead and runs the start command in it. The sandbox gets
 # none of the org's secrets and is stopped when the command ends. The scanners read the
 # code; this shows what it does when it runs. This PC installs with --ignore-scripts,
 # so the run is a signal about the package, not a rehearsal of the install here.
 # A run that did not start or did not finish is "no result", never a clean one.
 # VETTING_SHARE names another share folder than ~/.local/share, VETTING_RUNNER another
-# runner than sandbox-run.mjs (the tests use both), and VETTING_BACKEND=spine|depot selects
-# the sandbox backend explicitly (default: unset -> sandbox-run.mjs uses Spine primary).
+# runner than sandbox-run.mjs (the tests use both), and VETTING_BACKEND (optional) must be spine.
 set -uo pipefail
 MODE=pkg; [ "${1:-}" = "--cmd" ] && { MODE=cmd; shift; }
 if [ "$MODE" = cmd ]; then FOLDER="$1"; VER="$2"; START="$3"; else FOLDER="$1"; PKG="$2"; VER="$3"; fi
 BACKEND_ARGS=()
 if [ -n "${VETTING_BACKEND:-}" ]; then
   case "$VETTING_BACKEND" in
-    spine|depot) BACKEND_ARGS=(--backend "$VETTING_BACKEND") ;;
-    *) echo "SANDBOX: no result (VETTING_BACKEND must be spine or depot)"; exit 2 ;;
+    spine) BACKEND_ARGS=(--backend spine) ;;
+    *) echo "SANDBOX: no result (Depot vetting sandbox retired on 17 December 2026; VETTING_BACKEND must be spine)"; exit 2 ;;
   esac
 fi
 SHARE="${VETTING_SHARE:-$HOME/.local/share}"
@@ -47,11 +47,14 @@ SB="$V/sandbox"
 rm -rf "$SB"; mkdir -p "$SB" "$V/out"
 if [ "$MODE" = cmd ]; then
   cp -r "$V/copy/." "$SB/" && cp "$TOOLS/sandbox-probe.sh" "$SB/" || { echo "SANDBOX: no result (the copy could not be staged)"; exit 2; }
+  if [ -d "$V/lock" ] && [ -n "$(ls -A "$V/lock" 2>/dev/null)" ]; then
+    mkdir -p "$SB/.vet-lock" && cp -r "$V/lock/." "$SB/.vet-lock/" || { echo "SANDBOX: no result (lockfiles could not be staged)"; exit 2; }
+  fi
   PROBE=(--cmd true "$START")
 else
   cp "$V/lock/package.json" "$V/lock/package-lock.json" "$TOOLS/sandbox-probe.sh" "$SB/" \
     || { echo "SANDBOX: no result (the lockfile could not be staged)"; exit 2; }
-  if [ "${VETTING_BACKEND:-spine}" != depot ] && [ -d "$V/lock/node_modules" ]; then
+  if [ -d "$V/lock/node_modules" ]; then
     cp -a "$V/lock/node_modules" "$SB/node_modules" \
       || { echo "SANDBOX: no result (node_modules could not be staged)"; exit 2; }
   fi
@@ -70,13 +73,7 @@ lines=$(echo "$shown" | wc -l)
 tail -1 "$V/out/sandbox.log" | tr -cd '\11\12\40-\176' | cut -c1-160
 # Only the runner's own last line counts: the lines above it hold text from outside code.
 if ! tail -1 "$V/out/sandbox.log" | grep -qE '^SANDBOX-RUN: [a-z0-9]+ stopped;'; then
-  if [ "${VETTING_BACKEND:-spine}" = depot ]; then
-    echo "SANDBOX: the sandbox may still be running: node sandbox-run.mjs --list, then --stop <id>"
-  elif grep -qE '^SANDBOX-RUN: spinevet[0-9a-f]+' "$V/out/sandbox.log"; then
-    echo "SANDBOX: the Spine vetting container may still be running: check rootless docker ps -f label=spine.runner=1"
-  else
-    echo "SANDBOX: the sandbox may still be running: check rootless docker ps -f label=spine.runner=1 (or node sandbox-run.mjs --list for --backend depot)"
-  fi
+  echo "SANDBOX: the Spine vetting container may still be running: check rootless docker ps -f label=spine.runner=1"
 fi
 # A run in which DNS was not watched cannot show which hosts were asked: not a quiet run.
 if grep -q "^SANDBOX dns capture failed" "$V/out/sandbox.log"; then

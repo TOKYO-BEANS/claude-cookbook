@@ -17,4 +17,4 @@ This repository follows the Stack Atlas standard. `.stack-atlas.json` records th
 
 Run the suite in Spine's `$0` local rootless sandbox (omit `-- <command>` so Spine's allowlisted suite runs):
 `node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`,
-in the background (Depot `sandbox-run.mjs` is warm backup only on real exit-75 `:ro` volume gaps). `node scripts/check.mjs --room` runs here (0.1 s) and shows each limit's room.
+in the background. `node scripts/check.mjs --room` runs here (0.1 s) and shows each limit's room.

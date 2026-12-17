@@ -98,8 +98,6 @@ test("every table entry runs a bare command name and matches its own sample outp
     "git/cli": ["git version 2.56.1.windows.1\n", "2.56.1.windows.1"],
     "node/runtime": ["v26.13.0\r\n", "26.13.0"],
     "github/gh-cli": ["gh version 2.103.3 (2026-10-26)\nhttps://github.com/cli/cli/releases/tag/v2.103.3\n", "2.103.3"],
-    "depot/cli": ["depot version 2.103.6 (2026-11-01)\nhttps://x\n", "2.103.6"],
-    "semgrep/cli": ["1.178.0\r\n", "1.178.0"],
     "gitleaks/cli": ["8.30.1\n", "8.30.1"],
     "trivy/cli": ["Version: 0.76.2\nVulnerability DB:\n  Version: 2\n", "0.76.2"],
     "osv-scanner/cli": ["osv-scanner version: 2.7.0\nosv-scalibr version: 0.5.3\n", "2.7.0"],

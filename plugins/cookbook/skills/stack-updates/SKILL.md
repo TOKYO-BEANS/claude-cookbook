@@ -80,10 +80,9 @@ By `installed` kind in `catalog.json` (recipe titles in cookbook skill's `recipe
 | `pinned` (npm CLI in `~/.local/share`) | New lockfile in empty dir, OSV-Scanner, Gitleaks, Trivy, sandbox run (`scripts/vetting/pinned-vet.sh` beside this skill runs all; `pinned-install.sh` there installs vetted lockfile; read `SANDBOX` lines per "Vetting outside code: reading the sandbox report" — surprise or "no result" waits for owner), `npm ci --ignore-scripts`, package's install-script program download if any (Parallel CLI), for site-login: Chromium build downloaded by its `playwright-core` CLI when `browsers.json` moves revision (compare before `pinned-install.sh`; owner's yes each time per "Sign-ins: setup and evidence"), 1 real call | "Cloud browser (Browserbase): setup and updates" (To update) |
 | `command`, pinned binary (incl. mise or `~/.local/bin` release binary) | Download with published checksum list, compare, into vetting `dl/`; `scripts/vetting/binary-vet.sh` beside this skill runs 3 scans & sandbox ("Vetting outside code: the sandbox step"; Linux build installed, so old Windows exemption is gone), replace, run version cmd | "Sign-ins: setup and evidence"; "Google accounts: setup and evidence" |
 | `command`, apt package (Git, GitHub CLI, Node) | `sudo apt` needs owner's password: ask, take via masked window, NEVER in chat | — |
-| `command`, other install (local Semgrep, uv tool) | Follow part's `updater` in `catalog.json` | — |
+| `command`, other install (uv tool) | Follow part's `updater` in `catalog.json` | — |
 | `skill` (plain copy in `~/.claude/skills`) | Read diff, copy folder, `record` commit. No sandbox run. Note in report | "Claude Code add-ons" (Updates) |
-| `project` | Version Change Spine Dep Watch (or warm-backup Dependabot PR) opens in repo named in `~/.local/share/stack-updates/projects.json` for part's `project` key | "Security in a repository" |
-| Standard's own pins (Semgrep in CI, Safe Chain) | Warm backup frozen until Stop #1 (17 Dec 2026); Spine Dep Watch reads Aikido malware feed directly. Nothing on this PC; info-only | "Security in a repository" |
+| `project` | Version Change Spine Dep Watch opens in repo named in `~/.local/share/stack-updates/projects.json` for part's `project` key | "Security in a repository" |
 
 Update recipes naming old version in same Spine Change. Claude Code self-updates (reported once installed version moves; nothing to run). Wix plugin self-updates too, but version cannot be read here -> never reported.
 

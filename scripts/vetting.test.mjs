@@ -246,7 +246,7 @@ test("a run that stops early is no result, even with exit code 0", { skip }, asy
   ]);
   assert.equal(timedOut.status, 1);
   assert.match(timedOut.out, /SANDBOX: no result \(exit 124\)/);
-  assert.match(timedOut.out, /the sandbox may still be running/);
+  assert.match(timedOut.out, /the Spine vetting container may still be running/);
   assert.equal(cut.status, 1);
   assert.match(cut.out, /SANDBOX: no result \(exit 0\)/);
 });
@@ -654,9 +654,9 @@ test("only the runner's own last line says the sandbox was stopped", { skip }, a
     step({ log }),
     step({ log: finished.replace(/SANDBOX-RUN: [^\n]*\n$/, "some text\n") }),
   ]);
-  assert.match(a.out, /^SANDBOX: the sandbox may still be running/m);
+  assert.match(a.out, /^SANDBOX: the Spine vetting container may still be running/m);
   // A log that ends in the command's own text, with no line of the runner's after it.
-  assert.match(b.out, /^SANDBOX: the sandbox may still be running/m);
+  assert.match(b.out, /^SANDBOX: the Spine vetting container may still be running/m);
 });
 
 test("a run in which DNS was not watched is no result", { skip }, async () => {
@@ -1064,25 +1064,27 @@ test("pinned-sandbox.sh fails closed on start exit none and on a failed node_mod
   }
 });
 
-test("pinned-sandbox.sh forwards VETTING_BACKEND=depot, rejects invalid values, and prints Spine cleanup hint on interrupted Spine run", { skip }, async () => {
+test("pinned-sandbox.sh locks VETTING_BACKEND to spine, rejects depot/bogus, stages .vet-lock for --cmd, and prints Spine cleanup hint", { skip }, async () => {
   const root = mkdtempSync(path.join(tmpdir(), "step-backend-"));
   try {
     const v = path.join(root, "share", "vetting", "tool-1.0.0");
     mkdirSync(path.join(v, "lock", "node_modules", "some-cli"), { recursive: true });
+    mkdirSync(path.join(v, "copy"), { recursive: true });
     mkdirSync(path.join(root, "stub"));
     writeFileSync(path.join(v, "lock", "package.json"), "{}\n");
     writeFileSync(path.join(v, "lock", "package-lock.json"), "{}\n");
     writeFileSync(path.join(v, "lock", "node_modules", "some-cli", "package.json"), '{"name":"some-cli"}\n');
+    writeFileSync(path.join(v, "copy", "tool"), "#!/bin/sh\necho 1.0.0\n");
     writeFileSync(path.join(root, "run.log"), finished);
     writeFileSync(
       path.join(root, "stub", "sandbox-run.sh"),
-      'ls sandbox | sort | tr "\\n" " " > "$STUB_ROOT/pushed.txt"\necho "$*" > "$STUB_ROOT/args.txt"\ncat "$STUB_ROOT/run.log"\nexit "${STUB_EXIT:-0}"\n',
+      'ls -A sandbox | sort | tr "\\n" " " > "$STUB_ROOT/pushed.txt"\necho "$*" > "$STUB_ROOT/args.txt"\ncat "$STUB_ROOT/run.log"\nexit "${STUB_EXIT:-0}"\n',
     );
-    const depot = await spawnAsync(
+    const spine = await spawnAsync(
       bash,
       [
         "-c",
-        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" VETTING_BACKEND=depot PATH="/usr/bin:/bin"; exec bash "$@"',
+        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" VETTING_BACKEND=spine PATH="/usr/bin:/bin"; exec bash "$@"',
         "step",
         `${vetting}/pinned-sandbox.sh`,
         "tool",
@@ -1091,29 +1093,58 @@ test("pinned-sandbox.sh forwards VETTING_BACKEND=depot, rejects invalid values, 
       ],
       { cwd: root },
     );
-    assert.equal(depot.status, 0, depot.stdout + depot.stderr);
-    assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), /^--backend depot --type small --timeout 900 --vet sandbox/m);
+    assert.equal(spine.status, 0, spine.stdout + spine.stderr);
+    assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), /^--backend spine --type small --timeout 900 --vet sandbox/m);
     assert.deepEqual(
       readFileSync(path.join(root, "pushed.txt"), "utf8").trim().split(/\s+/).sort(),
-      ["package-lock.json", "package.json", "sandbox-probe.sh"],
-      "Depot warm backup must upload only the 3 files, never pre-unpacked node_modules",
+      ["node_modules", "package-lock.json", "package.json", "sandbox-probe.sh"],
+      "Spine vetting stages pre-unpacked node_modules alongside lockfiles",
     );
 
-    const bad = await spawnAsync(
+    // --cmd mode stages any tag lockfiles from $V/lock into sandbox/.vet-lock so Spine's recursive OSV scan sees them.
+    const binV = path.join(root, "share", "vetting", "bin-2.0.0");
+    mkdirSync(path.join(binV, "copy"), { recursive: true });
+    mkdirSync(path.join(binV, "lock"), { recursive: true });
+    writeFileSync(path.join(binV, "copy", "mybin"), "elf");
+    writeFileSync(path.join(binV, "lock", "Cargo.lock"), "version = 3\n");
+    const cmdRun = await spawnAsync(
       bash,
       [
         "-c",
-        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" VETTING_BACKEND=bogus PATH="/usr/bin:/bin"; exec bash "$@"',
+        'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="/usr/bin:/bin"; exec bash "$@"',
         "step",
         `${vetting}/pinned-sandbox.sh`,
-        "tool",
-        "some-cli",
-        "1.0.0",
+        "--cmd",
+        "bin",
+        "2.0.0",
+        "./mybin --version",
       ],
       { cwd: root },
     );
-    assert.equal(bad.status, 2, bad.stdout + bad.stderr);
-    assert.match(bad.stdout + bad.stderr, /VETTING_BACKEND must be spine or depot/);
+    assert.equal(cmdRun.status, 0, cmdRun.stdout + cmdRun.stderr);
+    assert.deepEqual(
+      readFileSync(path.join(root, "pushed.txt"), "utf8").trim().split(/\s+/).sort(),
+      [".vet-lock", "mybin", "sandbox-probe.sh"],
+    );
+    assert.equal(existsSync(path.join(binV, "sandbox", ".vet-lock", "Cargo.lock")), true);
+
+    for (const badVal of ["depot", "bogus"]) {
+      const bad = await spawnAsync(
+        bash,
+        [
+          "-c",
+          `export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" VETTING_BACKEND=${badVal} PATH="/usr/bin:/bin"; exec bash "$@"`,
+          "step",
+          `${vetting}/pinned-sandbox.sh`,
+          "tool",
+          "some-cli",
+          "1.0.0",
+        ],
+        { cwd: root },
+      );
+      assert.equal(bad.status, 2, bad.stdout + bad.stderr);
+      assert.match(bad.stdout + bad.stderr, /VETTING_BACKEND must be spine/);
+    }
 
     writeFileSync(path.join(root, "run.log"), "SANDBOX-RUN: spinevet1234abcd started (Spine rootless vetting, small, network=none, USD 0.0000)\n");
     const cutSpine = await spawnAsync(

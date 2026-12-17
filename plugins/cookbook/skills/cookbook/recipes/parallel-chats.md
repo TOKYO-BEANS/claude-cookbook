@@ -1,6 +1,6 @@
 # Several chats at once
 
-Every change lands via Spine Change (or explicit backup PR). Worktree threads have own branch; non-worktree chats share main checkout. Chats cannot see each other (16 Nov 2026: duplicate questions & overlapping chats).
+Every change lands via Spine Change. Worktree threads have own branch; non-worktree chats share main checkout. Chats cannot see each other (16 Nov 2026: duplicate questions & overlapping chats).
 
 ## A question another chat already asked
 
@@ -21,7 +21,7 @@ Every change lands via Spine Change (or explicit backup PR). Worktree threads ha
   - `t3_thread_launch` and `create_threads` (then passes for 10 min).
 - Check all 3:
   1. `t3_thread_list` w/ `allProjects: true`, `settled: false`, `includeSubagents: false` (titles & linked PRs).
-  2. Active Spine Changes (`spine.nofix.dev`/board) & (if backup PRs exist) `gh pr list --json number,title,headRefName,files`.
+  2. Active Spine Changes (`spine.nofix.dev`/board).
   3. `node <cookbook skill folder>/scripts/board.mjs look` (hook stop text prints full path; [board](board.md): every chat's claim, both machines).
 - If overlap found:
   - Chat/PR already owns job: send what you know (`t3_thread_send`), change nothing, start no second chat.

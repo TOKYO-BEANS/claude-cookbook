@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // PreToolUse hook of the Cookbook plugin: the sandbox route (sandbox-route-lib.mjs, recipes/sandboxes.md).
-// A local test run or Semgrep scan in a repository on sandbox-run's upload list is denied, with
-// the sandbox-run.mjs command to use instead; in any folder, while the laptop is short of memory. First, in the same Node start, the shell guard
+// A local test run or retired Semgrep scan in a TOKYO-BEANS/* or listed repository is denied, with
+// Spine's $0 local rootless sandbox (`bin/spine-sandbox.mjs --push <dir>`) to use instead; in any
+// folder, while the laptop is short of memory. First, in the same Node start, the shell guard
 // (shell-guard-lib.mjs) stops a `pkill -f` that would kill its own shell and an `rm -rf`, with
 // the next step. Both are routes, not security gates: whatever goes wrong here lets the call run.
 import { spawnSync } from "node:child_process";
@@ -74,7 +75,6 @@ async function loadReader() {
 
 async function repoReader() {
   const { listEntry, normalKey, UPLOAD_LIST } = await import("../skills/cookbook/scripts/sandbox-run.mjs");
-  const { semgrepPin } = await import("./sandbox-route-lib.mjs");
   const list = text(UPLOAD_LIST) ?? "";
   const seen = new Map();
   return (dir) => {
@@ -88,7 +88,6 @@ async function repoReader() {
         const origin = git("config", "--get", "remote.origin.url");
         const key = normalKey(origin.status === 0 && origin.stdout.trim() ? origin.stdout.trim() : top);
         const pkg = JSON.parse(text(join(top, prefix, "package.json")) ?? "{}");
-        const pin = semgrepPin(text(join(top, ".depot", "semgrep-requirements.txt")));
         repo = {
           listed: listEntry(key, list) !== null,
           key,
@@ -97,7 +96,7 @@ async function repoReader() {
           deps: Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).length > 0,
           lock: existsSync(join(top, prefix, "package-lock.json")),
           requirements: existsSync(join(top, prefix, "requirements.txt")),
-          semgrep: pin,
+          semgrep: null,
         };
       }
     }

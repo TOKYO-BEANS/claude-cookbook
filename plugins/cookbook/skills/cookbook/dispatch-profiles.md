@@ -44,7 +44,7 @@ Agent files in `agents/`. Call Agent tool with `subagent_type: "cookbook:<profil
 
 | Profile | `model` | `effort` | `permission_mode` | `use_worktree` | Ends in |
 | --- | --- | --- | --- | --- | --- |
-| code | `claude-opus-5-5` | high | `inherit` | true | branch & Spine Change (backup PR only if requested) via test-first work & review |
+| code | `claude-opus-5-5` | high | `inherit` | true | branch & Spine Change via test-first work & review |
 | design | `claude-opus-5-5` | high | `inherit` | false | 2-3 Claude Design options for owner pick; building pick is `code` piece |
 | ops-deploy | `claude-opus-5-5` | high | `default` | true | deploy prepared at merged commit, stopped for owner's yes in that chat |
 

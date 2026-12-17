@@ -178,27 +178,18 @@ test("feed: a changelog page on an allowed host passes; the same path on another
 });
 test("the real catalog keeps the shapes the first real run corrected (13 November 2026)", () => {
   const partOf = (id, name) => catalog.tools.find((t) => t.id === id).parts.find((p) => p.name === name);
-  // Safe Chain is a CI pin: the Claude plugin's version (1.2.x) is not Safe Chain's (1.5.x).
-  assert.equal(partOf("aikido", "safe-chain").installed.kind, "none");
-  assert.equal(partOf("aikido", "safe-chain").feed.repository, "AikidoSec/safe-chain");
   // Wix updates itself and its version is outside the folders the check reads: an npm release is not a change.
   assert.equal(partOf("wix", "plugin").feed.kind, "none");
   // Only the folder that records its source gets a feed.
   assert.deepEqual(partOf("shopify-theme-skills", "themes").feed, { kind: "commit", repository: "Shopify/liquid-skills", path: "plugins/liquid-skills/skills/shopify-liquid-themes" });
   assert.equal(partOf("shopify-theme-skills", "standards").feed.kind, "none");
   assert.equal(partOf("browserbase", "service").feed.url, "https://www.browserbase.com/changelog");
+  // Stop #1 retired tools are absent from active tools and recorded in ignored while awaiting uninstall.
+  for (const retired of ["depot", "graphify", "semgrep", "aikido", "sa-onboard", "sa-triage"]) {
+    assert.equal(catalog.tools.some((t) => t.id === retired), false, `${retired} must be retired from catalog.tools`);
+  }
 });
 test("the real catalog keeps the shapes of review fix round 1", () => {
-  const partOf = (id, name) => catalog.tools.find((t) => t.id === id).parts.find((p) => p.name === name);
-  // The local Semgrep (a uv tool) and the standard's CI pin are two installs: only the local one is followed here.
-  const cli = partOf("semgrep", "cli");
-  assert.equal(cli.installed.kind, "command");
-  assert.match(cli.feed.updater, /uv tool upgrade semgrep/);
-  assert.doesNotMatch(cli.feed.updater, /standard bump/);
-  assert.deepEqual(partOf("semgrep", "ci-pin"), {
-    name: "ci-pin", installed: { kind: "none" },
-    feed: { kind: "none", reason: "the standard's pin moves through a standard bump; the standard's own daily run reports it" },
-  });
   // agent-browser's part tracks the library it is built on, and is named after it.
   const ab = catalog.tools.find((t) => t.id === "agent-browser");
   assert.deepEqual(ab.parts.map((p) => p.name), ["playwright-core"]);
@@ -329,8 +320,8 @@ test("connection checks: every key names a tool id", () => {
   assert.ok(errors({ checks: { github: goodCheck, ghost: goodCheck } }).some((e) => /connection checks: ghost names no tool/.test(e)));
 });
 test("connection checks: at most one entry is paid", () => {
-  assert.deepEqual(errors({ checks: { github: { ...goodCheck, paid: true }, depot: goodCheck } }), []);
-  assert.ok(errors({ checks: { github: { ...goodCheck, paid: true }, depot: { ...goodCheck, paid: true } } }).some((e) => /connection checks: at most one check may be paid/.test(e)));
+  assert.deepEqual(errors({ checks: { github: { ...goodCheck, paid: true }, firecrawl: goodCheck } }), []);
+  assert.ok(errors({ checks: { github: { ...goodCheck, paid: true }, firecrawl: { ...goodCheck, paid: true } } }).some((e) => /connection checks: at most one check may be paid/.test(e)));
 });
 test("connection checks: argv follows the table rules and ok is a RegExp", () => {
   assert.ok(errors({ checks: { github: { argv: ["cmd.exe", "/k", "x"], ok: /x/ } } }).some((e) => /connection checks: github/.test(e)));

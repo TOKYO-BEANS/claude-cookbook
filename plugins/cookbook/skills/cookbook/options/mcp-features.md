@@ -10,7 +10,7 @@ Anthropic "MCP turns two" (24 Nov 2026), checked Claude Code 2.1.332 on 25 Nov 2
 ## A server's skills replace ours
 
 - When a server we use serves a skill matching one of ours, retire ours in the recording PR (1 copy listed). Gate: first prove via a run that the server's skill lists in a T3 Code session; until server skills load there, ours stays & this rule waits.
-- Our CLIs & scripts stay (`gh`, `depot`, `with-key.mjs`): a skill says how, a CLI runs.
+- Our CLIs & scripts stay (`gh`, `with-key.mjs`): a skill says how, a CLI runs.
 - Plugins shipping same skills as their server keep their copy; disable server duplicates via `skillOverrides`.
-- Daily update check queries Firecrawl & Parallel `skills/list` (no key) to flag any starting to serve skills (none on 25 Nov 2026). Graphify answers only after sign-in -> check manually at releases with `ListMcpResourcesTool` (docs resources only, 25 Nov 2026).
+- Daily update check queries Firecrawl & Parallel `skills/list` (no key) to flag any starting to serve skills (none on 25 Nov 2026).
 - Anthropic "code execution with MCP" (Nov 2025): tool search & context-mode give both its gains.

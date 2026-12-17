@@ -9,7 +9,7 @@ Owner outcome (9, 15 & 16 Dec 2026): active owned repos keep validated queues (s
 
 - Root: `schemaVersion: 1`, opt `description` (`<=500`), `defaultMaxLanes` (`1..16`, default `4`), `items: [...]`; each item:
   - `id`: unique lowercase kebab-case (`^[a-z0-9][a-z0-9-]{1,79}$`); `title` (`<=200`), `brief` (done criteria, `<=1000`), opt `note` (`<=500`).
-  - `repo`: `owner/name` (no `.`, `..`, leading `-`, or `.git` suffix; NEVER `TOKYO-BEANS/Stack-Atlas` — why: needs `stack-atlas-onboard` or owner yes).
+  - `repo`: `owner/name` (no `.`, `..`, leading `-`, or `.git` suffix; NEVER `TOKYO-BEANS/Stack-Atlas` — retired under Stop #1, untouched).
   - `targetMachine`: `spine` | `laptop` (default `spine`); `priority`: int `1..1000` (`1`=highest, default `100`; ties keep array order).
   - `areas`: non-empty lowercase [board](board.md) tags (no `.`/`..`; `slice`/`slice/*` reserved for board); `ownedFiles`: required repo-relative paths (`[]` ok; no `.`, `..`, leading `/`/`\`, drive prefix, leading/trailing spaces, NUL, or `Stack-Atlas`/`Stack-Atlas.git` segment).
   - `dependsOn`: acyclic DFS-verified IDs (must be `done` first); `status`: `ready` | `in-progress` | `blocked-on-owner` | `done`.
@@ -41,7 +41,7 @@ node "$WQ" add --id <id> --title <t> --repo <o/n> --areas <a,b> --brief <text> [
 ## Auto-refill (every lane close)
 
 1. `node "$WQ" mark <id> done` in Change BEFORE landing (why: unmarked slice re-selects post `board.mjs done`).
-2. Land via Spine (`spine bridge submit --wait` + `spine-mirror/main`; backup PR if asked), Release Maintenance, & `board.mjs done` 1st.
+2. Land via Spine (`spine bridge submit --wait` + `spine-mirror/main`), Release Maintenance, & `board.mjs done` 1st.
 3. Run `node "$WQ" next --max-lanes 4` (Claude passes `--caller claude` to avoid `codex-start-gate` on fresh worktrees; `--file <path>` outside cwd).
 4. On `action: "launch"`:
    - `boardWarning` (`board.mjs` failed): check `t3_thread_list` & active Changes/PRs 1st.

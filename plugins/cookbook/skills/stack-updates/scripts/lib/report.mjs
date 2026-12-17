@@ -87,7 +87,7 @@ const UPDATE_WORDS = {
   pinned: () => "new lockfile in an empty folder, three scans, a clean install, one real call",
   command: () => "a checked download, mise, uv or apt with your password, then a version check",
   skill: () => "read the diff, copy the skill, record the commit",
-  project: (c) => `the version pull request in ${inert(c.repository) || "its repository"}, which Dependabot opens`,
+  project: (c) => `the version Change in ${inert(c.repository) || "its repository"}, which Spine Dep Watch opens`,
 };
 
 function kindWords(c) {

@@ -1,6 +1,6 @@
 # The weekly quality fix
 
-Weekly scheduled run per active product: find 1 small user-noticeable problem (rough edge, slow step, confusing label, missing tooltip, broken detail), fix via Spine Change (`spine bridge submit --wait` + `spine-mirror/main`; explicit backup PR only when requested) landing only under usual checks, & report fix. Small fixes count as much as features. Owner's yes: 27 November 2026 (design-interview lesson: 1 small quality fix every week). Uses plan tokens every week. NEVER use API usage.
+Weekly scheduled run per active product: find 1 small user-noticeable problem (rough edge, slow step, confusing label, missing tooltip, broken detail), fix via Spine Change (`spine bridge submit --wait` + `spine-mirror/main`) landing only under usual checks, & report fix. Small fixes count as much as features. Owner's yes: 27 November 2026 (design-interview lesson: 1 small quality fix every week). Uses plan tokens every week. NEVER use API usage.
 
 ## The runs
 
@@ -23,9 +23,9 @@ Weekly scheduled run per active product: find 1 small user-noticeable problem (r
 1. Load `cookbook` skill. Read repo's `CLAUDE.md` or `AGENTS.md` & handoff in full (stricter repo rules win over this page).
 2. Branch `quality/<date>` from fresh `origin/spine-mirror/main` (fallback `origin/<default branch>`). Dirty checkout w/ non-run changes -> leave alone, stop, & report.
 3. **One open at a time:**
-   - Last week's quality Change (or open backup PR) still pending -> finish it (checks, review answers, land where stops below allow) instead of starting another.
+   - Last week's quality Change still pending -> finish it (checks, review answers, land where stops below allow) instead of starting another.
    - Held for visual check or person's approval -> leave pending (NO landing, NO second question), say still waiting, & settle.
-   - Owner answered `"not now"` OR held 4 Tuesdays w/o answer -> abandon Change / close backup PR w/ note explaining why, then continue to step 4.
+   - Owner answered `"not now"` OR held 4 Tuesdays w/o answer -> abandon Change w/ note explaining why, then continue to step 4.
 4. **Find 1 user-noticeable problem:** Check running product/public pages, texts & labels, slow/confusing steps, handoff's outstanding lows, open issues, deferred low review findings. Pick smallest w/ clear fix: few files, no new dependency, no new design, nothing user must relearn. Prove first (screenshot, timing, or failing test).
 5. **Fix & ship:** Test-first where test fits -> run project checks in Spine's USD 0 sandbox (`spine-sandbox.mjs --push <dir>`) -> land via Spine Change (`spine bridge submit --wait` + `bridge sync --push-mirror --mirror-branch spine-mirror/main`, w/ `pr-text` summary & project handoff entry) under usual checks ([ci-releases.md](ci-releases.md)) -> deploy per project method -> run release check immediately. Failed release check -> roll back first, then fix via new Change.
 6. **Report & settle:** Summarize in a few lines (problem as user saw it, change, Spine Change ID / mirror SHA, release log), then call `t3_thread_organize` `settle` as last call.
