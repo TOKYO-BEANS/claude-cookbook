@@ -11,7 +11,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSy
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { PASS_MS, PROMPT_MS, PROVIDERS, RETRY_MS, START_BUDGET_MS, TOOL_BUDGET_MS, commits, decide, normalize, patchFiles, render, plainChain, shellTargets } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
-import { bounded, check, checkoutAt, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
+import { bounded, check, checkoutAt, cleanEnv, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { GEMINI_HOOK, codexGateKeys, codexTrust, gateCommand, install, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitFolders, headCommit } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
@@ -1500,4 +1500,17 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+test("the measurer's git keeps the proxy, certificate and Windows settings, and never a commit's git or node variables", () => {
+  const caller = {
+    PATH: "/evil/bin:/usr/bin", HOME: "/h", HTTPS_PROXY: "http://proxy:3128", https_proxy: "http://p2:3128", NO_PROXY: "localhost", no_proxy: "127.0.0.1", ALL_PROXY: "socks5://s:1080", SSL_CERT_FILE: "/etc/ca.pem",
+    GIT_DIR: "/x/.git", GIT_CONFIG_PARAMETERS: "'core.fsmonitor'='evil'", GIT_CONFIG_COUNT: "1", GIT_EXEC_PATH: "/evil", NODE_OPTIONS: "--require /evil.cjs", LD_PRELOAD: "/evil.so",
+  };
+  const linux = cleanEnv(caller, "linux");
+  assert.deepEqual([linux.PATH, linux.HOME, linux.HTTPS_PROXY, linux.https_proxy, linux.NO_PROXY, linux.no_proxy, linux.ALL_PROXY, linux.SSL_CERT_FILE], ["/usr/local/bin:/usr/bin:/bin", "/h", "http://proxy:3128", "http://p2:3128", "localhost", "127.0.0.1", "socks5://s:1080", "/etc/ca.pem"]);
+  for (const k of ["GIT_DIR", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_EXEC_PATH", "NODE_OPTIONS", "LD_PRELOAD"]) assert.equal(k in linux, false, k);
+  const win = cleanEnv({ ...caller, PATH: "C:\\Git\\cmd", SystemRoot: "C:\\Windows", PATHEXT: ".EXE", USERPROFILE: "C:\\Users\\u", APPDATA: "C:\\a" }, "win32");
+  assert.deepEqual([win.PATH, win.SystemRoot, win.PATHEXT, win.USERPROFILE, win.APPDATA], ["C:\\Git\\cmd", "C:\\Windows", ".EXE", "C:\\Users\\u", "C:\\a"]);
+  assert.equal("GIT_DIR" in win, false);
 });

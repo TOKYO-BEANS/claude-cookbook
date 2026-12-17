@@ -9,7 +9,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { REFUSE_CODE as COMMIT_REFUSES } from "../plugins/cookbook/hooks/freshness-commit.mjs";
-import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, dispatcherText, installCommitHook, ourClone, ourClones } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
+import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, customLine, dispatcherText, installCommitHook, ourClone, ourClones, report } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitBin } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
 import { gitFolders } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
 
@@ -50,14 +50,27 @@ const TRAMP = !EXEC_BASE.base;
 // NODE_OPTIONS) does what git would do with the repository's own hook: run it when it is marked
 // executable, with git's arguments, and pass on its exit code. A hook of the tests themselves (an
 // earlier hook, run by the dispatcher) is a link to node too, beside its text in prior-hook.sh.
-const SHIM = `const { spawnSync } = require("node:child_process");
-const { lstatSync, statSync } = require("node:fs");
+const SHIM = String.raw`const { spawnSync } = require("node:child_process");
+const { lstatSync, readFileSync, statSync } = require("node:fs");
 const { basename, dirname, join, resolve } = require("node:path");
 const me = basename(process.argv0);
-const run = (file) => process.exit(spawnSync("/bin/sh", [file, ...process.argv.slice(1)], { stdio: "inherit" }).status ?? 1);
+// As the kernel would start it: only a "#!/bin/sh" script (with its flags), else "cannot execute".
+const run = (file) => {
+  const first = readFileSync(file, "utf8").split("\n")[0];
+  if (!/^#!\s*\/bin\/sh(\s|$)/.test(first)) {
+    process.stderr.write("trampoline: " + file + " is not a #!/bin/sh script\n");
+    process.exit(126);
+  }
+  const flags = first.replace(/^#!\s*\/bin\/sh/, "").trim().split(/\s+/).filter(Boolean);
+  process.exit(spawnSync("/bin/sh", [...flags, file, ...process.argv.slice(1)], { stdio: "inherit" }).status ?? 1);
+};
 if (me === "prepare-commit-msg") {
+  // The repository's own hooks folder: its core.hooksPath (without the trampoline's), else <common>/hooks.
+  const own = { ...process.env };
+  for (const k of ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"]) delete own[k];
+  const set = String(spawnSync("git", ["config", "--get", "core.hooksPath"], { encoding: "utf8", env: own }).stdout).trim();
   const common = resolve(String(spawnSync("git", ["rev-parse", "--git-common-dir"], { encoding: "utf8" }).stdout).trim());
-  const hook = join(common, "hooks", "prepare-commit-msg");
+  const hook = join(set ? resolve(set) : join(common, "hooks"), "prepare-commit-msg");
   let mode = 0;
   try { mode = statSync(hook).mode; } catch {}
   if (!(mode & 0o111)) process.exit(0);
@@ -337,11 +350,15 @@ test("a hook that was there keeps running after the check, in order, with its ow
     w.land("one.md", "1\n");
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "z"])));
     assert.equal(readFileSync(ran, "utf8").split("\n").filter(Boolean).length, runs, "the check runs first");
-    // A tool that writes its own hook over the dispatcher (a reinstall): both earlier hooks are kept.
+    // A tool that writes its own hook over the dispatcher (a reinstall): a second earlier hook is
+    // never parked where the dispatcher would not run it; the clone is reported until the owner merges them.
+    const before2 = readdirSync(hooks).sort();
     writeFileSync(join(hooks, "prepare-commit-msg"), "#!/bin/sh\nexit 0\n");
-    assert.equal(installCommitHook(git, { ...opts, now: 1234 }).wrote, true);
-    assert.ok(existsSync(join(hooks, `prepare-commit-msg${PRIOR_SUFFIX}.old-1234`)), "the older one is kept beside");
-    assert.equal(readFileSync(join(hooks, `prepare-commit-msg${PRIOR_SUFFIX}`), "utf8"), "#!/bin/sh\nexit 0\n");
+    assert.deepEqual([installCommitHook(git, opts).state, installCommitHook(git, { ...opts, write: false }).state], ["conflict", "conflict"]);
+    assert.deepEqual(readdirSync(hooks).sort(), before2, "nothing moved");
+    assert.equal(readFileSync(join(hooks, "prepare-commit-msg"), "utf8"), "#!/bin/sh\nexit 0\n");
+    rmSync(join(hooks, "prepare-commit-msg"));
+    assert.equal(installCommitHook(git, opts).state, "wired", "control: merged by hand, installed again");
     // core.hooksPath (husky and the like): nothing is written, the clone is reported.
     w.git(a, "config", "core.hooksPath", ".husky/_");
     const before = readdirSync(hooks).sort();
@@ -357,8 +374,18 @@ test("a hook that was there keeps running after the check, in order, with its ow
     w.git(a, "config", "include.path", inc);
     assert.deepEqual([installCommitHook(git, opts).state, installCommitHook(git, opts).file], ["custom", "/elsewhere"]);
     w.git(a, "config", "--unset", "include.path");
+    // An includeIf is judged for this clone, as git judges it: one for other folders changes nothing.
     w.git(a, "config", "includeIf.gitdir:/nowhere/.path", inc);
-    assert.equal(installCommitHook(git, opts).state, "custom");
+    assert.equal(installCommitHook(git, opts).state, "wired", "an includeIf for other folders");
+    w.git(a, "config", `includeIf.gitdir:${a}/.path`, inc);
+    assert.deepEqual([installCommitHook(git, opts).state, installCommitHook(git, opts).file], ["custom", "/elsewhere"], "an includeIf for this clone");
+    w.git(a, "config", "--remove-section", `includeIf.gitdir:${a}/`);
+    // The same in the user's own settings (a common way to switch commit identity per folder).
+    writeFileSync(join(w.home, ".gitconfig"), `[includeIf "gitdir:${join(w.root, "elsewhere")}/"]\n\tpath = ${inc}\n`);
+    assert.equal(installCommitHook(git, opts).state, "wired", "a global includeIf for other folders");
+    writeFileSync(join(w.home, ".gitconfig"), `[includeIf "gitdir:${a}/"]\n\tpath = ${inc}\n`);
+    assert.equal(installCommitHook(git, opts).state, "custom", "a global includeIf for this clone");
+    rmSync(join(w.home, ".gitconfig"));
   } finally {
     w.done();
   }
@@ -445,6 +472,108 @@ test("a crash or a missing script never blocks a commit, and says NOT KNOWN or N
     chmodSync(hook, 0o755);
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"], { NODE_OPTIONS: `--require ${evil}` })));
     assert.equal(existsSync(marker), false);
+  } finally {
+    w.done();
+  }
+});
+
+test("an owner's own hook (core.hooksPath, husky) with the check line: wired, refuses only when behind, also as its last line under sh -e", { ...REAL, timeout: 60_000 }, () => {
+  const w = world();
+  try {
+    const a = w.clone(join(w.root, "a"), { install: false });
+    const git = gitFolders(a);
+    const opts = { home: w.home, node: process.execPath, script: SCRIPT };
+    mkdirSync(join(a, "own-hooks"));
+    w.git(a, "config", "core.hooksPath", "own-hooks");
+    const file = join(a, "own-hooks", "prepare-commit-msg");
+    const mine = join(w.root, "mine-ran");
+    writeFileSync(file, `#!/bin/sh -e\necho mine >> '${mine}'\n`);
+    chmodSync(file, 0o755);
+    assert.deepEqual([installCommitHook(git, opts).state, installCommitHook(git, opts).file], ["custom", join(a, "own-hooks")], "without the line: reported");
+    writeFileSync(file, `#!/bin/sh -e\necho mine >> '${mine}'\n${customLine({ node: process.execPath, script: SCRIPT })}\n`);
+    assert.equal(installCommitHook(git, opts).state, "wired", "with the line: wired");
+    const ok = w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"]);
+    assert.equal(ok.status, 0, `current: the line as the last line lets the commit pass: ${ok.stderr}`);
+    assert.equal(readFileSync(mine, "utf8"), "mine\n", "the owner's hook ran");
+    w.land("one.md", "1\n");
+    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "y"])), "behind: refused");
+    // A crash of the check never blocks, under sh -e too.
+    writeFileSync(file, `#!/bin/sh -e\n${customLine({ node: process.execPath, script: join(w.root, "crash.mjs") })}\n`);
+    writeFileSync(join(w.root, "crash.mjs"), "process.exit(1);\n");
+    assert.equal(w.run(a, ["commit", "-q", "--allow-empty", "-m", "z"]).status, 0, "a crash of the check: the commit passes");
+  } finally {
+    w.done();
+  }
+});
+
+test("install and status report every clone's state and exit 1 on any gap; 0 only when all is in place", { ...REAL, timeout: 90_000 }, async () => {
+  const w = world();
+  try {
+    const a = w.clone(join(w.root, "a"), { install: false });
+    const clones = [gitFolders(a)];
+    const scripts = join(w.home, ".claude", "plugins", "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks");
+    const askCodex = async () => null;
+    const run = (cmd) => report({ cmd, home: w.home, clones, askCodex });
+    // The commit script is not in the Cookbook clone yet.
+    let r = await run("status");
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join("\n"), /git commit check: missing[\s\S]*is not in the Cookbook clone yet/);
+    mkdirSync(scripts, { recursive: true });
+    writeFileSync(join(scripts, "freshness-commit.mjs"), "");
+    r = await run("status");
+    assert.deepEqual([r.code, /git commit check: missing/.test(r.lines.join("\n"))], [1, true], "missing");
+    r = await run("install");
+    assert.deepEqual([r.code, /git commit check: wired \(written\)/.test(r.lines.join("\n"))], [0, true], r.lines.join("\n"));
+    r = await run("status");
+    assert.equal(r.code, 0, `all in place: ${r.lines.join("\n")}`);
+    // core.hooksPath without the line.
+    w.git(a, "config", "core.hooksPath", "own-hooks");
+    r = await run("status");
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join("\n"), /git commit check: custom[\s\S]*add this line[\s\S]*rc=0; env -u NODE_OPTIONS/);
+    w.git(a, "config", "--unset", "core.hooksPath");
+    // A second earlier hook.
+    const hooks = join(a, ".git", "hooks");
+    writeFileSync(join(hooks, `prepare-commit-msg${PRIOR_SUFFIX}`), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(hooks, "prepare-commit-msg"), "#!/bin/sh\nexit 0\n");
+    r = await run("install");
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join("\n"), /git commit check: conflict[\s\S]*merge the two/);
+    rmSync(hooks, { recursive: true, force: true });
+    // A hooks folder that cannot be written.
+    writeFileSync(hooks, "not a folder\n");
+    r = await run("install");
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join("\n"), /git commit check: unreadable[\s\S]*could not be read or written/);
+    rmSync(hooks);
+    assert.equal((await run("install")).code, 0, "control: back in place");
+    // Gemini wired, its gate script gone from the Cookbook clone.
+    mkdirSync(join(w.home, ".gemini", "config"), { recursive: true });
+    r = await run("install");
+    assert.equal(r.code, 1);
+    assert.match(r.lines.join("\n"), /gate: the script [\s\S]*freshness-gate\.mjs is not in the Cookbook clone/);
+    writeFileSync(join(scripts, "freshness-gate.mjs"), "");
+    r = await run("status");
+    assert.equal(r.code, 0, `control: gate there: ${r.lines.join("\n")}`);
+  } finally {
+    w.done();
+  }
+});
+
+test("the dispatcher's own default node is a program that runs", () => {
+  const node = /^node='([^']+)'$/m.exec(dispatcherText())?.[1];
+  assert.ok(node, "a node line");
+  assert.equal(spawnSync(node, ["--version"], { encoding: "utf8" }).status, 0, node);
+});
+
+test("known gap, left to Spine's submit check: hooks pointed elsewhere for one call (GIT_CONFIG_*) are not run, so that commit is not measured", { ...REAL, timeout: 60_000 }, () => {
+  const w = world();
+  try {
+    const a = w.clone(join(w.root, "a"));
+    w.land("one.md", "1\n");
+    assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"])), "control: an ordinary commit is refused");
+    const r = w.run(a, ["commit", "-q", "--allow-empty", "-m", "y"], { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: "/dev/null" });
+    assert.equal(r.status, 0, "out of scope (recipes/freshness-commit.md threat model): the hooks were turned off for this call");
   } finally {
     w.done();
   }

@@ -117,7 +117,7 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
   if (norm.kind === "start" && !norm.sub) {
     try {
       const row = d.commitHook ? await d.commitHook(norm.cwd, home) : null;
-      if (row && row.state !== "wired") gap = `Freshness check (the Cookbook, recipes/freshness.md): the commit check (git hook) is NOT in this clone (${row.state}, ${row.file}), so a commit here is not measured. Run \`node ${join(loadedRoot, "skills", "cookbook", "scripts", "freshness-setup.mjs")} install\`${row.state === "custom" ? " and add the line it prints to that hooks folder" : ""}.`;
+      if (row && row.state !== "wired") gap = `Freshness check (the Cookbook, recipes/freshness.md): the commit check (git hook) is NOT in this clone (${row.state}, ${row.file}), so a commit here is not measured. Run \`node ${join(loadedRoot, "skills", "cookbook", "scripts", "freshness-setup.mjs")} install\`${row.state === "custom" ? " and add the line it prints to that hooks folder" : row.state === "conflict" ? " and do what it prints for this clone (two earlier hooks to merge by hand)" : ""}.`;
     } catch {
       gap = "Freshness check (the Cookbook, recipes/freshness.md): whether the commit check (git hook) is in this clone could not be checked, so a commit here may not be measured. Run `freshness-setup.mjs status`.";
     }

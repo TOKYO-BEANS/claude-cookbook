@@ -70,10 +70,16 @@ export function gitBin(paths = GIT_PATHS) {
 
 // The environment git gets here: a short list of the caller's variables, never the rest. A commit
 // hook runs with git's own variables for the checkout (GIT_DIR, GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS
-// from `git -c`, ...); none of them may steer the mirror.
-const KEEP_ENV = ["HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR"];
-export function cleanEnv(env = process.env) {
-  const out = { PATH: "/usr/local/bin:/usr/bin:/bin" };
+// from `git -c`, ...); none of them may steer the mirror. Kept: who and where the user is, the
+// network's proxy and certificate settings (a fetch behind a proxy must still measure), and on
+// Windows the variables git cannot start without (with the caller's PATH there: no fixed folder).
+const KEEP_ENV = [
+  "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "SSH_AUTH_SOCK", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "GH_CONFIG_DIR",
+  "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR",
+  "SystemRoot", "SYSTEMROOT", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "ProgramData", "TEMP", "TMP", "COMSPEC", "ComSpec",
+];
+export function cleanEnv(env = process.env, platform = process.platform) {
+  const out = { PATH: platform === "win32" ? String(env.PATH ?? env.Path ?? "") : "/usr/local/bin:/usr/bin:/bin" };
   for (const k of KEEP_ENV) if (typeof env[k] === "string") out[k] = env[k];
   return out;
 }
