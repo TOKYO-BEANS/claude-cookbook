@@ -8,7 +8,7 @@ Owner's rules bind Claude Code, Codex, & Gemini (Antigravity) by default; owner 
   - `instruction`: written rule only = **gap**; needs `gap` (what would close it, >=20 chars).
   - `absent`: nothing = **gap**; needs `gap`.
 - **Check (`npm test`, `scripts/hook-parity.test.mjs`) fails when:**
-  - a hook file or a `hooks.json` command is in no rule (new hook w/o 3 entries). Fail closed: every script a command names under `${CLAUDE_PLUGIN_ROOT}` (any folder, any extension, each one of a compound cmd) must be in a rule's `files`; a command naming none fails;
+  - a hook file or a `hooks.json` command is in no rule (new hook w/o 3 entries). Fail closed: a command is exactly `node|bash "${CLAUDE_PLUGIN_ROOT}/<script in a rule's files>"` + plain args (or the plugin's own folder); anything else fails (2nd cmd after `&&` `;` `|`, other program w/ the script as its arg, inline code, `..`; why: the rest would run under no rule & no `sha256`);
   - a rule lacks a provider entry, `level`, or `how`;
   - a rule's files changed since `sha256` was stamped (changed hook: look at all 3 entries again — does the change reach Codex & Gemini? — then `node scripts/hook-parity.mjs --update`);
   - gap count != `maxGaps` (`--update` also rewrites `maxGaps` to current count: new gap = raised in same Change, where a reviewer sees the diff; closed gap = lowered, so it stays closed);

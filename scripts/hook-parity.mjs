@@ -28,7 +28,12 @@ const text = (v) => (typeof v === "string" ? v.trim() : "");
 const DATED = /^\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d: \S.{5}/;
 // Every script a hooks.json command names under the plugin's folder: any folder, any extension,
 // and each one of a compound command.
-const SCRIPT = /\$\{CLAUDE_PLUGIN_ROOT\}\/([A-Za-z0-9._/-]+\.[A-Za-z0-9]+)/g;
+// The one shape a hook command has: a runner, one script of the plugin, then plain arguments
+// (a word of letters, digits and _ = . : / -, or the plugin's own folder). Anything else (a second
+// command after && ; |, another program with the script as its argument, inline code) could run
+// what no rule covers, so it is an error. Each piece starts with a different character, so the
+// pattern reads a command in one way only.
+const COMMAND = /^(?:node|bash) "\$\{CLAUDE_PLUGIN_ROOT\}\/([A-Za-z0-9._/-]+\.[A-Za-z0-9]+)"(?: (?:"\$\{CLAUDE_PLUGIN_ROOT\}"|[A-Za-z0-9_=.:/-]+))*$/;
 
 export function hashOf(files, read) {
   const h = createHash("sha256");
@@ -82,9 +87,9 @@ export function audit(manifest, { hookFiles, read, commands = [] }) {
   for (const f of hookFiles) if (!UNLISTED.has(f) && !owner.has(`hooks/${f}`)) errors.push(`hooks/${f}: in no rule of parity.json. A new hook declares how it holds for claude, codex and gemini`);
   for (const c of commands) {
     // Fail closed: a command the check cannot tie to a rule is an error, never a pass.
-    const named = [...String(c).matchAll(SCRIPT)].map((m) => m[1]);
-    if (!named.length) errors.push(`hooks.json runs \`${String(c).slice(0, 120)}\`, which names no script under \${CLAUDE_PLUGIN_ROOT}: a hook is a file of the plugin, listed in a rule of parity.json`);
-    for (const f of named) if (!owner.has(f)) errors.push(`hooks.json runs ${f}, which is in no rule of parity.json`);
+    const m = COMMAND.exec(String(c));
+    if (!m || m[1].split("/").includes("..")) errors.push(`hooks.json runs \`${String(c).slice(0, 120)}\`, which is not one script of the plugin and nothing else: a hook command is \`node|bash "\${CLAUDE_PLUGIN_ROOT}/<script listed in a rule of parity.json>"\` with plain arguments only (no &&, ;, |, no other program, no inline code)`);
+    else if (!owner.has(m[1])) errors.push(`hooks.json runs ${m[1]}, which is in no rule of parity.json`);
   }
   const max = manifest?.maxGaps;
   if (!Number.isInteger(max) || max < 0) errors.push("parity.json: maxGaps is a whole number");
