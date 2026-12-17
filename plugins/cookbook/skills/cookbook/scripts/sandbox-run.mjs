@@ -306,19 +306,22 @@ export function reportPath(file, vetDir) {
   return real;
 }
 
-export function writeReport(file, report) {
-  // A new file of our own: never through a link, never over one already there.
-  const tmp = `${file}.${randomUUID()}.tmp`;
+export function writeReport(file, report, name = randomUUID) {
+  // A new file of our own: never through a link, never over one already there. Only a temp file
+  // this call created is removed on failure: one planted at that name is left as it was.
+  const tmp = `${file}.${name()}.tmp`;
   let fd = null;
+  let created = false;
   try {
     fd = openSync(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+    created = true;
     writeFileSync(fd, `${JSON.stringify(report, null, 2)}\n`);
     closeSync(fd);
     fd = null;
     renameSync(tmp, file);
   } catch (e) {
     if (fd !== null) closeSync(fd);
-    rmSync(tmp, { force: true });
+    if (created) rmSync(tmp, { force: true });
     throw e;
   }
 }

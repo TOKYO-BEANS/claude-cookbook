@@ -49,7 +49,8 @@ fi
 # code that brings its own, anywhere and in any form (folder, file, link), could pose as one.
 # What gets staged: the copy and lock/ (cmd), or lock/node_modules (npm).
 if [ "$MODE" = cmd ]; then OWN=("$V/copy" "$V/lock"); else OWN=("$V/lock/node_modules"); fi
-HAS=""; for d in "${OWN[@]}"; do [ -e "$d" ] && HAS="$HAS$(find "$d" -name .vet-lock -print -quit 2>/dev/null)"; done
+# find -H follows a starting folder that is a link, as the cp staging below does.
+HAS=""; for d in "${OWN[@]}"; do [ -e "$d" ] && HAS="$HAS$(find -H "$d" -name .vet-lock -print -quit 2>/dev/null)"; done
 if [ -n "$HAS" ]; then
   echo "SANDBOX: no result (the code to vet holds .vet-lock: vet it by hand)"; exit 2
 fi

@@ -1214,6 +1214,10 @@ test("pinned-sandbox.sh locks VETTING_BACKEND to spine, rejects depot/bogus, sta
   }
 });
 
+// Either scanner's name as a command, written any way (indented, by path, after a prefix); not a
+// file name such as gitleaks.json, and not the upper-case labels the summary prints.
+const RUNS_SCANNER = /(^|[^\w$-])(osv-scanner|gitleaks)(?![\w.-])/m;
+
 // Replay: each vetting run scans each file once per scanner. Gitleaks and OSV-Scanner run only
 // in Spine's pre-run (the sandbox step), Trivy only in the script; a second copy fails here.
 test("each scanner runs once per vetting run, npm and binary alike", { skip }, async () => {
@@ -1237,9 +1241,13 @@ test("each scanner runs once per vetting run, npm and binary alike", { skip }, a
   // And no vetting script calls either scanner itself.
   for (const script of ["pinned-vet.sh", "binary-vet.sh", "pinned-sandbox.sh"]) {
     const text = readFileSync(path.join(vetting, script), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-    // Any use of either name as a word outside a comment: indented, after a prefix, or anywhere.
-    assert.ok(!/(^|[^\w$./-])(osv-scanner|gitleaks)(?![\w.-])/im.test(text), `${script} names a scanner of its own`);
+    assert.ok(!RUNS_SCANNER.test(text), `${script} names a scanner of its own`);
   }
+  // The check catches a call however it is written, and passes file names and printed labels.
+  for (const call of ["gitleaks detect", "  gitleaks detect", "/usr/local/bin/gitleaks detect", '"$HOME"/bin/osv-scanner scan', "./gitleaks dir .", "x=$(command -v osv-scanner)", "exec gitleaks"]) {
+    assert.ok(RUNS_SCANNER.test(call), call);
+  }
+  for (const other of ["echo GITLEAKS: ok", "rm -f out/gitleaks.json", "$gitleaks_dir"]) assert.ok(!RUNS_SCANNER.test(other), other);
 });
 
 test("Gitleaks findings from Spine's pre-run are printed as before, grouped by rule and file", { skip }, async () => {
@@ -1272,12 +1280,33 @@ test("outside code that brings its own .vet-lock, at any depth and as a file or 
   symlinkSync("/nonexistent", path.join(linked.v, "copy", ".vet-lock"));
   const l = await runIn(linked.root, "pinned-sandbox.sh", ["--cmd", "tool", "2.0.0", "./tool"]);
   assert.match(l.out, /SANDBOX: no result \(the code to vet holds \.vet-lock/);
-  // pinned-vet.sh rebuilds lock/node_modules, so the npm case plants it where the sandbox step reads.
-  const npm = vetShare();
-  mkdirSync(path.join(npm.v, "lock", "node_modules", "evil", ".vet-lock"), { recursive: true });
-  const n = await runIn(npm.root, "pinned-sandbox.sh", ["tool", "some-cli", "2.0.0"]);
-  assert.match(n.out, /SANDBOX: no result \(the code to vet holds \.vet-lock/);
-  assert.notEqual(n.status, 0, n.out);
+  assert.notEqual(l.status, 0, l.out);
+  assert.ok(!linked.read("calls.txt").includes("spine"), "the copy was sent to the sandbox");
+  // A copy folder that is itself a link: searched through, as the staging copy reads through it.
+  const via = binShare();
+  mkdirSync(path.join(via.root, "elsewhere", ".vet-lock"), { recursive: true });
+  writeFileSync(path.join(via.root, "elsewhere", "tool"), ELF);
+  symlinkSync(path.join(via.root, "elsewhere"), path.join(via.v, "copy"));
+  const h = await runIn(via.root, "pinned-sandbox.sh", ["--cmd", "tool", "2.0.0", "./tool"]);
+  assert.match(h.out, /SANDBOX: no result \(the code to vet holds \.vet-lock/);
+  assert.notEqual(h.status, 0, h.out);
+  assert.ok(!via.read("calls.txt").includes("spine"), "the copy was sent to the sandbox");
+  // npm: pinned-vet.sh rebuilds lock/node_modules, so these plant it where the sandbox step reads,
+  // as a folder, a file and a link.
+  const plants = [
+    (d) => mkdirSync(path.join(d, "evil", ".vet-lock"), { recursive: true }),
+    (d) => { mkdirSync(path.join(d, "evil"), { recursive: true }); writeFileSync(path.join(d, "evil", ".vet-lock"), "x\n"); },
+    (d) => { mkdirSync(path.join(d, "evil"), { recursive: true }); symlinkSync("/nonexistent", path.join(d, "evil", ".vet-lock")); },
+  ];
+  for (const plant of plants) {
+    const npm = vetShare();
+    plant(path.join(npm.v, "lock", "node_modules"));
+    const n = await runIn(npm.root, "pinned-sandbox.sh", ["tool", "some-cli", "2.0.0"]);
+    assert.match(n.out, /SANDBOX: no result \(the code to vet holds \.vet-lock/);
+    assert.notEqual(n.status, 0, n.out);
+    // No call log at all: nothing was started.
+    assert.ok(!existsSync(path.join(npm.root, "calls.txt")) || !npm.calls().includes("spine"), "the package was sent to the sandbox");
+  }
 });
 
 test("a file OSV read outside the sandbox never counts for a binary of the same name", { skip }, async () => {

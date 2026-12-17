@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -34,6 +34,7 @@ import {
   validateSpineVetReport,
   valueHash,
   vetFolder,
+  writeReport,
 } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 
 const args = (...a) => parseArgs(a);
@@ -497,6 +498,31 @@ test("runSpineVet enforces host-side deadline timer and waits for teardown (exit
   t.mock.timers.tick(SPINE_VET_KILL_GRACE_MS);
   assert.equal(await pendingHungInterrupt, INTERRUPTED);
   assert.match(hungInterruptWorld.out.at(-1), /interrupted; the Spine vetting container may still be running/);
+});
+
+test("writeReport never writes through a link or over a file at its temp path, and leaves the target as it was", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "sr-write-"));
+  try {
+    const at = join(root, "spine-vet.json");
+    const target = join(root, "target.txt");
+    writeFileSync(target, "keep\n");
+    // A link planted at the temp name: refused, the target untouched, no report written.
+    symlinkSync(target, `${at}.fixed.tmp`);
+    assert.throws(() => writeReport(at, { a: 1 }, () => "fixed"), /EEXIST/);
+    assert.equal(readFileSync(target, "utf8"), "keep\n");
+    assert.equal(existsSync(at), false);
+    // A plain file planted there: refused alike, and left as it was.
+    writeFileSync(`${at}.plain.tmp`, "theirs\n");
+    assert.throws(() => writeReport(at, { a: 1 }, () => "plain"), /EEXIST/);
+    assert.equal(readFileSync(`${at}.plain.tmp`, "utf8"), "theirs\n");
+    assert.equal(existsSync(at), false);
+    // A fresh name: the report is written, with no temp file left behind.
+    writeReport(at, { a: 2 });
+    assert.deepEqual(JSON.parse(readFileSync(at, "utf8")), { a: 2 });
+    assert.deepEqual(readdirSync(root).filter((f) => f.startsWith("spine-vet.json.") && !f.includes("fixed") && !f.includes("plain")), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("--report keeps Spine's report (pass or fail) outside the --vet folder, and removes an earlier one first", { skip: process.platform === "win32" }, async () => {
