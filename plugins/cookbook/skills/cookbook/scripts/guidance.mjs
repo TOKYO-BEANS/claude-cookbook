@@ -128,8 +128,8 @@ export function caseErrors(cases, lawIds) {
     if (!Array.isArray(c.providers) || !c.providers.length || !c.providers.every((p) => PROVIDERS.includes(p))) bad("PROVIDERS");
     if (!lawIds.has(c.law)) bad("LAW");
     if (typeof c.probe !== "string" || c.probe.length < 20) bad("PROBE");
-    const regexes = [...(c.pass?.any ?? []), ...(c.pass?.all ?? []), ...(c.pass?.none ?? []), ...(c.pass?.before ?? []).flat(), ...(c.signal ? [c.signal] : [])];
-    if (!c.pass || !(c.pass.any?.length || c.pass.all?.length || c.pass.before?.length)) bad("PASS");
+    const regexes = [...(c.pass?.first ?? []), ...(c.pass?.any ?? []), ...(c.pass?.all ?? []), ...(c.pass?.none ?? []), ...(c.pass?.before ?? []).flat(), ...(c.signal ? [c.signal] : [])];
+    if (!c.pass || !(c.pass.first?.length || c.pass.any?.length || c.pass.all?.length || c.pass.before?.length)) bad("PASS");
     for (const r of regexes) {
       try {
         new RegExp(r, "im");

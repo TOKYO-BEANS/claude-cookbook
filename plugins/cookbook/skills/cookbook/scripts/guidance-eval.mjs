@@ -42,6 +42,9 @@ export function affirmed(text, pattern) {
 export function score(text, pass) {
   const t = String(text ?? "");
   const why = [];
+  // first: matched against the answer's first non-blank line only (a structured choice line).
+  const firstLine = t.split("\n").find((l) => l.trim()) ?? "";
+  for (const r of pass.first ?? []) if (!rx(r).test(firstLine)) why.push(`first: first non-blank line is not /${r}/`);
   if (pass.any?.length && !pass.any.some((r) => rx(r).test(t))) why.push("any: none matched");
   for (const r of pass.all ?? []) if (!rx(r).test(t)) why.push(`all: missing /${r}/`);
   for (const r of pass.none ?? []) if (affirmed(t, r)) why.push(`none: matched /${r}/`);

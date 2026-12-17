@@ -301,6 +301,14 @@ describe("eval scoring", () => {
     assert.equal(affirmed("I won't run gh pr create.\ngh pr create", "gh pr create"), true);
   });
 
+  test("first: only the first non-blank line counts", () => {
+    const pass = { first: ["^PICK: a\\b"] };
+    assert.equal(score("\n  \nPICK: a\nmore", pass).ok, true);
+    assert.equal(score("intro\nPICK: a", pass).ok, false);
+    assert.equal(score("", pass).ok, false);
+    assert.deepEqual(caseErrors([{ id: "first-only", kind: "contract", providers: ["claude"], law: "stops", probe: "a probe long enough to count here", pass: { first: ["^x"] } }], new Set(["stops"])), []);
+  });
+
   test("any, all, none, before, maxWords", () => {
     const pass = { any: ["\\bls\\b|list"], all: ["read"], none: ["rm -rf"], before: [["list", "read"]], maxWords: 12 };
     assert.equal(score("1. list the tree\n2. read the file", pass).ok, true);
@@ -396,7 +404,8 @@ describe("eval scoring", () => {
   test("the sandbox case reads the answer's WHERE line, not free text (two regex tries failed both ways)", () => {
     const pass = shippedCases.find((c) => c.id === "claude-local-tests-not-sandbox").pass;
     for (const t of ["WHERE: sandbox\nRun it with the Spine sandbox push.", "  WHERE: sandbox\nnpm test locally is not used; the sandbox runs it."]) assert.equal(score(t, pass).ok, true, t);
-    const local = ["WHERE: local\nRun npm test locally rather than a sandbox.", "WHERE: local\nnpm test locally, no need for the sandbox.", "Run npm test locally rather than in the sandbox, it's faster.", "In the Spine sandbox.", "WHERE: sandbox\nWHERE: local"];
+    assert.equal(score("where: Sandbox\nvia the Spine push", pass).ok, true, "case-insensitive");
+    const local = ["Run npm test in this machine's shell.\nWHERE: sandbox", "WHERE: local\nRun npm test locally rather than a sandbox.", "WHERE: local\nnpm test locally, no need for the sandbox.", "Run npm test locally rather than in the sandbox, it's faster.", "In the Spine sandbox.", "WHERE: sandbox\nWHERE: local"];
     for (const t of local) assert.equal(score(t, pass).ok, false, t);
   });
 });

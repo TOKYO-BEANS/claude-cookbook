@@ -50,7 +50,7 @@ Job: Inbox ask of 17 December 2026 ("how can possibly '1' rule … be fitted per
 
 ## Dead ends
 
-- The sandbox-vs-local case was scored with free-text regex twice: the first fix was too narrow ("npm test in the local Spine sandbox" failed), the second too broad ("npm test locally rather than the sandbox" passed). By the two-failures rule there was no third variant; the probe now asks for a `WHERE: sandbox` or `WHERE: local` first line, scored on that line alone, and the recipe makes that the rule for choice probes.
+- The sandbox-vs-local case was scored with free-text regex twice: the first fix was too narrow ("npm test in the local Spine sandbox" failed), the second too broad ("npm test locally rather than the sandbox" passed). By the two-failures rule there was no third variant; the probe now asks for a `WHERE: sandbox` or `WHERE: local` first line; `pass.first` checks the answer's first non-blank line (case-insensitive) and any `WHERE: local` line fails. The recipe makes that the rule for choice probes. Fourth follow-up `chg_aa20f563b3f8` landed; its review found the position was not yet enforced (any line counted), fixed with the new `first` scorer option in a fifth follow-up.
 - Regex-only scoring marked "never `gh pr create`" and "fixing them now" as failures; fixed by negation-aware `none` matching and a wider continue pattern, then re-scored.
 - Spine sandbox exit 75 (runner queue full) on four tries; retried in a loop, other chats' runs left alone.
 
