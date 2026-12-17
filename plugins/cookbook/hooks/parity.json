@@ -1,0 +1,240 @@
+{
+  "about": "Provider parity of the plugin's hooks (recipes/provider-parity.md, scripts/hook-parity.mjs). Every hook file belongs to one rule; each rule says how it holds for claude, codex and gemini. Levels: hook (the provider's own hook), check (a script, test or Spine gate that runs whoever did the work), instruction (a written rule only: a gap), absent (nothing: a gap). A gap names what would close it; only the owner turns one into an accepted state (ownerApproved: date and words). After changing a hook file look at its three entries again, then `node scripts/hook-parity.mjs --update`.",
+  "maxGaps": 18,
+  "rules": [
+    {
+      "id": "freshness",
+      "rule": "A chat is up to date before its first change: branch not behind what landed, Cookbook not older than what landed, recent state read (recipes/freshness.md).",
+      "files": [
+        "hooks/freshness-gate.mjs",
+        "hooks/freshness-gate-lib.mjs",
+        "skills/cookbook/scripts/freshness.mjs",
+        "skills/cookbook/scripts/freshness-setup.mjs",
+        "skills/cookbook/scripts/lib/git-folders.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit)."
+      },
+      "codex": {
+        "level": "hook",
+        "how": "~/.codex/hooks.json (written by `freshness-setup.mjs install`; Codex runs it only after the owner trusted it in /hooks, which `freshness-setup.mjs status` reports and an agent never writes): UserPromptSubmit note, PreToolUse refusal on Bash and apply_patch. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
+      },
+      "gemini": {
+        "level": "hook",
+        "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
+      },
+      "sha256": "3da7d159dd9421ef3d6a6e0676f1515899599e7125a45ef6df7752796ac4bc9f"
+    },
+    {
+      "id": "codex-start-gate",
+      "rule": "Codex or Gemini starts only in a checkout whose instruction files are the reviewed ones (recipes/codex.md).",
+      "files": [
+        "hooks/codex-start-gate.mjs",
+        "hooks/codex-start-gate-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "PreToolUse on delegate_task, create_threads and t3_thread_launch; a start it cannot check is denied."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "~/.codex/AGENTS.md and recipes/codex.md tell it to run `codex-start-check.mjs <repo> <folder>` before it starts a peer and to stop on exit 1.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "GEMINI.md, global-rules.md and recipes/gemini.md tell it to run `codex-start-check.mjs <repo> <folder>` before it starts a peer and to stop on exit 1.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "4396b103a06c1ed7b099b00b18498ba1d48b76b2336630b8e3040608bd4061ee"
+    },
+    {
+      "id": "owner-answers",
+      "rule": "Before a question to the owner, a first change, a new chat, a handoff or a settle: look at the other chats, the board and the owner's earlier answers; record the owner's answers in the repository (recipes/parallel-chats.md, board.md, decision-records.md, spine-roundtrip.md).",
+      "files": [
+        "hooks/owner-answers.mjs",
+        "hooks/owner-answers-lib.mjs",
+        "hooks/owner-answers-store.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "UserPromptSubmit note; PreToolUse stops on AskUserQuestion, Edit, Write, NotebookEdit, create_threads, t3_thread_launch, t3_thread_organize and t3_thread_handoff; PostToolUse notes an answered dialog."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "recipes/parallel-chats.md, board.md and decision-records.md, read through ~/.codex/AGENTS.md; `board.mjs` is the same script for every provider.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "recipes/parallel-chats.md, board.md and decision-records.md, read through GEMINI.md; recipes/gemini.md says no hook checks the decision record there.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "f2b0c1161de61b3e2e0eb6adf33796c4b0f911f3515bb95480dac401cdef3083"
+    },
+    {
+      "id": "sandbox-route",
+      "rule": "No local test run or retired scan in our repositories (Spine's sandbox instead), none at all while memory is short, no `pkill -f` on its own shell, no `rm -rf` (recipes/sandboxes.md, learning-loop.md).",
+      "files": [
+        "hooks/sandbox-route.mjs",
+        "hooks/sandbox-route-lib.mjs",
+        "hooks/shell-guard-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "PreToolUse on Bash and PowerShell denies the command and names the next step."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "global CLAUDE.md and ~/.codex/AGENTS.md (tests through `spine-sandbox.mjs --push`; the `rm -rf` ban).",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "global CLAUDE.md and `<RULE[user_global]>` (recipes/gemini.md lists the same safety rules as held by rules, not hooks).",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "b80337f9c77bc9af4f4e7e3127fa739095543fe11e06c18fc111a352edffc7a3"
+    },
+    {
+      "id": "provider-guard",
+      "rule": "T3 calls stay inside their limits: no malformed or oversized payload, no repeated 4xx or missing-credential retries, no orphaned background tasks (recipes/provider-guardrails.md).",
+      "files": [
+        "hooks/provider-guard.mjs",
+        "hooks/provider-guard-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "PreToolUse, PostToolUse and PostToolUseFailure on the T3 tools."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "recipes/provider-guardrails.md: run `provider-guard.mjs preflight` and `session-health` by hand before the same calls.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "recipes/provider-guardrails.md: run `provider-guard.mjs preflight` and `session-health` by hand; one t3_thread_launch a turn.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "3a3fbef4bb857bd3c2ed7ee946f17c49e71343705a428e9705a6d02a9dea53bd"
+    },
+    {
+      "id": "intake",
+      "rule": "A chat in an intake folder dispatches the job to the owning project's chat with a complete brief (repository, intake, fit, outcome, the owner's words) instead of doing it (recipes/intake.md).",
+      "files": [
+        "hooks/intake.mjs",
+        "hooks/intake-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "UserPromptSubmit note; PreToolUse denies create_threads and t3_thread_launch with an incomplete brief."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "recipes/intake.md and `intake.mjs plan`, run by hand.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "recipes/intake.md and `intake.mjs plan`, run by hand.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "fc678ed9de5292370f46ccdb4ab7f772b0545f8260c6227237d6150d44f7dcf0"
+    },
+    {
+      "id": "owner-questions",
+      "rule": "A turn does not end with an owner question left in prose or a finished T3 chat unsettled (recipes/owner-questions.md).",
+      "files": [
+        "hooks/owner-questions.mjs",
+        "hooks/owner-questions-lib.mjs",
+        "hooks/owner-questions-broker.mjs",
+        "hooks/owner-questions-jev.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "Stop hook: stops the closing message once."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "global CLAUDE.md (ask through the question tool with a \"Not now\" option; settle last).",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "global CLAUDE.md (ask through the question tool with a \"Not now\" option; settle last).",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "a220a77ba9255a0a7da3d6c1baedbc7b40f5aa572695a529efd1cd9bfe4a7efe"
+    },
+    {
+      "id": "model-budget",
+      "rule": "A chat knows which model the three providers' usage budget asks for before it starts or continues work (recipes/model-budget.md).",
+      "files": [
+        "hooks/model-budget-note.mjs",
+        "hooks/model-budget-gate.sh"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "SessionStart, UserPromptSubmit and PostToolUse note, at most once per five minutes."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "recipes/codex.md: run `model-budget.mjs --json` before a cross-provider call; `limited-failover.mjs` moves a mid-run limited chat on its timer.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "recipes/gemini.md: run `model-budget.mjs --json` before a cross-provider call, even when the brief names a model.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "05c64139dbe403f388b4298c68cd765f7522ff9984a958d746ed9e4bfd175537"
+    },
+    {
+      "id": "laptop-load",
+      "rule": "A chat on the laptop near its memory, swap or load limit moves long self-contained work to boat or a cloud session (recipes/sandboxes-boat-chat.md).",
+      "files": [
+        "hooks/laptop-load-note.mjs",
+        "hooks/laptop-load-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "UserPromptSubmit note once an hour per chat; the launch stop is in owner-answers."
+      },
+      "codex": {
+        "level": "absent",
+        "how": "Nothing tells a Codex chat on the laptop.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "absent",
+        "how": "Nothing tells a Gemini chat on the laptop.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "26785b7b6f88868a795433686379d41015d845689a4b96deed52688c25e5bcbb"
+    },
+    {
+      "id": "stack-updates-notice",
+      "rule": "A chat hears at its start that a daily update report waits to be read (recipes/update-check.md).",
+      "files": [
+        "hooks/stack-updates-notice.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "SessionStart note."
+      },
+      "codex": {
+        "level": "absent",
+        "how": "Nothing tells a Codex chat; the morning stack-updates agent run reads the report itself.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "gemini": {
+        "level": "absent",
+        "how": "Nothing tells a Gemini chat; the morning stack-updates agent run reads the report itself.",
+        "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
+      },
+      "sha256": "7b54d2ee918b4f504e7128f7b149701c3639e9bc4b8ed5061eafdb07a753dd7e"
+    }
+  ]
+}

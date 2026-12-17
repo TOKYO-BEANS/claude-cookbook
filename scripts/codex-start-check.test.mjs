@@ -302,7 +302,7 @@ test("a clean checkout whose clone is on main's commit may start", (t) => {
   const r = check(s);
   assert.deepEqual({ start: r.start, cookbook: r.cookbook }, { start: true, cookbook: "same" });
   assert.equal(exitCode(r), 0);
-  assert.deepEqual(lines(r), [PHRASES.yes, PHRASES.same]);
+  assert.deepEqual(lines(r), [PHRASES.yes, PHRASES.same, PHRASES.next]);
 });
 
 test("a subfolder of the checkout answers for the whole checkout", (t) => {
@@ -317,7 +317,7 @@ test("a clone that is not on main's commit is said, and the start is still allow
   const r = check(s);
   assert.deepEqual({ start: r.start, cookbook: r.cookbook }, { start: true, cookbook: "differs" });
   assert.equal(exitCode(r), 3);
-  assert.deepEqual(lines(r), [PHRASES.yes, PHRASES.differs]);
+  assert.deepEqual(lines(r), [PHRASES.yes, PHRASES.differs, PHRASES.next]);
 });
 
 test("a changed instruction file: do not start", (t) => {
@@ -988,11 +988,16 @@ test("the hook as a program: a Claude start prints nothing, an unchecked Codex s
 
 test("hooks.json runs the gate before the three T3 tools that start an agent, and a failed hook blocks", () => {
   const groups = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse;
-  // Five groups, all pinned whole: the gate first, then the owner-answers hook
+  // Six groups, all pinned whole: the gate first, then the owner-answers hook
   // (recipes/parallel-chats.md), the sandbox route (recipes/sandboxes.md), the intake brief
   // check (recipes/intake.md), and the provider-guard preflight (recipes/provider-guardrails.md),
-  // which can only deny or stay silent and never block on failure.
-  assert.equal(groups.length, 5);
+  // which can only deny or stay silent and never block on failure; last, the freshness gate
+  // (recipes/freshness.md), which also only denies or stays silent.
+  assert.equal(groups.length, 6);
+  assert.deepEqual(groups[5], {
+    matcher: "Edit|Write|NotebookEdit|Bash|PowerShell",
+    hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/freshness-gate.mjs"', timeout: 60 }],
+  });
   assert.deepEqual(groups[3], {
     matcher: "mcp__.+__(create_threads|t3_thread_launch)",
     hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/intake.mjs"', timeout: 10 }],

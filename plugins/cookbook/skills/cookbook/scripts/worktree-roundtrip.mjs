@@ -10,6 +10,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { branchLines, checkoutAt, measure } from "./freshness.mjs";
 import { parseArgs } from "node:util";
 
 export const EXIT_OK = 0;
@@ -515,7 +516,18 @@ function formatText(cmd, res) {
   return lines.join("\n");
 }
 
-export function main(argv = process.argv.slice(2), io = { out: console.log, err: console.error, git: defaultGit, exists: existsSync }) {
+// After a reclaim the chat is on a branch that sat on another machine: say at once how far it is
+// behind what landed, with the merge step (recipes/freshness.md). Never a reason to fail a reclaim.
+function freshnessOf(repo) {
+  try {
+    const checkout = checkoutAt(resolve(repo));
+    return checkout ? branchLines(checkout, measure({ checkout })) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function main(argv = process.argv.slice(2), io = { out: console.log, err: console.error, git: defaultGit, exists: existsSync, freshness: freshnessOf }) {
   const [cmd, ...rest] = argv;
   if (!cmd || !["prepare-return", "reclaim", "prune"].includes(cmd)) {
     io.err("usage: worktree-roundtrip.mjs prepare-return [--branch <hop>] [--repo <dir>] [--dry-run] [--json] | reclaim [--branch <orig>] [--hop <hop>] [--repo <dir>] [--allow-outside-t3] [--dry-run] [--json] | prune [--target <ref>] [--min-age-hours <h>] [--repo <dir>] [--allow-outside-t3] [--dry-run] [--json]");
@@ -569,7 +581,8 @@ export function main(argv = process.argv.slice(2), io = { out: console.log, err:
         exists: io.exists,
       });
     }
-    io.out(values.json ? JSON.stringify(res, null, 2) : formatText(cmd, res));
+    if (cmd === "reclaim" && res.ok && !res.dryRun && typeof io.freshness === "function") res.freshness = io.freshness(values.repo);
+    io.out(values.json ? JSON.stringify(res, null, 2) : [formatText(cmd, res), ...(res.freshness ?? [])].join("\n"));
     return res.exitCode;
   } catch (e) {
     if (values.json) io.out(JSON.stringify({ ok: false, exitCode: EXIT_ERROR, error: e.message }, null, 2));

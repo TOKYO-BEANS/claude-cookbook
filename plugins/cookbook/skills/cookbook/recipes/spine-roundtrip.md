@@ -27,6 +27,7 @@ Owner rule (9 Dec 2026): `spine` is the default home for ongoing work (24/7 alwa
      ```bash
      node <this skill's folder>/scripts/worktree-roundtrip.mjs reclaim --branch <orig> --hop <hop>
      ```
+   - **Then catch up (17 Dec 2026):** a reclaimed branch sat on another machine; `reclaim` prints how many commits it is behind `origin/spine-mirror/main` + the merge cmd (merge, NEVER rebase). Merge before the 1st change; the [freshness](freshness.md) gate refuses changes until then (why: a handed-off chat worked 6 commits behind until owner asked).
    - **Hard safety gates (ALL required; NEVER `--force`, NEVER `git branch -D`; exits `2` touching nothing on any refusal):**
      - stale worktree != main worktree & != current worktree;
      - path inside `.t3/worktrees/` (pass `--allow-outside-t3` ONLY after manual inspection);

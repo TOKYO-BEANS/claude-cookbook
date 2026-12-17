@@ -49,9 +49,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "a74af55097030f12",
-      "bytes": 13837,
-      "est_tokens": 3460,
+      "compressed_sha": "e1c19f4c69367dab",
+      "bytes": 13872,
+      "est_tokens": 3468,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -412,6 +412,13 @@
       "audited": true,
       "updated_at": "2026-12-17"
     },
+    "skills/cookbook/recipes/freshness.md": {
+      "compressed_sha": "41e95efed8fa6c7d",
+      "bytes": 6335,
+      "est_tokens": 1584,
+      "audited": true,
+      "updated_at": "2026-12-17"
+    },
     "skills/cookbook/recipes/gemini-teaming.md": {
       "compressed_sha": "931f083614f33bae",
       "bytes": 7423,
@@ -497,9 +504,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/learning-loop.md": {
-      "compressed_sha": "1d153bbfd0c176fb",
-      "bytes": 6442,
-      "est_tokens": 1611,
+      "compressed_sha": "c534487a150e710e",
+      "bytes": 7078,
+      "est_tokens": 1770,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -546,9 +553,9 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/parallel-chats.md": {
-      "compressed_sha": "6ecb4be7c0c07679",
-      "bytes": 7697,
-      "est_tokens": 1925,
+      "compressed_sha": "8aeef2ee2015de44",
+      "bytes": 7801,
+      "est_tokens": 1951,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -567,9 +574,9 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/plugin-version.md": {
-      "compressed_sha": "1c0c6e252837f569",
-      "bytes": 2407,
-      "est_tokens": 602,
+      "compressed_sha": "1bb27d2ed5143dae",
+      "bytes": 2794,
+      "est_tokens": 699,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -628,6 +635,13 @@
       "est_tokens": 1722,
       "audited": true,
       "updated_at": "2026-12-15"
+    },
+    "skills/cookbook/recipes/provider-parity.md": {
+      "compressed_sha": "336880062ad8039b",
+      "bytes": 3078,
+      "est_tokens": 770,
+      "audited": true,
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/quality-fix.md": {
       "compressed_sha": "8c1425fdf75307c4",
@@ -735,9 +749,9 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/spine-roundtrip.md": {
-      "compressed_sha": "bfbd17834b9b1a52",
-      "bytes": 6424,
-      "est_tokens": 1606,
+      "compressed_sha": "f726999ea88a3863",
+      "bytes": 6777,
+      "est_tokens": 1695,
       "audited": true,
       "updated_at": "2026-12-17"
     },

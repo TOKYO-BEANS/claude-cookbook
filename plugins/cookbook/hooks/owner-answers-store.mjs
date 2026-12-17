@@ -6,6 +6,7 @@ import { appendFileSync, chmodSync, closeSync, constants as fsConstants, existsS
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { writeFileAtomic } from "../skills/cookbook/scripts/lib/atomic-io.mjs";
+import { gitFolders } from "../skills/cookbook/scripts/lib/git-folders.mjs";
 import { laptopLoad } from "./laptop-load-lib.mjs";
 import { CLOCK_SLACK_MS, WINDOW_MS, parseLedger, repoLabel } from "./owner-answers-lib.mjs";
 
@@ -14,64 +15,6 @@ const KEEP_AT_MOST = 3000; // records
 const LOCK_WAIT_MS = 1500; // how long a chat waits for another chat's turn at the list
 const LOCK_STALE_MS = 10_000; // a lock this old was left by a hook that died
 const STATE_KEEP_MS = 7 * 24 * 3_600_000;
-
-// The two folders git keeps for the checkout a folder is in: `own` (this checkout's HEAD)
-// and `shared` (the config and origin's refs; the same folder outside a worktree). They are
-// found by reading files: no program is started, so it works with the short PATH a hook
-// gets. A folder that does not exist yet counts as its parent's. null when there is none.
-function gitFolders(cwd) {
-  let dir = resolve(cwd);
-  for (let i = 0; i < 64; i += 1) {
-    const dot = join(dir, ".git");
-    // ".git" is opened once and its type and text both come from that one handle, so the
-    // entry that is read is the entry whose type was looked at. The open never waits: a pipe
-    // named ".git" in a checkout the hook does not control must not hang it.
-    let fd = null;
-    try {
-      fd = openSync(dot, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
-    } catch (e) {
-      // On Windows, opening a directory with O_RDONLY fails with EISDIR/EPERM: verify with lstatSync.
-      if (e?.code === "EISDIR" || (process.platform === "win32" && e?.code === "EPERM")) {
-        try {
-          if (lstatSync(dot, { throwIfNoEntry: false })?.isDirectory()) return { own: dot, shared: dot };
-        } catch {
-          // unreadable
-        }
-        return null;
-      }
-      // Only "not here" walks on to the parent. A ".git" that is there but cannot be opened
-      // is an unreadable checkout: never fall through to an enclosing repository's ".git".
-      if (e?.code !== "ENOENT" && e?.code !== "ENOTDIR") return null;
-      fd = null;
-    }
-    if (fd !== null) {
-      let text = "";
-      try {
-        if (!fstatSync(fd).isFile()) return { own: dot, shared: dot };
-        text = readFileSync(fd, "utf8").slice(0, 4000);
-      } catch {
-        return null;
-      } finally {
-        closeSync(fd);
-      }
-      // A worktree: ".git" is a file that names its folder, which names the shared one.
-      const named = /^gitdir:\s*(.+)$/m.exec(text);
-      if (!named) return null;
-      const own = resolve(dir, named[1].trim());
-      try {
-        const common = readFileSync(join(own, "commondir"), "utf8").trim();
-        if (common) return { own, shared: resolve(own, common) };
-      } catch {
-        // not a worktree folder: the named folder holds the config itself
-      }
-      return { own, shared: own };
-    }
-    const up = dirname(dir);
-    if (up === dir) return null;
-    dir = up;
-  }
-  return null;
-}
 
 // The URL of `origin` for the checkout a folder is in; "" when there is none.
 export function originUrl(cwd) {

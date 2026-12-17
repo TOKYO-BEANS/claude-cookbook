@@ -52,6 +52,9 @@ export const PHRASES = {
   no: "start Codex here: no",
   same: "Cookbook Codex reads: main's version",
   differs: "Cookbook Codex reads: not main's version; do not lean on a page changed since",
+  // This check reads instruction files only. Whether the branch holds what landed is the
+  // freshness check's answer (recipes/freshness.md): named here so no start skips it.
+  next: "next, before the first change there: run freshness.mjs check (beside this script) on that folder; exit 1: the branch is behind what landed, merge first",
 };
 
 export const REASONS = {
@@ -633,7 +636,7 @@ export function exitCode(result) {
 
 export function lines(result) {
   if (exitCode(result) === 1) return [PHRASES.no, Object.hasOwn(REASONS, result?.reason) ? REASONS[result.reason] : REASONS.failed];
-  return [PHRASES.yes, result.cookbook === "same" ? PHRASES.same : PHRASES.differs];
+  return [PHRASES.yes, result.cookbook === "same" ? PHRASES.same : PHRASES.differs, PHRASES.next];
 }
 
 const invoked = () => {

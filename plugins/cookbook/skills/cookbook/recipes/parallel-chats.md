@@ -55,6 +55,7 @@ Owner correction (4 December 2026):
 - Here `HANDOFF.md` is closed and `npm test` fails when changed; PRs w/ entries there must move them to a file.
 - Read handoff: newest files in `handoff/`, then search `HANDOFF.md` for older entries.
 - Catch up newest first (handoff, open chats, live probe, commits) & source line for money/date facts: [catch-up](catch-up.md).
+- Branch & Cookbook up to date before 1st change (gate for all 3 providers): [freshness](freshness.md).
 - Plugin has no version number, so no PR sets one: [the plugin's version is its commit](plugin-version.md).
 
 ## Owner decisions & job results
