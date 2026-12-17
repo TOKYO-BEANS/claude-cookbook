@@ -57,7 +57,7 @@ export function headings(doc) {
 // What the call would put on the page: its title and the headings of its document; null for an
 // edit to an existing Claude doc. `readFile(path)` returns a local file's text, or "".
 export function pageText(tool, input = {}, { readFile = () => "" } = {}) {
-  const parts = [input.title, input.artifact_title];
+  const parts = [input.title, input.artifact_title, input.name, input.description];
   if (/Claude_Docs__batch$/.test(tool)) {
     const create = input.container?.create;
     if (!create) return null;
@@ -69,7 +69,7 @@ export function pageText(tool, input = {}, { readFile = () => "" } = {}) {
   } else if (/edit_version$/.test(tool)) {
     for (const e of Array.isArray(input.edits) ? input.edits : []) parts.push(headings(e?.new_text));
   } else {
-    parts.push(headings(input.content), input.name, input.description);
+    parts.push(headings(input.content));
   }
   return parts.filter(Boolean).map(String).join("\n");
 }
@@ -92,6 +92,6 @@ export function decide({ tool, input, approved, readFile }) {
   // An edit to an artifact that already exists passes unless it brings in core owner material.
   if (/edit_version$/.test(String(tool)) && !input?.title) return CORE_RE.test(text) ? deny(REASON) : null;
   const title = String(input?.title ?? input?.artifact_title ?? input?.name ?? input?.container?.create?.name ?? "");
-  if (VISUAL_RE.test(title) && !CORE_RE.test(text)) return null;
+  if (VISUAL_RE.test(title) && !CORE_RE.test(title) && !CORE_RE.test(text)) return null;
   return deny(REASON);
 }
