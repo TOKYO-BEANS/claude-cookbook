@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EDIT_PASS_MS, LAUNCH_PASS_MS, decideAsk, decideEdit, decideLaunch, decidePrompt, run as hookRun } from "../plugins/cookbook/hooks/owner-answers-lib.mjs";
+import { EDIT_PASS_MS, LAUNCH_PASS_MS, decideAsk, decideEdit, decideLaunch, decidePrompt, listedAll, run as hookRun } from "../plugins/cookbook/hooks/owner-answers-lib.mjs";
 import { openStore } from "../plugins/cookbook/hooks/owner-answers-store.mjs";
 import { parseClaim, run as boardRun } from "../plugins/cookbook/skills/cookbook/scripts/board.mjs";
 import { lookFile, markLook, parseLook, readLook } from "../plugins/cookbook/skills/cookbook/scripts/lib/look-stamp.mjs";
@@ -36,24 +36,42 @@ test("question gate: a fresh board look passes; none or a stale one stops", () =
   assert.ok(!denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "", look: look(NOW - 20 * MIN) })));
   assert.ok(denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "" })));
   assert.ok(denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "", look: look(NOW - EDIT_PASS_MS - 1) })));
+  assert.ok(denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "", look: look(NOW + 10 * MIN) })), "future-dated is no look");
 });
 
-test("write gate: a fresh claim in this repository passes; a look alone, another repository's claim or a stale claim stops", () => {
-  assert.ok(!denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW - 20 * MIN, { [REPO]: NOW - 20 * MIN }) })));
+test("write gate: a fresh claim in this repository and a fresh thread list pass; anything less stops", () => {
+  const listed = { threadListAt: NOW - 20 * MIN };
+  const claimed = look(NOW - 20 * MIN, { [REPO]: NOW - 20 * MIN });
+  assert.ok(!denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: claimed })));
   assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO })));
-  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW - MIN) })), "a look is not the claim this gate asks for");
-  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW - MIN, { "tokyo-beans/spine": NOW - MIN }) })));
-  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW, { [REPO]: NOW - EDIT_PASS_MS }) })));
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: claimed })), "no thread list: step 1 not taken");
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: { threadListAt: NOW - EDIT_PASS_MS }, look: claimed })), "stale thread list");
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: claimed, onDefault: true })), "the default branch is still said");
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW - MIN) })), "a look is not the claim this gate asks for");
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW - MIN, { "tokyo-beans/spine": NOW - MIN }) })));
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW, { [REPO]: NOW - EDIT_PASS_MS }) })));
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW, { [REPO]: NOW + 10 * MIN }) })), "future-dated claim");
 });
 
-test("launch gate: a board look inside its ten minutes passes; none or an older one stops", () => {
-  assert.ok(!denied(decideLaunch({ input: launch, env, now: NOW, look: look(NOW - 3 * MIN) })));
+test("launch gate: a board look and a thread list inside its ten minutes pass; either missing, older or future-dated stops", () => {
+  const listed = { threadListAt: NOW - 2 * MIN };
+  assert.ok(!denied(decideLaunch({ input: launch, env, now: NOW, state: listed, look: look(NOW - 3 * MIN) })));
   assert.ok(denied(decideLaunch({ input: launch, env, now: NOW })));
-  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, look: look(NOW - LAUNCH_PASS_MS) })));
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, look: look(NOW - 3 * MIN) })), "no thread list");
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: { threadListAt: NOW - LAUNCH_PASS_MS }, look: look(NOW - 3 * MIN) })));
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: listed, look: look(NOW - LAUNCH_PASS_MS) })));
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: listed, look: look(NOW + 10 * MIN) })), "future-dated look");
 });
 
-test("a fresh look does not quiet the laptop-load note of a launch", () => {
-  const r = decideLaunch({ input: { ...launch, tool_input: {} }, env, now: NOW, look: look(NOW - MIN), load: { near: true, reasons: ["memory 92% used"] } });
+test("only a thread list across every project and only open chats counts as step 1", () => {
+  assert.equal(listedAll({ allProjects: true, settled: false, includeSubagents: false }), true);
+  assert.equal(listedAll({ allProjects: true }), false);
+  assert.equal(listedAll({ settled: false }), false);
+  assert.equal(listedAll({ allProjects: true, settled: true }), false);
+});
+
+test("a fresh look and thread list do not quiet the laptop-load note of a launch", () => {
+  const r = decideLaunch({ input: { ...launch, tool_input: {} }, env, now: NOW, state: { threadListAt: NOW - MIN }, look: look(NOW - MIN), load: { near: true, reasons: ["memory 92% used"] } });
   assert.ok(denied(r));
   assert.doesNotMatch(r.output.hookSpecificOutput.permissionDecisionReason, /Parallel-chats check/);
   assert.match(r.output.hookSpecificOutput.permissionDecisionReason, /Laptop load/);
@@ -93,9 +111,44 @@ test("end to end: board look then claim, read through the hooks' own store, lets
     const store = openStore({ OWNER_ANSWERS_DIR: dir });
     const hookIo = { ...store, repo: () => REPO, checkout: () => ({ repo: REPO, onDefault: false }), laptopLoad: () => null };
     assert.equal(hookRun({ input: { ...ask, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }), null);
-    assert.equal(hookRun({ input: { ...edit, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }), null);
+    // Claimed, but no thread list yet: the write gate still stops.
+    assert.ok(hookRun({ input: { ...edit, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }));
+    const list = { session_id: SESSION, hook_event_name: "PostToolUse", tool_name: "mcp__t3-code__t3_thread_list", tool_input: { allProjects: true, settled: false } };
+    hookRun({ input: list, env, now: NOW - 19 * MIN, io: hookIo });
+    // The stop above already passes for 4 h by its own note; take that note away so only the
+    // claim stamp and the thread-list note can let the edit through.
+    const fresh = { ...edit, session_id: SESSION, hook_event_name: "PreToolUse" };
+    const state = store.readState(SESSION);
+    assert.equal(state.threadListAt, NOW - 19 * MIN);
+    delete state.editLooks;
+    store.writeState(SESSION, state);
+    assert.equal(hookRun({ input: fresh, env, now: NOW, io: hookIo }), null);
     // The launch window is ten minutes: twenty minutes on, it asks again, as before.
     assert.ok(hookRun({ input: { ...launch, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("board done takes the repository's claim time away, so the write gate asks again", () => {
+  const dir = tmp();
+  try {
+    const e = { ...env, CLAUDE_CODE_SESSION_ID: SESSION, OWNER_ANSWERS_DIR: dir };
+    const files = new Map();
+    const io = {
+      read: () => [...files].map(([name, f]) => ({ name, sha: f.sha, claim: parseClaim(f.text) })),
+      ensureBranch() {},
+      put: (name, text) => files.set(name, { text, sha: String(files.size + 1) }),
+      del: (name) => files.delete(name),
+    };
+    const onLook = (repo) => markLook({ env: e, now: NOW - 5 * MIN, repo });
+    const onDone = (repo) => markLook({ env: e, now: NOW, repo, drop: true });
+    boardRun({ argv: ["claim", "--repo", "TOKYO-BEANS/claude-cookbook", "--what", "x"], env: e, now: NOW - 5 * MIN, io, onLook, onDone });
+    assert.equal(readLook(dir, SESSION).repos[REPO], NOW - 5 * MIN);
+    assert.equal(boardRun({ argv: ["done"], env: e, now: NOW, io, onLook, onDone }).code, 0);
+    assert.deepEqual(readLook(dir, SESSION), { at: NOW - 5 * MIN, repos: {} });
+    const state = { threadListAt: NOW - MIN };
+    assert.ok(denied(decideEdit({ input: edit, env, now: NOW + MIN, repo: REPO, state, look: readLook(dir, SESSION) })));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

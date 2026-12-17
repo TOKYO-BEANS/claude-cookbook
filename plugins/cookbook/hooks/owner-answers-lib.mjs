@@ -36,6 +36,7 @@ const LAUNCH = /^mcp__.+__(create_threads|t3_thread_launch)$/;
 const EDIT = /^(Edit|Write|NotebookEdit)$/;
 const ORGANIZE = /^mcp__.+__t3_thread_organize$/;
 const HANDOFF = /^mcp__.+__t3_thread_handoff$/;
+const THREAD_LIST = /^mcp__.+__t3_thread_list$/;
 
 const str = (v) => (typeof v === "string" ? v : "");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -263,6 +264,10 @@ const LAUNCH_REASON = [
 // window; no stamp, or an old or future-dated one, and the gate asks as before.
 const lookedAt = (look) => (isObject(look) && typeof look.at === "number" ? look.at : null);
 const claimedAt = (look, repo) => (isObject(look) && isObject(look.repos) && Object.hasOwn(look.repos, repo) && typeof look.repos[repo] === "number" ? look.repos[repo] : null);
+// The launch and edit stops also ask for step 1, the thread list across every project and only
+// open chats: a PostToolUse note of such a `t3_thread_list` call (state.threadListAt) is that
+// step taken. Step 2 (Spine Changes) is read on the board. Without both, the stop asks as before.
+export const listedAll = (toolInput) => isObject(toolInput) && toolInput.allProjects === true && toolInput.settled === false;
 
 // A delegate child works for the chat that started it, which took the look.
 const isDelegate = (env) => str(env.T3CODE_THREAD_ID).startsWith("thread:delegated-task:");
@@ -287,7 +292,7 @@ export function decideEdit({ input, env = {}, now, state = {}, repo = "", onDefa
   const looks = isObject(state.editLooks) ? state.editLooks : {};
   const last = Object.hasOwn(looks, repo) && typeof looks[repo] === "number" ? looks[repo] : null;
   if (last !== null && now - last >= 0 && now - last < EDIT_PASS_MS) return { output: null, state };
-  if (passed(claimedAt(look, repo), now, EDIT_PASS_MS)) return { output: null, state };
+  if (onDefault !== true && passed(claimedAt(look, repo), now, EDIT_PASS_MS) && passed(state.threadListAt, now, EDIT_PASS_MS)) return { output: null, state };
   return { output: deny(editReason(onDefault === true)), state: { ...state, editLooks: { ...looks, [repo]: now } } };
 }
 
@@ -313,7 +318,7 @@ const passed = (at, now, ms) => typeof at === "number" && now - at >= 0 && now -
 // taken only for a launch that starts here.
 export function decideLaunch({ input, env = {}, now, state = {}, load = null, look = null }) {
   if (isDelegate(env)) return { output: null, state };
-  const due = !passed(state.launchCheckedAt, now, LAUNCH_PASS_MS) && !passed(lookedAt(look), now, LAUNCH_PASS_MS);
+  const due = !passed(state.launchCheckedAt, now, LAUNCH_PASS_MS) && !(passed(lookedAt(look), now, LAUNCH_PASS_MS) && passed(state.threadListAt, now, LAUNCH_PASS_MS));
   const boat = load?.near === true && Array.isArray(load.reasons) && launchesHere(input) && !passed(state.boatToldAt, now, LAUNCH_PASS_MS);
   if (!due && !boat) return { output: null, state };
   const reason = [due ? LAUNCH_REASON : null, boat ? boatReason(load.reasons) : null].filter(Boolean).join("\n\n");
@@ -382,6 +387,10 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     if (tool === ASK && event === "PostToolUse") {
       const notes = recordAnswers({ input, env, now, repo: io.repo(str(input.cwd)) });
       if (notes.length) turn(() => io.append(notes));
+      return null;
+    }
+    if (THREAD_LIST.test(tool) && event === "PostToolUse") {
+      if (listedAll(input.tool_input)) io.writeState(session, { ...io.readState(session), threadListAt: now });
       return null;
     }
     if (LAUNCH.test(tool) && event === "PreToolUse") {

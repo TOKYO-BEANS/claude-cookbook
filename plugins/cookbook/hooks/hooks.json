@@ -155,7 +155,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "AskUserQuestion",
+        "matcher": "AskUserQuestion|mcp__.+__t3_thread_list",
         "hooks": [
           {
             "type": "command",

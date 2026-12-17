@@ -239,7 +239,8 @@ export function readSettledThreads(dbPath, threadIds) {
 // newer board.mjs on the other machine (5 December 2026: an older copy hid a delegate's claim).
 // `onLook(repo)` is told after the board was read in full (look) or a claim was posted: the
 // owner-answers hooks then take that look as done (lib/look-stamp.mjs). Never after a failure.
-export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io, readSettled = readSettledThreads, home = homedir(), onLook = null }) {
+// `onDone(repo)` is told after this chat's claim was removed: the claim no longer stands.
+export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io, readSettled = readSettledThreads, home = homedir(), onLook = null, onDone = null }) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -294,7 +295,10 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
           return { code: 0, out };
         }
         if (cmd === "done") {
-          if (own) io.del(name, own.sha);
+          if (own) {
+            io.del(name, own.sha);
+            looked(onDone, own.claim.repo);
+          }
           return { code: 0, out: own ? "Claim removed from the board." : "This chat had no claim on the board." };
         }
         if (cmd === "prune") {
@@ -390,7 +394,8 @@ function looked(onLook, repo) {
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const onLook = (repo) => markLook({ env: process.env, repo });
-  const r = run({ argv: process.argv.slice(2), env: process.env, io: ghStore(ghCli), onLook });
+  const onDone = (repo) => markLook({ env: process.env, repo, drop: true });
+  const r = run({ argv: process.argv.slice(2), env: process.env, io: ghStore(ghCli), onLook, onDone });
   process.stdout.write(`${r.out}\n`);
   process.exitCode = r.code;
 }

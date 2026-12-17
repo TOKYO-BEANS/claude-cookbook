@@ -56,7 +56,8 @@ test("a model or effort change (a failover) still builds and shows the card", as
   const first = await sessionCard({ ...base, state: {}, root: ROOT, now: NOW, load: c.load });
   const switched = await sessionCard({ ...base, input: { ...input, reasoning_effort: "xhigh" }, state: first.state, root: ROOT, now: NOW + MIN, load: c.load });
   assert.equal(c.n, 2);
-  assert.ok(switched === null || typeof switched.text === "string");
+  assert.ok(switched?.text, "the card is shown again after an effort change");
+  assert.notEqual(switched.state.guidance.mark, first.state.guidance.mark);
   const other = await sessionCard({ ...base, provider: "claude", input: { model: "claude-opus-5-5" }, state: first.state, root: ROOT, now: NOW + 2 * MIN, load: c.load });
   assert.equal(c.n, 3);
   assert.ok(other?.text);

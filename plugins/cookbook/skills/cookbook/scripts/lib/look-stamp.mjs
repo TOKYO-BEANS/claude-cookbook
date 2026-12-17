@@ -54,13 +54,18 @@ export function readLook(dir, session) {
   }
 }
 
-// After a board read that worked: the time, and with a claim its repository too.
-export function markLook({ env = {}, now = Date.now(), repo = "" } = {}) {
+// After a board read that worked: the time, and with a claim its repository too. `drop`: the
+// claim was taken off the board (`board.mjs done`), so that repository's claim time goes and the
+// edit stop asks again; the look itself still counts.
+export function markLook({ env = {}, now = Date.now(), repo = "", drop = false } = {}) {
   const session = sessionOf(env);
   if (!session) return false;
   const dir = lookDir(env);
   const label = str(repo).toLowerCase();
-  const repos = { ...readLook(dir, session).repos, ...(REPO.test(label) ? { [label]: now } : {}) };
+  const old = readLook(dir, session);
+  const repos = { ...old.repos };
+  if (drop) delete repos[label];
+  else if (REPO.test(label)) repos[label] = now;
   const kept = Object.fromEntries(Object.entries(repos).sort((a, b) => b[1] - a[1]).slice(0, MAX_REPOS));
   const folder = join(dir, "sessions");
   mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -70,6 +75,6 @@ export function markLook({ env = {}, now = Date.now(), repo = "" } = {}) {
   } catch {
     // not ours to change: the file itself is still the owner's alone
   }
-  writeFileAtomic(lookFile(dir, session), JSON.stringify({ at: now, repos: kept }), 0o600, { fsync: true });
+  writeFileAtomic(lookFile(dir, session), JSON.stringify({ at: drop ? old.at : now, repos: kept }), 0o600, { fsync: true });
   return true;
 }
