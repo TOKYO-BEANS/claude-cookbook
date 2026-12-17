@@ -22,7 +22,7 @@
 //   - Public-repo safe: contains zero private client, product, or repository names.
 
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -4102,6 +4102,21 @@ export function buildVisualJudgeCodexEnv(baseEnv = process.env, homeOverride = u
   return env;
 }
 
+// project_doc_max_bytes=0 does not suppress global AGENTS.md. Start from an empty
+// home and link only regular auth files, without opening them or following redirects.
+function prepareIsolatedCodexHome(root, env) {
+  const source = resolve(env.CODEX_HOME ?? join(env.HOME, ".codex"));
+  const isolated = join(root, "codex-home");
+  mkdirSync(isolated, { mode: 0o700 });
+  for (const name of ["auth.json", ".credentials.json"]) {
+    const file = join(source, name);
+    if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+      symlinkSync(file, join(isolated, name));
+    }
+  }
+  return isolated;
+}
+
 function validateCodexVisualItemEvent(ev, { beforeTurnStart = false } = {}) {
   const item = ev?.item;
   if (typeof item !== "object" || item === null || Array.isArray(item)) {
@@ -4422,6 +4437,8 @@ export function defaultCodexVisualJudgeRunner(opts = {}) {
         maxBudgetUsd: req.maxBudgetUsd,
       });
       const env = buildVisualJudgeCodexEnv(baseEnv, homeDir, codexBin);
+      env.CODEX_HOME = prepareIsolatedCodexHome(root, env);
+      env.HOME = root; // Keep user-level skill discovery inside this run as well.
       const promptText = req.buildPrompt(imageFilesByFileName);
 
       return await new Promise((resolvePromise, rejectPromise) => {

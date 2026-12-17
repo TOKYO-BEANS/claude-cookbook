@@ -275,11 +275,11 @@
         "scripts/visual-judge.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "auto",
       "brief": "Harden the opt-in OpenAI Codex CLI backend in plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs against user-global AGENTS.md/config/skills leakage: Codex 0.178+ ignores project_doc_max_bytes=0 for user-global $CODEX_HOME/AGENTS.md, so passing the caller's CODEX_HOME directly allows global instructions, config.toml, rules/, skills/, or session state into the isolated judge. Add prepareIsolatedCodexHome(root, env) creating a 0o700 temp codex-home directory containing only symlinks to existing auth files (auth.json, .credentials.json; never reading or copying their contents) and pass that isolated CODEX_HOME into codexEnvironment inside judgePageCodex, preserving zero-tool lockdown and all recorded visual-check gates untouched. Add unit tests in scripts/visual-judge.test.mjs proving global AGENTS.md/config.toml/skills/ are excluded while auth symlinks are created cleanly.",
       "priority": 10,
-      "note": "Queued by 17 Dec 2026 daily cross-repo harvest scan."
+      "note": "Each Codex visual judge run gets a private home containing only links to regular authentication files. Global instructions, configuration, skills, rules and sessions stay out."
     },
     {
       "id": "work-queue-spine-active-claims",

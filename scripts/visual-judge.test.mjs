@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -2797,6 +2797,48 @@ describe("visual-judge.mjs opt-in locked-down OpenAI Codex (gpt-*-astra) backend
         );
       }
     }
+  });
+
+  it("gives Codex a private home with only auth links and removes it even when spawn fails", async (t) => {
+    const home = mkdtempSync(join(tmpdir(), "judge-user-"));
+    t.after(() => rmSync(home, { recursive: true, force: true }));
+    const custom = join(home, "custom");
+    const standard = join(home, ".codex");
+    for (const dir of [custom, standard]) {
+      mkdirSync(dir);
+      for (const name of ["AGENTS.md", "AGENTS.override.md", "config.toml"]) writeFileSync(join(dir, name), "global");
+      for (const name of ["skills", "rules", "sessions"]) mkdirSync(join(dir, name));
+      writeFileSync(join(dir, "auth.json"), "", { mode: 0o000 });
+    }
+    writeFileSync(join(custom, ".credentials.json"), "", { mode: 0o000 });
+
+    const checkSpawn = async (env, source, expected) => {
+      const failure = new Error("test spawn failure");
+      let isolated;
+      const runner = defaultCodexVisualJudgeRunner({
+        env, codexBin: "/fake/codex",
+        spawn(_cmd, _args, opts) {
+          isolated = opts.env.CODEX_HOME;
+          assert.equal(isolated, resolve(opts.cwd, "../codex-home"));
+          assert.notEqual(opts.env.HOME, home);
+          assert.equal(statSync(isolated).mode & 0o777, 0o700);
+          assert.deepEqual(readdirSync(isolated).sort(), expected);
+          for (const name of expected) assert.equal(readlinkSync(join(isolated, name)), join(source, name));
+          throw failure;
+        },
+      });
+      await assert.rejects(runner({
+        model: "gpt-6.3-astra", system: "test", schemaJson: "{}", buildPrompt: () => "test",
+      }), (err) => err === failure);
+      assert.equal(existsSync(isolated), false);
+      for (const name of expected) assert.ok(existsSync(join(source, name)));
+    };
+    await checkSpawn({ HOME: home, CODEX_HOME: custom }, custom, [".credentials.json", "auth.json"]);
+    await checkSpawn({ HOME: home }, standard, ["auth.json"]);
+    await checkSpawn({ HOME: home, CODEX_HOME: join(home, "missing") }, null, []);
+    mkdirSync(join(home, "auth.json"));
+    symlinkSync(join(custom, "config.toml"), join(home, ".credentials.json"));
+    await checkSpawn({ HOME: home, CODEX_HOME: home }, home, []);
   });
 
   it("isolates empty temp cwd & separate system file in defaultCodexVisualJudgeRunner, live-kills disallowed items, and orchestrates failover + CLI", async () => {
