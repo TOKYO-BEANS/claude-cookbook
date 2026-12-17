@@ -61,7 +61,7 @@
       ],
       "claude": {
         "level": "hook",
-        "how": "UserPromptSubmit note; PreToolUse stops on AskUserQuestion, Edit, Write, NotebookEdit, create_threads, t3_thread_launch, t3_thread_organize and t3_thread_handoff; PostToolUse notes an answered dialog."
+        "how": "UserPromptSubmit note; PreToolUse stops on AskUserQuestion, Edit, Write, NotebookEdit, create_threads, t3_thread_launch, t3_thread_organize and t3_thread_handoff; PostToolUse notes an answered dialog, and a whole t3_thread_list (all projects, open chats, not narrowed) for the edit and launch stops; board.mjs look/claim stamp the board look (lib/look-stamp.mjs)."
       },
       "codex": {
         "level": "instruction",
@@ -73,7 +73,7 @@
         "how": "recipes/parallel-chats.md, board.md and decision-records.md, read through GEMINI.md; recipes/gemini.md says no hook checks the decision record there.",
         "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
       },
-      "sha256": "526374f33e6a979f248c069843a7b3eb23844c0c78cb78e7ab83a8aecf49a3e0"
+      "sha256": "2f6233c13c29f47a0ff19023695b0a1f58c14e02e672e89f401a51a5f8ae143c"
     },
     {
       "id": "sandbox-route",

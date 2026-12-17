@@ -369,6 +369,8 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
           }
         }
         const out = `Claim posted.\n${render(claims, { mine: claim, now, machine })}`;
+        // A claim moved to another repository no longer stands in the one it left.
+        if (own?.claim?.repo && own.claim.repo.toLowerCase() !== claim.repo.toLowerCase()) looked(onDone, own.claim.repo);
         looked(onLook, claim.repo);
         return { code: 0, out };
       } catch (e) {

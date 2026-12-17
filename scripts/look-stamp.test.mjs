@@ -51,6 +51,7 @@ test("write gate: a fresh claim in this repository and a fresh thread list pass;
   assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW - MIN, { "tokyo-beans/spine": NOW - MIN }) })));
   assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW, { [REPO]: NOW - EDIT_PASS_MS }) })));
   assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: listed, look: look(NOW, { [REPO]: NOW + 10 * MIN }) })), "future-dated claim");
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, state: { threadListAt: NOW + 10 * MIN }, look: claimed })), "future-dated thread list");
 });
 
 test("launch gate: a board look and a thread list inside its ten minutes pass; either missing, older or future-dated stops", () => {
@@ -61,6 +62,7 @@ test("launch gate: a board look and a thread list inside its ten minutes pass; e
   assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: { threadListAt: NOW - LAUNCH_PASS_MS }, look: look(NOW - 3 * MIN) })));
   assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: listed, look: look(NOW - LAUNCH_PASS_MS) })));
   assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: listed, look: look(NOW + 10 * MIN) })), "future-dated look");
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, state: { threadListAt: NOW + 10 * MIN }, look: look(NOW - 3 * MIN) })), "future-dated thread list");
 });
 
 test("only a thread list across every project and only open chats counts as step 1", () => {
@@ -68,6 +70,8 @@ test("only a thread list across every project and only open chats counts as step
   assert.equal(listedAll({ allProjects: true }), false);
   assert.equal(listedAll({ settled: false }), false);
   assert.equal(listedAll({ allProjects: true, settled: true }), false);
+  assert.equal(listedAll({ allProjects: true, settled: false, titleContains: "Cookbook" }), false, "narrowed by title");
+  assert.equal(listedAll({ allProjects: true, settled: false, limit: 5 }), false, "cut by a limit");
 });
 
 test("a fresh look and thread list do not quiet the laptop-load note of a launch", () => {
@@ -114,6 +118,11 @@ test("end to end: board look then claim, read through the hooks' own store, lets
     // Claimed, but no thread list yet: the write gate still stops.
     assert.ok(hookRun({ input: { ...edit, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }));
     const list = { session_id: SESSION, hook_event_name: "PostToolUse", tool_name: "mcp__t3-code__t3_thread_list", tool_input: { allProjects: true, settled: false } };
+    // A list that is not the whole one, or a subagent's, notes nothing.
+    hookRun({ input: { ...list, tool_input: { allProjects: false, settled: false } }, env, now: NOW - 19 * MIN, io: hookIo });
+    hookRun({ input: { ...list, tool_input: { allProjects: true, settled: true } }, env, now: NOW - 19 * MIN, io: hookIo });
+    hookRun({ input: { ...list, agent_id: "sub-1" }, env, now: NOW - 19 * MIN, io: hookIo });
+    assert.equal(store.readState(SESSION).threadListAt, undefined);
     hookRun({ input: list, env, now: NOW - 19 * MIN, io: hookIo });
     // The stop above already passes for 4 h by its own note; take that note away so only the
     // claim stamp and the thread-list note can let the edit through.
@@ -147,6 +156,10 @@ test("board done takes the repository's claim time away, so the write gate asks 
     assert.equal(readLook(dir, SESSION).repos[REPO], NOW - 5 * MIN);
     assert.equal(boardRun({ argv: ["done"], env: e, now: NOW, io, onLook, onDone }).code, 0);
     assert.deepEqual(readLook(dir, SESSION), { at: NOW - 5 * MIN, repos: {} });
+    // A claim moved to another repository drops the one it left.
+    boardRun({ argv: ["claim", "--repo", "TOKYO-BEANS/claude-cookbook", "--what", "x"], env: e, now: NOW, io, onLook: (repo) => markLook({ env: e, now: NOW, repo }), onDone });
+    boardRun({ argv: ["claim", "--repo", "TOKYO-BEANS/spine"], env: e, now: NOW + MIN, io, onLook: (repo) => markLook({ env: e, now: NOW + MIN, repo }), onDone });
+    assert.deepEqual(Object.keys(readLook(dir, SESSION).repos), ["tokyo-beans/spine"]);
     const state = { threadListAt: NOW - MIN };
     assert.ok(denied(decideEdit({ input: edit, env, now: NOW + MIN, repo: REPO, state, look: readLook(dir, SESSION) })));
   } finally {

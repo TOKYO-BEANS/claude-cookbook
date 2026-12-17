@@ -266,8 +266,11 @@ const lookedAt = (look) => (isObject(look) && typeof look.at === "number" ? look
 const claimedAt = (look, repo) => (isObject(look) && isObject(look.repos) && Object.hasOwn(look.repos, repo) && typeof look.repos[repo] === "number" ? look.repos[repo] : null);
 // The launch and edit stops also ask for step 1, the thread list across every project and only
 // open chats: a PostToolUse note of such a `t3_thread_list` call (state.threadListAt) is that
-// step taken. Step 2 (Spine Changes) is read on the board. Without both, the stop asks as before.
-export const listedAll = (toolInput) => isObject(toolInput) && toolInput.allProjects === true && toolInput.settled === false;
+// step taken. A list narrowed by title or cut by a limit is not the whole list, and a subagent's
+// list is not the chat's own look. Step 2 (Spine Changes) is read on the board. Without both,
+// the stop asks as before.
+export const listedAll = (toolInput) =>
+  isObject(toolInput) && toolInput.allProjects === true && toolInput.settled === false && !str(toolInput.titleContains).trim() && toolInput.limit === undefined;
 
 // A delegate child works for the chat that started it, which took the look.
 const isDelegate = (env) => str(env.T3CODE_THREAD_ID).startsWith("thread:delegated-task:");
@@ -390,7 +393,7 @@ export function run({ input, env = {}, now = Date.now(), io }) {
       return null;
     }
     if (THREAD_LIST.test(tool) && event === "PostToolUse") {
-      if (listedAll(input.tool_input)) io.writeState(session, { ...io.readState(session), threadListAt: now });
+      if (!input.agent_id && !isDelegate(env) && listedAll(input.tool_input)) io.writeState(session, { ...io.readState(session), threadListAt: now });
       return null;
     }
     if (LAUNCH.test(tool) && event === "PreToolUse") {
