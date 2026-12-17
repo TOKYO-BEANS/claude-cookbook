@@ -42,6 +42,19 @@ chg_7ca9b7dfe8dc landed with 3 medium and 2 low AI review findings. All 5 are fi
 - rev_f0883fc22dc7 (low): the hand-fix that `sync` prints, and step 2 of `recipes/plugin-version.md`, now fetch with the explicit refspec, so the ref `status` reads is updated even in a clone re-cloned from `main`.
 - rev_2164f2faa389 (low): the record is compared case-insensitively, and a `git`/`url` source is read for its github.com repo (`githubRepo`). Passing controls cover a lowercase repo, a URL-form record and an ssh origin.
 - Real `status` on the Spine server with the follow-up code: no clone, record, origin or install finding. The commit check is now "missing" only in `/home/agent/work/madmatch`; the commit-check chat installed the other two meanwhile.
+- The second Change, chg_28d19c6f8033, merged the landed 5406aa0 from the commit-hook chat, keeping its `userHome`/`gitAt` changes beside the origin checks. It restamped `parity.json` from the merged files and updated the `compression-manifest.json` entry for the `plugin-version.md` edit. The sandbox ran 1321 pass / 0 fail.
+
+## Review follow-up (third Change)
+
+chg_28d19c6f8033 landed with 4 medium and 6 low AI review findings. The fresh angle was to check the URL git really fetches from, not the configured text. All are fixed:
+
+- rev_3b9eccce233f, rev_896efff4b694 (medium, security): the origin is read with `git remote get-url --all origin`. That applies `url.*.insteadOf` rewrites from the clone or user config, and lists every URL the remote has. Exactly one URL, on github.com, passes. Measured with real git on 17 December 2026: with `url."https://evil.example/".insteadOf=https://github.com/`, `config --get` still printed the github.com URL, while `get-url --all` printed the evil.example one. With a second URL added, `get-url --all` listed both.
+- rev_15600e5838af (medium, security): `githubRepo` accepts a URL only when it names github.com itself (an https, ssh or git URL, or `git@github.com:`). A bare `owner/repo` counts only for a github record's `repo` field. Dotless hosts, `file://`, relative paths, look-alike hosts and `..` are rejected.
+- rev_28758bef7f6c (medium): when the plugin update moves the clone, the origin is checked again before any second fetch. A foreign origin stops `sync` there; the test asserts that no fetch or merge follows.
+- rev_9d75dd0e7d47 (low): `shownUrl` prints only scheme, host and path (WHATWG URL parse); in the scp form it drops everything before the last `@`. It is used for the origin and for URL-form records. Tests cover a password containing `@`, the scp form, and a token in a record URL; no output contains the token.
+- rev_5ed3149848bf (low): `strictGit` throws on any git command other than the expected reads, the exact fetch refspec, the fast-forward to the fetched commit, and a checkout of one of the two scripts.
+- rev_163d3601c133 (low): a fetch that succeeds but leaves no readable landed ref now prints the same "landed head is unknown" line as `status`. A failed fetch keeps its own sync-only line, with its own test.
+- rev_d0283028a14e, rev_630af85b6495, rev_ba1f1a442350 (low, this handoff): the merge and second sandbox line above; the laptop clearing condition now includes origin; the Outstanding commit-check item now names madmatch only.
 
 ## Notes carried from chg_3aa4c53f2ea5 review (low)
 
@@ -51,5 +64,5 @@ chg_7ca9b7dfe8dc landed with 3 medium and 2 low AI review findings. All 5 are fi
 
 ## Outstanding
 
-- Laptop: run `freshness-setup.mjs sync` and `status` there after this lands, to prove the record, install-folder and HEAD checks on the PC where the reset happened. Owner: the next laptop chat or the freshness gate's background sync. Clears when its `status` shows no clone, record or install finding.
-- Commit check "missing" in 3 server clones (see Verification): `freshness-setup.mjs install` there, owned by the commit-check chat.
+- Laptop: run `freshness-setup.mjs sync` and `status` there after this lands, to prove the origin, record, install-folder and HEAD checks on the PC where the reset happened (its clone was re-cloned once, so a foreign or rewritten origin would show there). Owner: the next laptop chat or the freshness gate's background sync. Clears when its `status` shows no clone, origin, record or install finding.
+- Commit check "missing" in `/home/agent/work/madmatch` only (see Review follow-up): `freshness-setup.mjs install` there, owned by the commit-check chat.

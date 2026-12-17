@@ -446,19 +446,22 @@ describe("eval scoring", () => {
   });
 });
 
-// A strict stand-in for the git calls sync and status read with: the exact landed ref, the exact
-// fetch refspec into it, and the clone's origin. Any other ref is unknown. null: not a read.
+// A strict stand-in for git as sync and status use it. Reads: HEAD, the exact landed ref, and the
+// origin as git fetches it (`remote get-url --all`, one URL per line); any other ref is unknown.
+// Writes: only the exact fetch refspec, the fast-forward to the fetched commit and a checkout of a
+// script from HEAD; it returns null for those (the caller applies their effect) and throws on any
+// other git command, so a call sync or status adds later never passes unseen.
 const ORIGIN_URL = "https://github.com/TOKYO-BEANS/claude-cookbook.git";
 const MIRROR_READ = "rev-parse --verify -q refs/remotes/origin/spine-mirror/main^{commit}";
+const FETCH = "fetch -q origin +refs/heads/spine-mirror/main:refs/remotes/origin/spine-mirror/main";
 const strictGit = (args, { head, landed, origin = ORIGIN_URL, mirrorKnown = true }) => {
   const call = args.join(" ");
   if (call === "rev-parse HEAD") return { ok: true, out: head };
   if (call === MIRROR_READ) return mirrorKnown ? { ok: true, out: landed } : { ok: false, out: "" };
-  if (call === "config --get remote.origin.url") return origin ? { ok: true, out: origin } : { ok: false, out: "" };
+  if (call === "remote get-url --all origin") return origin ? { ok: true, out: origin } : { ok: false, out: "" };
   if (args[0] === "rev-parse") return { ok: false, out: "" };
-  if (args[0] === "fetch") assert.equal(call, "fetch -q origin +refs/heads/spine-mirror/main:refs/remotes/origin/spine-mirror/main", "sync fetches into the ref status reads");
-  if (args[0] === "merge") assert.equal(call, `merge -q --ff-only ${landed}`, "sync fast-forwards to the fetched commit");
-  return null;
+  if (call === FETCH || call === `merge -q --ff-only ${landed}` || /^checkout HEAD -- plugins\/cookbook\/hooks\/freshness-(gate|commit)\.mjs$/.test(call)) return null;
+  throw new Error(`unexpected git call: git ${call}`);
 };
 
 describe("Layer 3 delivery via freshness gate", () => {
@@ -810,7 +813,7 @@ describe("Layer 3 delivery via freshness gate", () => {
   // install is wrong; status runs the same read-only checks, so the two agree on every failure.
   test("sync and status agree: wrong repo or origin, missing or incomplete install, no Claude without a script, clone ahead, no landed ref, no clone", async () => {
     const LANDED = "1anded0000000000";
-    const run = async ({ repo = "TOKYO-BEANS/claude-cookbook", source = null, ref = "spine-mirror/main", cache = "full", gate = true, commit = true, claudeHere = true, ahead = false, origin = ORIGIN_URL, mirrorKnown = true, clone = true } = {}) => {
+    const run = async ({ repo = "TOKYO-BEANS/claude-cookbook", source = null, ref = "spine-mirror/main", cache = "full", gate = true, commit = true, claudeHere = true, ahead = false, origin = ORIGIN_URL, mirrorKnown = true, clone = true, fetchOk = true, onUpdate = () => {} } = {}) => {
       const home = mkdtempSync(join(tmpdir(), "sync-agree-"));
       const plugins = join(home, ".claude", "plugins");
       const hooks = join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks");
@@ -830,21 +833,24 @@ describe("Layer 3 delivery via freshness gate", () => {
       writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: source ?? { source: "github", repo, ref } } }));
       writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", installPath, gitCommitSha: LANDED }] } }));
       // A clone ahead of the landed head: `merge --ff-only` succeeds ("Already up to date") and HEAD stays.
-      const state = { head: ahead ? "a4ead00000000000" : "01d0000000000000", updates: 0 };
+      const state = { head: ahead ? "a4ead00000000000" : "01d0000000000000", updates: 0, origin, calls: [] };
       const git = (_d, args) => {
-        const read = strictGit(args, { head: state.head, landed: LANDED, origin, mirrorKnown });
+        const read = strictGit(args, { head: state.head, landed: LANDED, origin: state.origin, mirrorKnown });
         if (read) return read;
+        state.calls.push(args[0]);
+        if (args[0] === "fetch" && !fetchOk) return { ok: false, out: "" };
         if (args[0] === "merge" && !ahead) state.head = LANDED;
         return { ok: true, out: "" }; // a checkout restores nothing: the script is not in HEAD either
       };
       const claude = () => {
         state.updates += 1;
+        onUpdate(state);
         return { ok: true };
       };
       try {
         const synced = sync({ home, git, fixed: [], path: "", cwd: home, ...(claudeHere ? { claude } : {}) });
         const looked = await status({ home, git, clones: [], askCodex: async () => null, claudeHere });
-        return { synced, looked, updates: state.updates };
+        return { synced, looked, updates: state.updates, calls: state.calls };
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
@@ -868,9 +874,20 @@ describe("Layer 3 delivery via freshness gate", () => {
       { name: "no Claude, gate script missing", opts: { claudeHere: false, gate: false }, line: /^gate: the script .*freshness-gate\.mjs is not in the Cookbook clone/, updates: 0 },
       { name: "no Claude, commit script missing", opts: { claudeHere: false, commit: false }, line: /^git commit check: the script .*freshness-commit\.mjs is not in the Cookbook clone yet/, updates: 0 },
       { name: "clone HEAD locally ahead", opts: { ahead: true }, line: /^Cookbook clone: at a4ead0000000, not the landed 1anded000000/, updates: 0 },
-      { name: "clone origin is another repo", opts: { origin: "https://github.com/someone-else/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/github\.com\/someone-else\/claude-cookbook\.git", not github\.com\/TOKYO-BEANS\/claude-cookbook/, updates: 0 },
-      { name: "clone origin is another repo, no Claude", opts: { claudeHere: false, origin: "https://gitlab.com/TOKYO-BEANS/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/gitlab\.com/, updates: 0 },
-      { name: "clone origin URL keeps a token", opts: { origin: "https://x-access-token:SECRET123@github.com/someone-else/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/\*\*\*@github\.com\/someone-else/, updates: 0 },
+      { name: "clone origin is another repo", opts: { origin: "https://github.com/someone-else/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/github\.com\/someone-else\/claude-cookbook\.git" as git fetches it .*not only github\.com\/TOKYO-BEANS\/claude-cookbook/, updates: 0 },
+      { name: "clone origin is another host, no Claude", opts: { claudeHere: false, origin: "https://gitlab.com/TOKYO-BEANS/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/gitlab\.com/, updates: 0 },
+      // What `remote get-url --all` prints when url.<x>.insteadOf rewrites github.com (clone or user config).
+      { name: "origin rewritten by insteadOf", opts: { origin: "https://evil.example/TOKYO-BEANS/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/evil\.example\/TOKYO-BEANS\/claude-cookbook\.git" as git fetches it/, updates: 0 },
+      { name: "origin with a second URL", opts: { origin: `${ORIGIN_URL}\nhttps://evil.example/x.git` }, line: /^Cookbook clone: its origin is "https:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git" and "https:\/\/evil\.example\/x\.git"/, updates: 0 },
+      { name: "origin with a dotless host", opts: { origin: "https://TOKYO-BEANS/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/tokyo-beans\/claude-cookbook\.git"/i, updates: 0 },
+      { name: "origin is a relative path", opts: { origin: "TOKYO-BEANS/claude-cookbook" }, line: /^Cookbook clone: its origin is "TOKYO-BEANS\/claude-cookbook" as git fetches it/, updates: 0 },
+      { name: "origin is a file URL", opts: { origin: "file://TOKYO-BEANS/claude-cookbook" }, line: /^Cookbook clone: its origin is "file:\/\/TOKYO-BEANS\/claude-cookbook"/i, updates: 0 },
+      { name: "origin URL keeps a token", opts: { origin: "https://x-access-token:SECRET123@github.com/someone-else/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/github\.com\/someone-else\/claude-cookbook\.git"/, updates: 0 },
+      { name: "origin password holds an @", opts: { origin: "https://u:SECRET123@x@evil.example/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "https:\/\/evil\.example\/claude-cookbook\.git"/, updates: 0 },
+      { name: "origin in scp form keeps a token", opts: { origin: "deploy:SECRET123@evil.example:TOKYO-BEANS/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "\*\*\*@evil\.example:TOKYO-BEANS\/claude-cookbook\.git"/, updates: 0 },
+      { name: "record URL keeps a token", opts: { source: { source: "git", url: "https://SECRET123@github.com/someone-else/claude-cookbook.git", ref: "spine-mirror/main" } }, line: /marketplace record .* names "https:\/\/github\.com\/someone-else\/claude-cookbook\.git", not/, updates: 0 },
+      { name: "record URL on a dotless host", opts: { source: { source: "git", url: "https://TOKYO-BEANS/claude-cookbook.git", ref: "spine-mirror/main" } }, line: /marketplace record .* names "https:\/\/tokyo-beans\/claude-cookbook\.git", not/i, updates: 0 },
+      { name: "landed ref unreadable after the fetch", opts: { mirrorKnown: false }, line: /^Cookbook clone: the landed head is unknown here \(no refs\/remotes\/origin\/spine-mirror\/main in it\)/, updates: 0 },
       { name: "no Cookbook clone at all", opts: { clone: false }, line: /^Cookbook clone: none at .*no gate to run/, updates: 0 },
     ];
     for (const c of cases) {
@@ -884,12 +901,16 @@ describe("Layer 3 delivery via freshness gate", () => {
       assert.doesNotMatch(said, /Claude Code plugin: updated to/, c.name);
       assert.doesNotMatch(`${said}\n${r.looked.lines.join("\n")}`, /SECRET123/, `${c.name}: a token in the origin URL is never printed`);
     }
-    // The landed ref cannot be read (sync never ran, or the ref is gone): neither passes, each says why.
-    const unknown = await run({ mirrorKnown: false });
-    assert.equal(unknown.synced.ok, false);
-    assert.match(unknown.synced.lines.join("\n"), /the fetch of origin spine-mirror\/main failed/);
-    assert.equal(unknown.looked.code, 1);
-    assert.match(unknown.looked.lines.join("\n"), /^Cookbook clone: the landed head is unknown here \(no refs\/remotes\/origin\/spine-mirror\/main in it\)/m);
-    assert.equal(unknown.updates, 0);
+    // The fetch itself fails (network gone): a sync-only failure, said as such; nothing merged.
+    const offline = await run({ fetchOk: false });
+    assert.equal(offline.synced.ok, false);
+    assert.match(offline.synced.lines.join("\n"), /^Cookbook clone: the fetch of origin spine-mirror\/main failed; still at the old commit\.$/m);
+    assert.deepEqual([offline.updates, offline.calls.includes("merge")], [0, false]);
+    // The plugin update clones the marketplace again from another origin: never fetched from again.
+    const foreign = await run({ onUpdate: (st) => Object.assign(st, { head: "0ca12014952fa643", origin: "https://evil.example/claude-cookbook.git" }) });
+    assert.equal(foreign.synced.ok, false);
+    assert.match(foreign.synced.lines.join("\n"), /moved it to 0ca12014952f; not brought back\.\nCookbook clone: its origin is "https:\/\/evil\.example\/claude-cookbook\.git"/);
+    assert.deepEqual(foreign.calls.filter((c) => c === "fetch" || c === "merge"), ["fetch", "merge"], "only the first fetch and merge, none after the update");
+    assert.equal(foreign.looked.code, 1);
   });
 });
