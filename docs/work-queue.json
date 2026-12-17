@@ -260,6 +260,46 @@
       "brief": "Promote an opt-in locked-down OpenAI Codex CLI (gpt-*-astra at high+ effort, resolved via model-budget.mjs) visual-judge backend into plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs alongside Claude and Gemini, strictly preserving every site's recorded recordedJudgeProviders gate (never auto-enabling an unrecorded provider). Include unified openai cross-family separation, zero-tool lockdown (--ephemeral, -s read-only, empty temp cwd, disabled built-in tool features, no MCP/web-search/project config, separate system instructions file, -- terminator before stdin, strict verdict JSON schema), stream verification rejecting any tool/command/MCP/web-search item, transient error tolerance before turn.completed, list-rate maxBudgetUsd cap, unit tests in scripts/visual-judge.test.mjs, and a concise note in recipes/visual-check.md (verify node scripts/check.mjs --room).",
       "priority": 20,
       "note": "Promoted opt-in locked-down OpenAI Codex gpt-*-astra visual-judge backend with openai family separation, stream guard, transient pre-completion error tolerance, and list-rate maxBudgetUsd cap."
+    },
+    {
+      "id": "visual-judge-codex-isolated-home",
+      "title": "Isolate CODEX_HOME with auth-only symlinks in visual-judge.mjs Codex backend",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/visual-judge",
+        "cookbook/failover-security"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+        "scripts/visual-judge.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Harden the opt-in OpenAI Codex CLI backend in plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs against user-global AGENTS.md/config/skills leakage: Codex 0.178+ ignores project_doc_max_bytes=0 for user-global $CODEX_HOME/AGENTS.md, so passing the caller's CODEX_HOME directly allows global instructions, config.toml, rules/, skills/, or session state into the isolated judge. Add prepareIsolatedCodexHome(root, env) creating a 0o700 temp codex-home directory containing only symlinks to existing auth files (auth.json, .credentials.json; never reading or copying their contents) and pass that isolated CODEX_HOME into codexEnvironment inside judgePageCodex, preserving zero-tool lockdown and all recorded visual-check gates untouched. Add unit tests in scripts/visual-judge.test.mjs proving global AGENTS.md/config.toml/skills/ are excluded while auth symlinks are created cleanly.",
+      "priority": 10,
+      "note": "Queued by 17 Dec 2026 daily cross-repo harvest scan."
+    },
+    {
+      "id": "work-queue-spine-active-claims",
+      "title": "Sync optional live Spine active symbol-claims overlap checking into universal work-queue.mjs",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/work-queue"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/work-queue.mjs",
+        "scripts/work-queue.test.mjs",
+        "plugins/cookbook/skills/cookbook/recipes/work-queue.md"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Keep universal plugins/cookbook/skills/cookbook/scripts/work-queue.mjs in sync with Spine active symbol-claims overlap checking: add normalizeSpineOverlapClaims(rawClaims) and fail-open loadSpineActiveClaims({ spineCliPath, spawnFn, env }) (invoking spine claims list --active --limit 1000 only when the Spine CLI exists, never blocking when offline/absent), accept optional --spine-claims-json <path> on next for deterministic fixture testing, include normalized active Spine symbol claims in pickNextSlice overlap checks alongside board.mjs and in-progress claims, expose activeSpineClaims and spineClaimsWarning when applicable, add unit tests in scripts/work-queue.test.mjs, and update recipes/work-queue.md if needed within its byte budget (verify node scripts/check.mjs --room).",
+      "priority": 20,
+      "note": "Queued by 17 Dec 2026 daily cross-repo harvest scan."
     }
   ]
 }
