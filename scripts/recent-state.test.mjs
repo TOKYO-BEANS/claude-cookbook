@@ -332,7 +332,7 @@ test("no git in the system's folders: said with --no-fetch, with a fetch kept (r
     assert.equal(r.code, 1, JSON.stringify(extra));
     assert.match(r.out, /r: not read, no git in the system's folders/, JSON.stringify(extra));
   }
-  assert.deepEqual(ensureMirror({ name: "r", home: "/home/u", fetch: false, git, exists: () => true }), { error: ensureMirror({ name: "r", home: "/home/u", fetch: true, git, exists: () => true }).error });
+  for (const fetch of [false, true]) assert.match(ensureMirror({ name: "r", home: "/home/u", fetch, git, exists: () => true }).error ?? "", /^no git in the system's folders/, `fetch ${fetch}`);
   const all = await run({
     ...base, argv: ["--all", "--no-fetch"], exists: () => true,
     readFile: () => '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/r.git\n',

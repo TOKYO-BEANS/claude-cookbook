@@ -449,18 +449,15 @@ test("the hook as a program: bad input, empty input and an unknown provider end 
     // The program takes the user's home from the password database, so every input runs in-process
     // too, with this home: a call that measures nothing writes nothing (review rev_f059036e42ae).
     for (const [args, stdin] of [[[], "{not json"], [[], ""], [["--provider", "codex"], "[]"], [["--provider", "nobody"], read], [["--provider"], read], [["--provider", "gemini"], "null"], [[], edit]]) {
-      let input = null;
+      // As the program does: input it cannot parse never reaches gate(); an unknown provider is Claude.
+      let input;
       try {
         input = JSON.parse(stdin);
       } catch {
-        input = null;
+        continue;
       }
-      const provider = args[0] === "--provider" ? args[1] : "claude";
-      try {
-        await gate({ input, provider, home });
-      } catch {
-        // the program prints nothing for a refused input; only what it writes is checked here
-      }
+      const provider = ["claude", "codex", "gemini"].includes(args[1]) ? args[1] : "claude";
+      assert.equal(await gate({ input, provider, home }), null, `${args.join(" ")} ${stdin.slice(0, 20)}: nothing said`);
     }
     assert.equal(existsSync(join(home, ".local")), false, "a call that measures nothing writes nothing");
   } finally {

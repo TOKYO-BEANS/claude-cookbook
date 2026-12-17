@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { REFUSE_CODE as COMMIT_REFUSES, commitCheck, splitArgs } from "../plugins/cookbook/hooks/freshness-commit.mjs";
 import { DISPATCH_MARK, PRIOR_SUFFIX, REFUSE_CODE, dispatcherText, installCommitHook, ourClone, ourClones, report } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitBin } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
-import { run as recentState } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
+import { ensureMirror, run as recentState } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
 import { gitFolders } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
 
 const SCRIPT = new URL("../plugins/cookbook/hooks/freshness-commit.mjs", import.meta.url).pathname;
@@ -642,6 +642,10 @@ test("a commit run with another HOME is measured against the user's own mirror: 
     for (const n of [NAME, "claude-cookbook"]) utimesSync(join(stamps, n), new Date(0), new Date(0));
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"], { HOME: fake })));
     assert.equal(fakeTip(), before, "the commit's home mirror was never fetched into");
+    assert.equal(existsSync(join(fakeMirrors, `${NAME}.git`, "FETCH_HEAD")), false, "no fetch was even tried there");
+    // Positive control: a fetch into that home's mirror does move its head (review rev_3fb2a38adbef).
+    assert.equal(ensureMirror({ name: NAME, home: fake, fetch: true }).fetched, true);
+    assert.notEqual(fakeTip(), before, "control: such a fetch would have shown");
     // Control: the same commit with the home install wrote is refused too, and once merged passes.
     assert.ok(refused(w.run(a, ["commit", "-q", "--allow-empty", "-m", "x"])));
     assert.equal(w.merge(a).status, 0);
