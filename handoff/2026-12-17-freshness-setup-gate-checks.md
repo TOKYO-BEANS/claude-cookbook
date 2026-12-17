@@ -1,0 +1,44 @@
+# 17 December 2026: `freshness-setup.mjs` sync and status never pass with a missing gate or an old Cookbook copy
+
+**Brief (17 December 2026).** The chat "Cookbook: Codex freshness/guidance hook proof & Codex evals" (`mcp:launch:8b38dc110c3f0d8f3c8d2c9458a723da78104fb874aa5b1a6ad95623a16b5f02`) dispatched this job to the chat "Cookbook: harden freshness-setup sync/status gate checks" (`mcp:launch:918bee5b61055e159333abe2465cfde0ab8a6d0dbbe6593ca1e01ea8c542338e`). Outcome as asked: "`freshness-setup.mjs sync` and `status` must never report success while the Codex/Gemini hooks you trusted point at a missing gate script or an old Cookbook copy." The gaps came from a read-only design consult with Codex (17 December 2026) that followed the laptop reset fixed in chg_c758dd87f900, chg_8b532b76e75e and chg_3aa4c53f2ea5 (see `handoff/2026-12-17-per-model-guidance.md`, Outstanding).
+
+## What changed
+
+- `plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs`:
+  - New read-only checks, exported: `cloneProblems` (the Cookbook clone exists, its HEAD equals the landed head in `refs/remotes/origin/spine-mirror/main`, and both `hooks/freshness-gate.mjs` and `hooks/freshness-commit.mjs` are present), `recordProblems` (Claude Code's marketplace record names repo `TOKYO-BEANS/claude-cookbook` and ref `spine-mirror/main`), `installProblems` (the user-scope install records the landed commit, and its `installPath` exists and holds `.claude-plugin/plugin.json` and `hooks/freshness-gate.mjs`), and `landedProblems` (clone checks always; record and install checks only where Claude Code is found).
+  - `sync` fetches with an explicit refspec into `refs/remotes/origin/spine-mirror/main`, so `status` reads exactly what `sync` fetched. It fast-forwards to that SHA and then requires HEAD to equal it: a clone with local commits on top, where `merge --ff-only` "succeeds", now fails. It restores both scripts from HEAD when missing. On a PC without Claude Code it now runs the clone checks before saying ok; before, that path returned ok before any gate check. The record check, which now includes the repo, runs before the plugin update. The install check, which now includes the folder, runs after it. `sync` is ok only when `landedProblems` finds nothing.
+  - New exported `status()`: `report()`'s look (hook wiring, commit check, Codex trust) plus `landedProblems` against the last-fetched landed head, without fetching. The CLI `status` uses it. `report()` itself is unchanged, apart from reusing the same gate and commit-script lines, so `install` and its existing tests behave as before. The two commands agree on every state check; a failed fetch or a failed `claude plugin update` is a `sync`-only failure.
+  - The trusted Codex hook lines (`gateCommand`, `withCodexGate`) are unchanged; `~/.codex/hooks.json` was not touched.
+- `scripts/guidance.test.mjs`: new test "sync and status agree" with a passing control (with and without Claude) and 7 parameterized failing cases: right ref but wrong repo; matching SHA with the install folder missing, without the plugin, or without the gate; no Claude with the gate script missing, or with the commit script missing; clone HEAD locally ahead. Each case asserts that `sync` is not ok, `status` exits 1, both print the same problem line, and the plugin update count is right (0 when the record or the clone is wrong). A new snapshot test pins both trusted Codex hook lines literally, for `/home/agent` and `/home/mk`. The existing sync fixtures gained the commit script and an install folder.
+- `scripts/freshness.test.mjs` (area of the chat "Cookbook: freshness gate commit check inside git", which was told): the sync re-clone fixture gained the commit script and an install folder, and its fake git now returns the landed SHA for the mirror ref.
+- `README.md`: the install line is now `/plugin marketplace add TOKYO-BEANS/claude-cookbook@spine-mirror/main`, with the `extraKnownMarketplaces` source to use (the bootstrap for new PCs in this repo).
+- `recipes/plugin-version.md`: one line on what `sync` and `status` check (audited by an independent reader; manifest entry updated).
+- `plugins/cookbook/hooks/parity.json`: the `freshness` rule was restamped. The change reaches Claude Code, Codex and Gemini alike, because `sync` and `status` are provider-neutral.
+- New-PC template, `TOKYO-BEANS/machine-setup` `claude/settings.json`: `extraKnownMarketplaces["claude-cookbook"].source.ref` is `"spine-mirror/main"`. It landed as chg_4826da1c10bb, with machine-setup's own handoff `handoff/2026-12-17-cookbook-marketplace-ref.md`. This closes the "Still open" machine-setup item in `handoff/2026-12-17-per-model-guidance.md`.
+
+## Verification
+
+- The Spine sandbox suite and Atlas Guard's built-in analyzers ran (0 findings); `scripts/check.mjs` and `hook-parity.mjs` passed. Results are recorded in this Change's proof.
+- Real `freshness-setup.mjs status` on the Spine server, 17 December 2026, with the new code: no clone, record or install finding. It still exits 1 because the commit check shows "missing" in `/home/agent/work/claude-cookbook`, `/home/agent/work/madmatch` and `/home/agent/work/spine`. Those clones are not covered by this job, and `install` has not been run there yet (area of the commit-check chat).
+- After landing: `freshness-setup.mjs sync` and the release-maintenance run; release log under `~/.local/share/claude-cookbook/evidence/freshness-setup-gate-checks-2026-12-17/`.
+
+## Dead ends
+
+- The first sandbox run failed 2 tests: the `freshness` parity stamp (restamped after checking that all three providers are reached), and the re-clone fixture in `scripts/freshness.test.mjs`, which lacked the commit script and install folder that `sync` now requires (fixture extended). A second run did not start: the sandbox daemon closed the connection. The third run passed (1319 pass, 0 fail).
+- The first two independent audits of the `plugin-version.md` line failed. The line claimed that the record and install checks always run, and that every `sync` failure is a `status` failure. Both claims were rewritten; the third audit passed.
+
+## Evidence
+
+- Spine sandbox log of the passing run, and this Change's proof page on Spine.
+- Release log: `~/.local/share/claude-cookbook/evidence/freshness-setup-gate-checks-2026-12-17/`.
+
+## Notes carried from chg_3aa4c53f2ea5 review (low)
+
+- rev_604fa88492cf: a PC whose only Cookbook install is project-scoped fails the installed-commit check, because `claude plugin update` updates the user-scope install only. Handled by wording: the "no installed commit" line now says to install it at user scope (`claude plugin install cookbook@claude-cookbook --scope user`). No such PC is known.
+- rev_385141146288: that Change's text said Atlas Guard ran on "both test files". That overstated the scope: it ran on the changed script and test files named there, not on every test file.
+- rev_4d76237dedc7: that Change's final merge `8a8a02d` was covered by the Spine proof, not by a local sandbox run.
+
+## Outstanding
+
+- Laptop: run `freshness-setup.mjs sync` and `status` there after this lands, to prove the record, install-folder and HEAD checks on the PC where the reset happened. Owner: the next laptop chat or the freshness gate's background sync. Clears when its `status` shows no clone, record or install finding.
+- Commit check "missing" in 3 server clones (see Verification): `freshness-setup.mjs install` there, owned by the commit-check chat.

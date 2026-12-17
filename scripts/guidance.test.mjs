@@ -16,7 +16,7 @@ import { affirmed, applyVerdicts, armCard, cardRecord, cardTextHash, planTokenAn
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { normalize, ownSessionOf } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
-import { GEMINI_HOOK, findClaude, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
+import { GEMINI_HOOK, findClaude, gateCommand, status, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 
 const SEED = 20261217;
 const { laws, profiles } = loadGuidance(ROOT);
@@ -613,9 +613,15 @@ describe("Layer 3 delivery via freshness gate", () => {
 
       // sync uses PATH when fixed paths are absent (records pinned to spine-mirror/main, as on spine).
       writeFileSync(join(home, ".claude", "plugins", "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ref: "spine-mirror/main" } } }));
-      writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", gitCommitSha: "abcdef1234567890" }] } }));
+      const cache = join(home, ".claude", "plugins", "cache", "claude-cookbook", "cookbook", "abcdef123456");
+      writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", installPath: cache, gitCommitSha: "abcdef1234567890" }] } }));
+      mkdirSync(join(cache, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(cache, "hooks"), { recursive: true });
+      writeFileSync(join(cache, ".claude-plugin", "plugin.json"), "{}\n");
+      writeFileSync(join(cache, "hooks", "freshness-gate.mjs"), "// gate\n");
       mkdirSync(join(market, "plugins", "cookbook", "hooks"), { recursive: true });
       writeFileSync(join(market, "plugins", "cookbook", "hooks", "freshness-gate.mjs"), "// gate\n");
+      writeFileSync(join(market, "plugins", "cookbook", "hooks", "freshness-commit.mjs"), "// commit check\n");
       const called = [];
       const res = sync({
         home,
@@ -646,16 +652,22 @@ describe("Layer 3 delivery via freshness gate", () => {
       const plugins = join(home, ".claude", "plugins");
       const market = join(plugins, "marketplaces", "claude-cookbook");
       const gateFile = join(market, "plugins", "cookbook", "hooks", "freshness-gate.mjs");
+      const cache = join(plugins, "cache", "claude-cookbook", "cookbook", "1anded000000");
       mkdirSync(join(market, ".git"), { recursive: true });
       mkdirSync(dirname(gateFile), { recursive: true });
       writeFileSync(gateFile, "// gate\n");
+      writeFileSync(join(dirname(gateFile), "freshness-commit.mjs"), "// commit check\n");
+      mkdirSync(join(cache, ".claude-plugin"), { recursive: true });
+      mkdirSync(join(cache, "hooks"), { recursive: true });
+      writeFileSync(join(cache, ".claude-plugin", "plugin.json"), "{}\n");
+      writeFileSync(join(cache, "hooks", "freshness-gate.mjs"), "// gate\n");
       if (known === "garbled") writeFileSync(join(plugins, "known_marketplaces.json"), "{ not json");
       else if (known) writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ...(ref ? { ref } : {}) } } }));
       const state = { head: "01d0000000000000", calls: [], updates: 0 };
       const git = (_d, args) => {
         state.calls.push(args[0]);
         if (gitFails(args, state)) return { ok: false, out: "" };
-        if (args[0] === "rev-parse") return { ok: true, out: state.head };
+        if (args[0] === "rev-parse") return { ok: true, out: args.at(-1) === "HEAD" ? state.head : LANDED };
         if (args[0] === "merge") {
           state.head = LANDED;
           writeFileSync(gateFile, "// gate\n");
@@ -666,7 +678,7 @@ describe("Layer 3 delivery via freshness gate", () => {
       const claude = () => {
         state.updates += 1;
         onUpdate({ state, gateFile });
-        if (installed !== null) writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope, gitCommitSha: installed }] } }));
+        if (installed !== null) writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope, installPath: cache, gitCommitSha: installed }] } }));
         return { ok: updateOk };
       };
       try {
@@ -689,7 +701,7 @@ describe("Layer 3 delivery via freshness gate", () => {
       const unpinned = scenario({ ref });
       assert.equal(unpinned.ok, false);
       assert.equal(unpinned.state.updates, 0, "an unpinned record is never updated from");
-      assert.match(unpinned.text, /not updated.*not "spine-mirror\/main".*extraKnownMarketplaces\["claude-cookbook"\]\.source\.ref.*marketplace add TOKYO-BEANS\/claude-cookbook@spine-mirror\/main/);
+      assert.match(unpinned.text, /not updated\.\n.*not "spine-mirror\/main".*extraKnownMarketplaces\["claude-cookbook"\]\.source to .*"ref": "spine-mirror\/main".*marketplace add TOKYO-BEANS\/claude-cookbook@spine-mirror\/main/);
       assert.equal(unpinned.gate, true);
     }
 
@@ -746,7 +758,11 @@ describe("Layer 3 delivery via freshness gate", () => {
     {
       const home = mkdtempSync(join(tmpdir(), "sync-noclaude-"));
       try {
+        const hooks = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks");
         mkdirSync(join(home, ".claude", "plugins", "marketplaces", "claude-cookbook", ".git"), { recursive: true });
+        mkdirSync(hooks, { recursive: true });
+        writeFileSync(join(hooks, "freshness-gate.mjs"), "// gate\n");
+        writeFileSync(join(hooks, "freshness-commit.mjs"), "// commit check\n");
         const res = sync({ home, fixed: [], path: "", cwd: home, git: (_d, args) => ({ ok: true, out: args[0] === "rev-parse" ? LANDED : "" }) });
         assert.equal(res.ok, true);
         assert.match(res.lines.join("\n"), /`claude` not found here; not updated/);
@@ -758,6 +774,88 @@ describe("Layer 3 delivery via freshness gate", () => {
     // ...and when it cannot be restored: not ok, names the checkout to run by hand.
     const lost = scenario({ onUpdate: ({ gateFile }) => rmSync(gateFile), gateTracked: false });
     assert.equal(lost.ok, false);
-    assert.match(lost.text, /gate file plugins\/cookbook\/hooks\/freshness-gate\.mjs is missing.*checkout HEAD --/);
+    assert.match(lost.text, /gate: the script .*freshness-gate\.mjs is not in the Cookbook clone.*checkout HEAD -- plugins\/cookbook\/hooks\/freshness-gate\.mjs/);
+  });
+
+  // Owner trust in Codex is keyed to these exact lines (hash of each hook's line): they never change.
+  test("the trusted Codex hook lines stay exactly as the owner trusted them", () => {
+    for (const home of ["/home/agent", "/home/mk"]) {
+      const command = gateCommand("codex", { home, node: "/usr/bin/node" });
+      assert.equal(command, `/usr/bin/node '${home}/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/hooks/freshness-gate.mjs' --provider codex`);
+      const handler = { type: "command", command, timeout: 60, statusMessage: "Freshness check" };
+      assert.deepEqual(withCodexGate({}, command), { hooks: { UserPromptSubmit: [{ hooks: [handler] }], PreToolUse: [{ matcher: "^(Bash|apply_patch)$", hooks: [handler] }] } });
+    }
+    assert.equal(gateCommand("codex", { home: "/home/agent", node: "/usr/bin/node" }), "/usr/bin/node '/home/agent/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/hooks/freshness-gate.mjs' --provider codex");
+    assert.equal(gateCommand("codex", { home: "/home/mk", node: "/usr/bin/node" }), "/usr/bin/node '/home/mk/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/hooks/freshness-gate.mjs' --provider codex");
+  });
+
+  // Design consult, 17 December 2026: sync must never say ok while the clone the trusted Codex and
+  // Gemini hooks run is off the landed head or lacks the gate, or while Claude Code's record or
+  // install is wrong; status runs the same read-only checks, so the two agree on every failure.
+  test("sync and status agree: wrong repo, missing or incomplete install, no Claude without a script, clone ahead", async () => {
+    const LANDED = "1anded0000000000";
+    const run = async ({ repo = "TOKYO-BEANS/claude-cookbook", ref = "spine-mirror/main", cache = "full", gate = true, commit = true, claudeHere = true, ahead = false } = {}) => {
+      const home = mkdtempSync(join(tmpdir(), "sync-agree-"));
+      const plugins = join(home, ".claude", "plugins");
+      const hooks = join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks");
+      const installPath = join(plugins, "cache", "claude-cookbook", "cookbook", "1anded000000");
+      mkdirSync(join(plugins, "marketplaces", "claude-cookbook", ".git"), { recursive: true });
+      mkdirSync(hooks, { recursive: true });
+      if (gate) writeFileSync(join(hooks, "freshness-gate.mjs"), "// gate\n");
+      if (commit) writeFileSync(join(hooks, "freshness-commit.mjs"), "// commit check\n");
+      if (cache !== "missing") {
+        mkdirSync(join(installPath, "hooks"), { recursive: true });
+        if (cache !== "no-plugin") {
+          mkdirSync(join(installPath, ".claude-plugin"));
+          writeFileSync(join(installPath, ".claude-plugin", "plugin.json"), "{}\n");
+        }
+        if (cache !== "no-gate") writeFileSync(join(installPath, "hooks", "freshness-gate.mjs"), "// gate\n");
+      }
+      writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo, ref } } }));
+      writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", installPath, gitCommitSha: LANDED }] } }));
+      // A clone ahead of the landed head: `merge --ff-only` succeeds ("Already up to date") and HEAD stays.
+      const state = { head: ahead ? "a4ead00000000000" : "01d0000000000000", updates: 0 };
+      const git = (_d, args) => {
+        if (args[0] === "rev-parse") return { ok: true, out: args.at(-1) === "HEAD" ? state.head : LANDED };
+        if (args[0] === "merge" && !ahead) state.head = LANDED;
+        return { ok: true, out: "" }; // a checkout restores nothing: the script is not in HEAD either
+      };
+      const claude = () => {
+        state.updates += 1;
+        return { ok: true };
+      };
+      try {
+        const synced = sync({ home, git, fixed: [], path: "", cwd: home, ...(claudeHere ? { claude } : {}) });
+        const looked = await status({ home, git, clones: [], askCodex: async () => null, claudeHere });
+        return { synced, looked, updates: state.updates };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+    // Control: all landed, both pass.
+    const fine = await run();
+    assert.equal(fine.synced.ok, true, fine.synced.lines.join("\n"));
+    assert.equal(fine.looked.code, 0, fine.looked.lines.join("\n"));
+    const noClaude = await run({ claudeHere: false });
+    assert.deepEqual([noClaude.synced.ok, noClaude.looked.code], [true, 0], noClaude.looked.lines.join("\n"));
+    const cases = [
+      { name: "right ref, wrong repo", opts: { repo: "someone-else/claude-cookbook" }, line: /marketplace record .* names "someone-else\/claude-cookbook", not "TOKYO-BEANS\/claude-cookbook", so an update/, updates: 0 },
+      { name: "matching SHA, install folder missing", opts: { cache: "missing" }, line: /install folder .*1anded000000 .*installPath\) is missing/, updates: 1 },
+      { name: "matching SHA, install folder without the plugin", opts: { cache: "no-plugin" }, line: /installPath\) holds no plugin \(\.claude-plugin\/plugin\.json\)/, updates: 1 },
+      { name: "matching SHA, install folder without the gate", opts: { cache: "no-gate" }, line: /installPath\) holds no gate \(hooks\/freshness-gate\.mjs\)/, updates: 1 },
+      { name: "no Claude, gate script missing", opts: { claudeHere: false, gate: false }, line: /^gate: the script .*freshness-gate\.mjs is not in the Cookbook clone/, updates: 0 },
+      { name: "no Claude, commit script missing", opts: { claudeHere: false, commit: false }, line: /^git commit check: the script .*freshness-commit\.mjs is not in the Cookbook clone yet/, updates: 0 },
+      { name: "clone HEAD locally ahead", opts: { ahead: true }, line: /^Cookbook clone: at a4ead0000000, not the landed 1anded000000/, updates: 0 },
+    ];
+    for (const c of cases) {
+      const r = await run(c.opts);
+      const said = r.synced.lines.join("\n");
+      assert.equal(r.synced.ok, false, `${c.name}: sync must not pass\n${said}`);
+      assert.equal(r.looked.code, 1, `${c.name}: status must not pass`);
+      assert.equal(r.updates, c.updates, `${c.name}: plugin updates`);
+      const shared = r.synced.lines.filter((l) => r.looked.lines.includes(l) && c.line.test(l));
+      assert.equal(shared.length, 1, `${c.name}: sync and status say the same line\nsync:\n${said}\nstatus:\n${r.looked.lines.join("\n")}`);
+      assert.doesNotMatch(said, /Claude Code plugin: updated to/, c.name);
+    }
   });
 });

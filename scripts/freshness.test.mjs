@@ -1479,17 +1479,25 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
     mkdirSync(join(plugins, "marketplaces", "claude-cookbook", ".git"), { recursive: true });
     mkdirSync(join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks"), { recursive: true });
     writeFileSync(join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks", "freshness-gate.mjs"), "// gate\n");
+    writeFileSync(join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks", "freshness-commit.mjs"), "// commit check\n");
+    // Claude Code's install folder, holding the plugin and the gate (sync checks it before it says ok).
+    const installPath = join(plugins, "cache", "claude-cookbook", "cookbook", "aaaaaaaaaaaa");
+    mkdirSync(join(installPath, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(installPath, "hooks"), { recursive: true });
+    writeFileSync(join(installPath, ".claude-plugin", "plugin.json"), "{}\n");
+    writeFileSync(join(installPath, "hooks", "freshness-gate.mjs"), "// gate\n");
     const LANDED = "a".repeat(40);
     const OLD = "0ca1201" + "0".repeat(33);
     // Claude Code's records as on a pinned PC (sync updates the plugin only from a record that follows spine-mirror/main).
     writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ref: "spine-mirror/main" } } }));
-    writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", gitCommitSha: LANDED }] } }));
+    writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", installPath, gitCommitSha: LANDED }] } }));
     const run = (reclone, { ffAgain = true } = {}) => {
       let head = LANDED;
       const calls = [];
       const git = (_d, args) => {
         calls.push(args.join(" "));
-        if (args[0] === "rev-parse") return { ok: true, out: head };
+        // HEAD is the clone's commit; the fetched origin/spine-mirror/main is always the landed one.
+        if (args[0] === "rev-parse") return { ok: true, out: args.at(-1) === "HEAD" ? head : LANDED };
         if (args[0] === "merge") {
           if (!ffAgain && head === OLD) return { ok: false, out: "" };
           head = LANDED;

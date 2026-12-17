@@ -5,9 +5,11 @@ Five skills for Claude Code. **cookbook**: which tool, skill or workflow to use 
 ## Install in Claude Code
 
 ```
-/plugin marketplace add TOKYO-BEANS/claude-cookbook
+/plugin marketplace add TOKYO-BEANS/claude-cookbook@spine-mirror/main
 /plugin install cookbook@claude-cookbook
 ```
+
+Always add the marketplace at `@spine-mirror/main`, where landed changes go. Without that ref, Claude Code follows GitHub's frozen `main`. In `~/.claude/settings.json`, any `extraKnownMarketplaces["claude-cookbook"]` entry needs `"source": {"source": "github", "repo": "TOKYO-BEANS/claude-cookbook", "ref": "spine-mirror/main"}`. `freshness-setup.mjs sync` and `status` fail until the record names that repo and ref.
 
 Installed at user scope, it is available in every project. Claude loads it at the start of non-trivial
 tasks and whenever it picks a tool.
