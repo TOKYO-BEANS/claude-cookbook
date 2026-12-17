@@ -50,6 +50,13 @@ import {
 } from "../plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs";
 import { mergeRanges, pickLines, redactLine } from "../plugins/cookbook/skills/cookbook/scripts/pre-read.mjs";
 import { maskText } from "../plugins/cookbook/skills/cookbook/scripts/agentshield/sanitize.mjs";
+import {
+  classifyThreadScope,
+  detectUsageLimitFailure,
+  emptyState,
+  pickFailoverTarget,
+  planFailovers,
+} from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/core.mjs";
 
 const BANNED_MODEL_RE = /\b(?:haiku|sonnet|flash|lite|carbon|hydrogen|sol|terra|luna|mini|nano)\b/i;
 const HOUR = 3_600_000;
@@ -920,6 +927,126 @@ describe("fast-check property invariants", () => {
 
     for (const [branch, count] of Object.entries(cov)) {
       assert.ok(count > 0, `sandbox-run Spine --vet property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("11. limited-failover: Neon-first Codex failover, TOKYO-BEANS/* trust boundary, and anti-loop guarantees", () => {
+    const cov = { codexToNeon: 0, codexToClaude: 0, nonOwnBlocked: 0, loopStopped: 0, nonLimitIgnored: 0 };
+
+    const failoverArb = fc.record({
+      failedProvider: fc.constantFrom("codex", "antigravity", "claudeAgent"),
+      fit: fc.constantFrom("standard", "hard", "neon", "astra"),
+      repo: fc.constantFrom("TOKYO-BEANS/example-app", "TOKYO-BEANS/Stack-Atlas", "external/third-party", ""),
+      claudeOnlyText: fc.boolean(),
+      noCodexText: fc.boolean(),
+      claudeAvail: fc.boolean(),
+      fableAvail: fc.boolean(),
+      gemAvail: fc.boolean(),
+      cdxAvail: fc.boolean(),
+      priorFailovers: fc.integer({ min: 0, max: 3 }),
+      errClass: fc.constantFrom("usage_limit", "provider_error", "permission_error"),
+    });
+
+    fc.assert(
+      fc.property(failoverArb, (x) => {
+        const msg = [
+          x.repo ? `Repository: ${x.repo}` : "",
+          `Fit: ${x.fit} -> model`,
+          x.claudeOnlyText ? "--claude-only security audit" : "",
+          x.noCodexText ? "--no-codex pinned-vet.sh" : "",
+        ].filter(Boolean).join("\n");
+
+        const thread = {
+          threadId: "mcp:prop-thread-1",
+          projectId: "proj-1",
+          title: "Prop test thread",
+          providerInstanceId: x.failedProvider,
+          worktreePath: "/home/agent/.t3/worktrees/example/wt-1",
+        };
+        const run = {
+          runId: "run:prop:1",
+          ordinal: 1,
+          providerInstanceId: x.failedProvider,
+          status: "failed",
+          completedAt: new Date(BASE_NOW - 60_000).toISOString(),
+        };
+        const errItem = {
+          type: "error",
+          status: "failed",
+          title: x.errClass === "usage_limit" ? "Usage limit reached" : "Provider error",
+          failure: { class: x.errClass, code: x.errClass === "usage_limit" ? "usageLimitExceeded" : "BINVALID_ARGUMENT", resetAt: new Date(BASE_NOW + 2 * HOUR).toISOString() },
+        };
+
+        const det = detectUsageLimitFailure(thread, run, [errItem], { nowMs: BASE_NOW });
+        if (x.errClass !== "usage_limit") {
+          assert.equal(det, null, "non-usage-limit errors must never trigger limited-failover");
+          cov.nonLimitIgnored += 1;
+          return;
+        }
+        assert.ok(det);
+
+        const scope = classifyThreadScope({ repoSlug: x.repo || null, worktreePath: thread.worktreePath, title: thread.title, firstUserMessage: msg });
+        const budget = {
+          held: false,
+          redeem: null,
+          claude: { available: x.claudeAvail, target: x.claudeAvail ? DEFAULT_MODELS.opus : null },
+          fable: { available: x.claudeAvail && x.fableAvail, target: x.claudeAvail && x.fableAvail ? DEFAULT_MODELS.fable : null },
+          gemini: { available: x.gemAvail, target: x.gemAvail ? DEFAULT_MODELS.gemini : null },
+          codex: { available: x.cdxAvail, target: x.cdxAvail ? DEFAULT_MODELS.codex : null },
+          models: DEFAULT_MODELS,
+        };
+
+        const pick = pickFailoverTarget({ failedProvider: x.failedProvider, fit: x.fit, scope, budget });
+        if (pick.target) {
+          assert.notEqual(pick.target.providerInstanceId, x.failedProvider);
+          assert.doesNotMatch(pick.target.model, BANNED_MODEL_RE);
+          if (!x.repo.startsWith("TOKYO-BEANS/") || x.repo === "TOKYO-BEANS/Stack-Atlas" || x.claudeOnlyText) {
+            assert.equal(pick.target.providerInstanceId, "claudeAgent");
+            cov.nonOwnBlocked += 1;
+          }
+          if (x.noCodexText) assert.notEqual(pick.target.providerInstanceId, "codex");
+          if (x.failedProvider === "codex" && scope.allowGemini) {
+            if (x.gemAvail) {
+              assert.equal(pick.target.providerInstanceId, "antigravity");
+              cov.codexToNeon += 1;
+            } else if (x.claudeAvail) {
+              assert.equal(pick.target.providerInstanceId, "claudeAgent");
+              cov.codexToClaude += 1;
+            }
+          }
+        } else if (!scope.allowGemini && !scope.allowCodex) {
+          cov.nonOwnBlocked += 1;
+        }
+
+        if (x.priorFailovers >= 2) {
+          const state = {
+            ...emptyState(),
+            threads: {
+              [thread.threadId]: {
+                events: Array.from({ length: x.priorFailovers }, (_, i) => ({ atMs: BASE_NOW - (i + 1) * 60_000, runId: `old-${i}`, fromProvider: "codex", toProvider: "antigravity" })),
+              },
+            },
+          };
+          const plan = planFailovers({
+            threads: [thread],
+            projectsById: new Map([["proj-1", { projectId: "proj-1", workspaceRoot: "/home/agent/work/example", repoSlug: x.repo || null }]]),
+            runsByThread: new Map([[thread.threadId, [run]]]),
+            itemsByRun: new Map([[run.runId, [errItem]]]),
+            firstMsgByThread: new Map([[thread.threadId, msg]]),
+            budget,
+            state,
+            nowMs: BASE_NOW,
+          });
+          assert.equal(plan.actions.length, 0);
+          assert.equal(plan.skipped[0]?.code, "max_failovers_reached");
+          cov.loopStopped += 1;
+        }
+      }),
+      { seed: 2026121701, numRuns: 500 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `limited-failover property branch "${branch}" had 0 hits`);
     }
   });
 });
