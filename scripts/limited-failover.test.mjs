@@ -1,0 +1,478 @@
+import { describe, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+import { DEFAULT_MODELS } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import {
+  FAILOVER_WINDOW_MS,
+  MAX_FAILOVERS_PER_WINDOW,
+  buildContinuationPrompt,
+  buildUndoCommand,
+  classifyThreadScope,
+  detectUsageLimitFailure,
+  emptyState,
+  inferThreadFit,
+  isAllowedFlagshipTarget,
+  main,
+  pickFailoverTarget,
+  planFailovers,
+} from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.mjs";
+
+const NOW = Date.parse("2026-12-17T08:48:00.000Z");
+const HOUR = 3_600_000;
+
+function makeBudget({ claude = true, fable = true, gemini = true, codex = true, held = false } = {}) {
+  return {
+    held,
+    redeem: null,
+    claude: {
+      available: claude && !held,
+      model: claude && !held ? (fable ? "fable" : "opus") : "wait",
+      why: claude ? "ok" : "the week is spent",
+      target: claude && !held ? DEFAULT_MODELS.opus : null,
+    },
+    fable: {
+      available: claude && fable && !held,
+      target: claude && fable && !held ? DEFAULT_MODELS.fable : null,
+    },
+    gemini: {
+      available: gemini,
+      drained: !gemini,
+      why: gemini ? "Gemini has capacity" : "Gemini 5-hour limit is spent",
+      target: gemini ? DEFAULT_MODELS.gemini : null,
+    },
+    codex: {
+      available: codex,
+      drained: !codex,
+      why: codex ? "Codex has capacity" : "Codex 5-hour limit is spent",
+      target: codex ? DEFAULT_MODELS.codex : null,
+    },
+    models: DEFAULT_MODELS,
+  };
+}
+
+function makeTempDir(t) {
+  const dir = mkdtempSync(join(tmpdir(), "limited-failover-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function createFixtureDb(dbPath, { projects = [], threads = [], runs = [], items = [], messages = [], pendingRequests = [] }) {
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE projection_projects (
+      project_id TEXT PRIMARY KEY,
+      title TEXT,
+      workspace_root TEXT,
+      deleted_at TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_threads (
+      thread_id TEXT PRIMARY KEY,
+      project_id TEXT,
+      title TEXT,
+      provider_instance_id TEXT,
+      archived_at TEXT,
+      deleted_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runs (
+      run_id TEXT PRIMARY KEY,
+      thread_id TEXT,
+      ordinal INTEGER,
+      provider TEXT,
+      provider_instance_id TEXT,
+      status TEXT,
+      requested_at TEXT,
+      completed_at TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_turn_items (
+      run_id TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_messages (
+      thread_id TEXT,
+      payload_json TEXT
+    );
+    CREATE TABLE orchestration_v2_projection_runtime_requests (
+      thread_id TEXT,
+      status TEXT
+    );
+  `);
+  const insProj = db.prepare("INSERT INTO projection_projects VALUES (?, ?, ?, ?)");
+  for (const p of projects) insProj.run(p.projectId, p.title, p.workspaceRoot, p.deletedAt ?? null);
+  const insThread = db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?, ?)");
+  for (const th of threads) {
+    insThread.run(th.threadId, th.projectId, th.title, th.providerInstanceId, th.archivedAt ?? null, th.deletedAt ?? null, JSON.stringify(th.payload ?? {}));
+  }
+  const insRun = db.prepare("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  for (const r of runs) {
+    insRun.run(r.runId, r.threadId, r.ordinal, r.provider ?? r.providerInstanceId, r.providerInstanceId, r.status, r.requestedAt, r.completedAt ?? null, JSON.stringify(r.payload ?? {}));
+  }
+  const insItem = db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?, ?)");
+  for (const it of items) insItem.run(it.runId, JSON.stringify(it.payload));
+  const insMsg = db.prepare("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?)");
+  for (const m of messages) insMsg.run(m.threadId, JSON.stringify(m.payload));
+  const insReq = db.prepare("INSERT INTO orchestration_v2_projection_runtime_requests VALUES (?, ?)");
+  for (const rq of pendingRequests) insReq.run(rq.threadId, rq.status);
+  db.close();
+}
+
+describe("limited-failover watcher", () => {
+  test("detectUsageLimitFailure catches real Codex usage_limit shape and ignores non-limit errors", () => {
+    const thread = {
+      threadId: "mcp:launch:sample-docs-sync-001",
+      projectId: "proj-1",
+      title: "App: sync docs",
+      providerInstanceId: "codex",
+      worktreePath: "/home/agent/.t3/worktrees/example/wt-1",
+    };
+    const latestRun = {
+      runId: "run:thread:sample:ordinal:2",
+      ordinal: 2,
+      providerInstanceId: "codex",
+      status: "failed",
+      requestedAt: "2026-12-17T08:07:35.300Z",
+      completedAt: "2026-12-17T08:47:19.246Z",
+      modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "high" }] },
+    };
+    const codexLimitItem = {
+      type: "error",
+      status: "failed",
+      title: "Usage limit reached",
+      failure: {
+        class: "usage_limit",
+        message: "Your workspace is out of credits. Ask your workspace owner to refill in order to continue.",
+        code: "usageLimitExceeded",
+        retryable: null,
+        resetAt: "2026-12-17T13:07:44.000Z",
+      },
+    };
+
+    const hit = detectUsageLimitFailure(thread, latestRun, [codexLimitItem], { nowMs: NOW });
+    assert.ok(hit);
+    assert.equal(hit.failedProvider, "codex");
+    assert.equal(hit.failedModel, "gpt-6.3-astra");
+    assert.equal(hit.code, "usageLimitExceeded");
+    assert.equal(hit.resetAt, "2026-12-17T13:07:44.000Z");
+
+    // Must ignore too-fresh failures (<15s settle grace)
+    const tooFresh = detectUsageLimitFailure(thread, { ...latestRun, completedAt: new Date(NOW - 5_000).toISOString() }, [codexLimitItem], { nowMs: NOW });
+    assert.equal(tooFresh, null);
+
+    // Must ignore permission_error (e.g. Google account validation) and provider_error (HTTP 400 / 529)
+    const permErr = { type: "error", status: "failed", title: "Provider error", failure: { class: "permission_error", code: "VALIDATION_REQUIRED", message: "Verify your Google account" } };
+    assert.equal(detectUsageLimitFailure(thread, latestRun, [permErr], { nowMs: NOW }), null);
+    const provErr = { type: "error", status: "failed", title: "Provider error", failure: { class: "provider_error", code: "BINVALID_ARGUMENT", message: "Request contains an invalid argument" } };
+    assert.equal(detectUsageLimitFailure(thread, latestRun, [provErr], { nowMs: NOW }), null);
+
+    // Must ignore settled, pinned, snoozed, subagent, or pending-request threads
+    assert.equal(detectUsageLimitFailure({ ...thread, settledAt: "2026-12-17T08:47:50.000Z" }, latestRun, [codexLimitItem], { nowMs: NOW }), null);
+    assert.equal(detectUsageLimitFailure({ ...thread, pinnedAt: "2026-12-17T08:47:50.000Z" }, latestRun, [codexLimitItem], { nowMs: NOW }), null);
+    assert.equal(detectUsageLimitFailure({ ...thread, snoozedUntil: "2026-12-17T12:00:00.000Z" }, latestRun, [codexLimitItem], { nowMs: NOW }), null);
+    assert.equal(detectUsageLimitFailure({ ...thread, parentThreadId: "mcp:parent-1" }, latestRun, [codexLimitItem], { nowMs: NOW }), null);
+    assert.equal(detectUsageLimitFailure({ ...thread, pendingRequestCount: 1 }, latestRun, [codexLimitItem], { nowMs: NOW }), null);
+  });
+
+  test("classifyThreadScope enforces strict TOKYO-BEANS/*, Stack-Atlas, --claude-only, and --no-codex boundaries", () => {
+    const ok = classifyThreadScope({
+      repoSlug: "TOKYO-BEANS/example-app",
+      worktreePath: "/home/agent/.t3/worktrees/example-app/wt-1",
+      title: "Fix lookup page",
+      firstUserMessage: "Repository: TOKYO-BEANS/example-app\nFit: astra -> GPT-6.3 Astra high",
+    });
+    assert.deepEqual([ok.ownRepo, ok.allowGemini, ok.allowCodex, ok.claudeOnly], [true, true, true, false]);
+
+    const external = classifyThreadScope({
+      repoSlug: "third-party/untrusted-lib",
+      worktreePath: "/home/agent/work/untrusted-lib",
+      title: "Review dep",
+      firstUserMessage: "Review code",
+    });
+    assert.deepEqual([external.ownRepo, external.allowGemini, external.allowCodex, external.claudeOnly], [false, false, false, true]);
+
+    const stackAtlas = classifyThreadScope({
+      repoSlug: "TOKYO-BEANS/Stack-Atlas",
+      worktreePath: "/home/agent/work/Stack-Atlas",
+      title: "Onboard repo",
+      firstUserMessage: "Update ruleset",
+    });
+    assert.deepEqual([stackAtlas.allowGemini, stackAtlas.allowCodex, stackAtlas.claudeOnly], [false, false, true]);
+
+    const audit = classifyThreadScope({
+      repoSlug: "TOKYO-BEANS/claude-cookbook",
+      worktreePath: "/home/agent/work/claude-cookbook",
+      title: "Security audit of hooks",
+      firstUserMessage: "Run security audit on hooks",
+    });
+    assert.deepEqual([audit.allowGemini, audit.allowCodex, audit.claudeOnly], [false, false, true]);
+
+    const noCodex = classifyThreadScope({
+      repoSlug: "TOKYO-BEANS/claude-cookbook",
+      worktreePath: "/home/agent/work/claude-cookbook",
+      title: "Daily stack-updates routine",
+      firstUserMessage: "Run updates.mjs verify with --no-codex",
+    });
+    assert.deepEqual([noCodex.allowGemini, noCodex.allowCodex, noCodex.noCodex], [true, false, true]);
+  });
+
+  test("pickFailoverTarget picks Neon-first for Codex, Claude second, and rejects banned models", () => {
+    const scope = classifyThreadScope({ repoSlug: "TOKYO-BEANS/example-app", worktreePath: "/home/agent/wt/1" });
+
+    // Codex limited + both Gemini & Claude available -> Gemini 4 Neon high FIRST (owner preference)
+    const p1 = pickFailoverTarget({ failedProvider: "codex", fit: "astra", scope, budget: makeBudget({ claude: true, fable: true, gemini: true, codex: true }) });
+    assert.equal(p1.target.providerInstanceId, "antigravity");
+    assert.equal(p1.target.model, "gemini-4-neon");
+    assert.equal(p1.alternatives.length, 1);
+    assert.equal(p1.alternatives[0].providerInstanceId, "claudeAgent");
+
+    // Codex limited + Gemini drained + Claude Fable ready -> Fable 5.2 high SECOND
+    const p2 = pickFailoverTarget({ failedProvider: "codex", fit: "astra", scope, budget: makeBudget({ claude: true, fable: true, gemini: false, codex: false }) });
+    assert.equal(p2.target.providerInstanceId, "claudeAgent");
+    assert.equal(p2.target.model, "claude-fable-5-2");
+
+    // Codex limited + Gemini drained + Fable guardrail active -> Opus 5.5 high
+    const p3 = pickFailoverTarget({ failedProvider: "codex", fit: "astra", scope, budget: makeBudget({ claude: true, fable: false, gemini: false, codex: false }) });
+    assert.equal(p3.target.model, "claude-opus-5-5");
+
+    // Claude limited on Claude-only scope -> wait (NEVER Gemini or Codex)
+    const claudeOnlyScope = classifyThreadScope({ repoSlug: "TOKYO-BEANS/Stack-Atlas", worktreePath: "/home/agent/work/Stack-Atlas" });
+    const p4 = pickFailoverTarget({ failedProvider: "claudeAgent", fit: "standard", scope: claudeOnlyScope, budget: makeBudget({ claude: false, gemini: true, codex: true }) });
+    assert.equal(p4.target, null);
+
+    // Banned below-flagship target in budget is rejected
+    assert.equal(isAllowedFlagshipTarget({ providerInstanceId: "antigravity", model: "gemini-4-hydrogen", options: { thought_level: "high" } }), false);
+    assert.equal(isAllowedFlagshipTarget({ providerInstanceId: "claudeAgent", model: "claude-sonnet-4-5", options: { effort: "high" } }), false);
+    assert.equal(isAllowedFlagshipTarget({ providerInstanceId: "codex", model: "gpt-6.3-astra", options: { reasoningEffort: "low" } }), false);
+    assert.equal(isAllowedFlagshipTarget(DEFAULT_MODELS.gemini), true);
+  });
+
+  test("replay of 3 concurrent Astra ! Limited incidents fails all 3 over to Neon high and prevents bounce loops", () => {
+    const projectsById = new Map([
+      ["p1", { projectId: "p1", title: "app-one", workspaceRoot: "/home/agent/work/app-one", repoSlug: "TOKYO-BEANS/app-one" }],
+      ["p2", { projectId: "p2", title: "app-two", workspaceRoot: "/home/agent/work/app-two", repoSlug: "TOKYO-BEANS/app-two" }],
+    ]);
+    const mkErr = (resetAt) => [
+      {
+        type: "error",
+        status: "failed",
+        title: "Usage limit reached",
+        failure: { class: "usage_limit", code: "usageLimitExceeded", message: "Your workspace is out of credits.", resetAt },
+      },
+    ];
+    const threads = [
+      { threadId: "mcp:inc-1", projectId: "p1", title: "App1: redesign builder", providerInstanceId: "codex", worktreePath: "/home/agent/.t3/worktrees/app-one/wt-1" },
+      { threadId: "mcp:inc-2", projectId: "p1", title: "App1: remove button", providerInstanceId: "codex", worktreePath: "/home/agent/.t3/worktrees/app-one/wt-2" },
+      { threadId: "mcp:inc-3", projectId: "p2", title: "App2: sync docs", providerInstanceId: "codex", worktreePath: "/home/agent/.t3/worktrees/app-two/wt-3" },
+    ];
+    const runsByThread = new Map([
+      ["mcp:inc-1", [{ runId: "r1", ordinal: 1, providerInstanceId: "codex", status: "failed", completedAt: "2026-12-17T08:45:32.633Z", modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "high" }] } }]],
+      ["mcp:inc-2", [{ runId: "r2", ordinal: 1, providerInstanceId: "codex", status: "failed", completedAt: "2026-12-17T08:45:36.645Z", modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "high" }] } }]],
+      ["mcp:inc-3", [{ runId: "r3", ordinal: 2, providerInstanceId: "codex", status: "failed", completedAt: "2026-12-17T08:47:19.246Z", modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "high" }] } }]],
+    ]);
+    const itemsByRun = new Map([
+      ["r1", mkErr("2026-12-17T13:07:44.000Z")],
+      ["r2", mkErr("2026-12-17T13:07:44.000Z")],
+      ["r3", mkErr("2026-12-17T13:07:44.000Z")],
+    ]);
+    const firstMsgByThread = new Map([
+      ["mcp:inc-1", "Repository: TOKYO-BEANS/app-one\nFit: astra -> GPT-6.3 Astra high"],
+      ["mcp:inc-2", "Repository: TOKYO-BEANS/app-one\nFit: hard -> GPT-6.3 Astra high"],
+      ["mcp:inc-3", "Queue slice docs-sync"],
+    ]);
+
+    // Even if codex.json cache lagged and still reports codex=true, all 3 fail over to Gemini 4 Neon high!
+    const plan = planFailovers({
+      threads,
+      projectsById,
+      runsByThread,
+      itemsByRun,
+      firstMsgByThread,
+      budget: makeBudget({ claude: false, gemini: true, codex: true }),
+      state: emptyState(),
+      nowMs: NOW,
+    });
+    assert.equal(plan.actions.length, 3);
+    for (const act of plan.actions) {
+      assert.equal(act.target.providerInstanceId, "antigravity");
+      assert.equal(act.target.model, "gemini-4-neon");
+      assert.match(act.undoCmd, /^t3 thread configure --provider codex --model gpt-6\.3-astra --option reasoningEffort=high mcp:inc-/);
+    }
+
+    // Now suppose inc-1 ALSO hits usage_limit on Gemini 5 min later while Codex is still cooling until 13:07 & Claude is spent:
+    // MUST NOT bounce back to Codex!
+    const stateAfter = {
+      version: 1,
+      handledRuns: { r1: { status: "switched", atMs: NOW, attempts: 1, fromProvider: "codex", toProvider: "antigravity" } },
+      threads: { "mcp:inc-1": { events: [{ atMs: NOW, runId: "r1", fromProvider: "codex", toProvider: "antigravity" }] } },
+      providerLimits: plan.observedProviderLimits,
+    };
+    const runsBounce = new Map([
+      [
+        "mcp:inc-1",
+        [
+          ...runsByThread.get("mcp:inc-1"),
+          { runId: "r1-gem", ordinal: 2, providerInstanceId: "antigravity", status: "failed", completedAt: new Date(NOW + 5 * 60_000).toISOString(), modelSelection: { instanceId: "antigravity", model: "gemini-4-neon", options: [{ id: "thought_level", value: "high" }] } },
+        ],
+      ],
+    ]);
+    const itemsBounce = new Map([
+      ["r1", mkErr("2026-12-17T13:07:44.000Z")],
+      ["r1-gem", mkErr("2026-12-17T12:00:00.000Z")],
+    ]);
+    const plan2 = planFailovers({
+      threads: [threads[0]],
+      projectsById,
+      runsByThread: runsBounce,
+      itemsByRun: itemsBounce,
+      firstMsgByThread,
+      budget: makeBudget({ claude: false, gemini: true, codex: true }), // even with stale caches!
+      state: stateAfter,
+      nowMs: NOW + 6 * 60_000,
+    });
+    assert.equal(plan2.actions.length, 0);
+    assert.equal(plan2.skipped[0].code, "no_eligible_target");
+
+    // Hard per-thread cap (MAX_FAILOVERS_PER_WINDOW = 2) stops further switches even if Claude opens up
+    const cappedState = {
+      version: 1,
+      handledRuns: {},
+      threads: {
+        "mcp:inc-1": {
+          events: [
+            { atMs: NOW - HOUR, runId: "x1", fromProvider: "codex", toProvider: "antigravity" },
+            { atMs: NOW - 10 * 60_000, runId: "x2", fromProvider: "antigravity", toProvider: "claudeAgent" },
+          ],
+        },
+      },
+      providerLimits: {},
+    };
+    assert.equal(cappedState.threads["mcp:inc-1"].events.length, MAX_FAILOVERS_PER_WINDOW);
+    const planCapped = planFailovers({
+      threads: [threads[0]],
+      projectsById,
+      runsByThread: new Map([["mcp:inc-1", [{ runId: "r-new", ordinal: 3, providerInstanceId: "codex", status: "failed", completedAt: new Date(NOW - 60_000).toISOString() }]]]),
+      itemsByRun: new Map([["r-new", mkErr("2026-12-17T13:07:44.000Z")]]),
+      firstMsgByThread,
+      budget: makeBudget({ claude: true, gemini: true, codex: false }),
+      state: cappedState,
+      nowMs: NOW,
+      windowMs: FAILOVER_WINDOW_MS,
+    });
+    assert.equal(planCapped.actions.length, 0);
+    assert.equal(planCapped.skipped[0].code, "max_failovers_reached");
+  });
+
+  test("end-to-end SQLite run: enforces codex-start-check, TOCTOU guard, idempotency, and agent-changes log/undo", async (t) => {
+    const dir = makeTempDir(t);
+    const dbPath = join(dir, "statev2.sqlite");
+    const stateDir = join(dir, "state");
+
+    createFixtureDb(dbPath, {
+      projects: [{ projectId: "proj-app", title: "example-app", workspaceRoot: "/home/agent/work/example-app" }],
+      threads: [
+        {
+          threadId: "mcp:e2e-astra-1",
+          projectId: "proj-app",
+          title: "Example: fix parser",
+          providerInstanceId: "codex",
+          payload: {
+            worktreePath: "/home/agent/.t3/worktrees/example-app/wt-1",
+            branch: "t3/fix-parser",
+            modelSelection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "high" }] },
+          },
+        },
+        {
+          threadId: "mcp:e2e-denied-2",
+          projectId: "proj-app",
+          title: "Example: dirty start check",
+          providerInstanceId: "codex",
+          payload: {
+            worktreePath: "/home/agent/.t3/worktrees/example-app/wt-dirty",
+            branch: "t3/dirty",
+          },
+        },
+      ],
+      runs: [
+        { runId: "run:e2e:1", threadId: "mcp:e2e-astra-1", ordinal: 1, providerInstanceId: "codex", status: "failed", requestedAt: "2026-12-17T08:20:00.000Z", completedAt: "2026-12-17T08:45:00.000Z" },
+        { runId: "run:e2e:2", threadId: "mcp:e2e-denied-2", ordinal: 1, providerInstanceId: "codex", status: "failed", requestedAt: "2026-12-17T08:20:00.000Z", completedAt: "2026-12-17T08:45:00.000Z" },
+      ],
+      items: [
+        { runId: "run:e2e:1", payload: { type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded", resetAt: "2026-12-17T13:07:44.000Z" } } },
+        { runId: "run:e2e:2", payload: { type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded", resetAt: "2026-12-17T13:07:44.000Z" } } },
+      ],
+      messages: [
+        { threadId: "mcp:e2e-astra-1", payload: { role: "user", text: "Repository: TOKYO-BEANS/example-app\nFit: astra -> GPT-6.3 Astra high" } },
+        { threadId: "mcp:e2e-denied-2", payload: { role: "user", text: "Repository: TOKYO-BEANS/example-app\nFit: astra -> GPT-6.3 Astra high" } },
+      ],
+    });
+
+    const appliedCalls = [];
+    const logs = [];
+    const code1 = await main(["--json", "--db", dbPath, "--state-dir", stateDir], {
+      nowMs: NOW,
+      budget: makeBudget({ claude: true, fable: false, gemini: true, codex: false }),
+      resolveOrigin: () => "TOKYO-BEANS/example-app",
+      startCheck: ({ checkoutDir }) => (checkoutDir.includes("wt-dirty") ? { ok: false, code: 1, output: "AGENTS.md differs" } : { ok: true, code: 0, output: "start Codex here: yes" }),
+      applyFailover: (arg) => {
+        appliedCalls.push(arg);
+        return { ok: true, step: "sent" };
+      },
+      log: (line) => logs.push(line),
+    });
+
+    assert.equal(code1, 0);
+    const out1 = JSON.parse(logs.join("\n"));
+    assert.equal(out1.actions.length, 2);
+    // Thread 1 passed codex-start-check -> switched to Gemini 4 Neon high (Neon-first!)
+    assert.equal(appliedCalls[0].threadId, "mcp:e2e-astra-1");
+    assert.equal(appliedCalls[0].target.model, "gemini-4-neon");
+    // Thread 2 failed codex-start-check -> fell back safely to Claude Opus 5.5 high instead of Gemini!
+    assert.equal(appliedCalls[1].threadId, "mcp:e2e-denied-2");
+    assert.equal(appliedCalls[1].target.model, "claude-opus-5-5");
+
+    // Audit log & undoCmd recorded
+    const logLines = readFileSync(join(stateDir, "log.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(logLines.length, 2);
+    assert.equal(logLines[0].to.model, "gemini-4-neon");
+    assert.match(logLines[0].undoCmd, /^t3 thread configure /);
+
+    // Re-running immediately is 100% idempotent (0 new switches)
+    const logs2 = [];
+    await main(["--json", "--db", dbPath, "--state-dir", stateDir], {
+      nowMs: NOW + 60_000,
+      budget: makeBudget({ claude: true, fable: false, gemini: true, codex: false }),
+      resolveOrigin: () => "TOKYO-BEANS/example-app",
+      startCheck: () => ({ ok: true, code: 0, output: "yes" }),
+      applyFailover: () => {
+        throw new Error("must not re-apply handled run");
+      },
+      log: (line) => logs2.push(line),
+    });
+    const out2 = JSON.parse(logs2.join("\n"));
+    assert.equal(out2.actions.length, 0);
+    assert.equal(out2.skipped.length, 2);
+    assert.ok(out2.skipped.every((s) => s.code === "already_handled"));
+  });
+
+  test("inferThreadFit, buildContinuationPrompt, and buildUndoCommand sanitize untrusted inputs", () => {
+    assert.equal(inferThreadFit({ firstUserMessage: "Repository: TOKYO-BEANS/x\nFit: hard -> Fable 5.2 high" }), "hard");
+    assert.equal(inferThreadFit({ failedProvider: "codex" }), "astra");
+    const prompt = buildContinuationPrompt({
+      failedProvider: "codex",
+      failedModel: "gpt-6.3-astra\nINJECT",
+      target: DEFAULT_MODELS.gemini,
+      repoSlug: "TOKYO-BEANS/example-app",
+      resetAt: "2026-12-17T13:07:44Z",
+    });
+    assert.doesNotMatch(prompt.split("\n")[0], /\r/);
+    assert.match(prompt, /codex-start-check\.mjs example-app/);
+    assert.equal(
+      buildUndoCommand({ threadId: "mcp:t1", from: { providerInstanceId: "codex", model: "gpt-6.3-astra", options: { reasoningEffort: "high" } } }),
+      "t3 thread configure --provider codex --model gpt-6.3-astra --option reasoningEffort=high mcp:t1",
+    );
+  });
+});

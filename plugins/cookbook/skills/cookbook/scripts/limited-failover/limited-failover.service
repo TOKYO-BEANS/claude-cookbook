@@ -1,0 +1,13 @@
+[Unit]
+Description=Automatically fail over usage-limited T3 Code threads to the next eligible flagship model (Cookbook, recipes/model-budget.md)
+Documentation=https://github.com/TOKYO-BEANS/claude-cookbook/blob/main/plugins/cookbook/skills/cookbook/recipes/model-budget.md
+ConditionPathExists=%h/.local/bin/limited-failover.mjs
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin:%h/.local/lib/t3cli/node_modules/.bin
+WorkingDirectory=%h
+Nice=10
+ExecStart=/usr/bin/flock -n %t/limited-failover.lock /usr/bin/node %h/.local/bin/limited-failover.mjs
+TimeoutStartSec=90s
+NoNewPrivileges=yes

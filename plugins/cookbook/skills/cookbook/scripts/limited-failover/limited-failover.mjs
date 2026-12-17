@@ -1,0 +1,443 @@
+#!/usr/bin/env node
+// Automatic mid-run `! Limited` failover watcher CLI for T3 Code (Cookbook, recipes/model-budget.md).
+// Zero AI quota: reads T3 statev2.sqlite (read-only) and cached model-budget.mjs readings,
+// runs codex-start-check.mjs before any non-Claude switch, executes in-place `t3 thread configure`
+// + `t3 thread send` (preserving worktree/branch & native full_thread_summary handoff), and logs
+// an audit + 1-step undo command to ~/.local/share/claude-cookbook/limited-failover/log.jsonl.
+//
+// Usage:
+//   node limited-failover.mjs [--dry-run] [--json] [--thread <id>] [--db <path>] [--state-dir <path>] [--max-per-tick <N>]
+
+import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  BUSY_RUN_STATUSES,
+  MAX_FAILOVERS_PER_TICK,
+  MIN_FAILED_AGE_MS,
+  PROVIDER_COOLDOWN_MS,
+  SAFE_OPTION_KEY_RE,
+  SAFE_OPTION_VAL_RE,
+  SAFE_THREAD_ID_RE,
+  STATE_RETENTION_MS,
+  buildContinuationPrompt,
+  emptyState,
+  isAllowedFlagshipTarget,
+  isObj,
+  parseIsoMs,
+  parseTokyoBeansRepo,
+  planFailovers,
+} from "./core.mjs";
+
+export * from "./core.mjs";
+
+const safeJsonParse = (raw) => {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+};
+
+function resolveCookbookScriptsDir(home = homedir()) {
+  const sibling = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  if (existsSync(join(sibling, "model-budget.mjs")) && existsSync(join(sibling, "codex-start-check.mjs"))) return sibling;
+  const pluginsRoot = join(home, ".claude", "plugins");
+  const candidate = join(pluginsRoot, "marketplaces", "claude-cookbook", "plugins", "cookbook", "skills", "cookbook", "scripts");
+  if (!existsSync(join(candidate, "model-budget.mjs")) || !existsSync(join(candidate, "codex-start-check.mjs"))) {
+    throw new Error("cannot locate Cookbook scripts directory (model-budget.mjs / codex-start-check.mjs)");
+  }
+  const rel = relative(realpathSync(pluginsRoot), realpathSync(candidate));
+  if (rel.startsWith("..") || isAbsolute(rel)) throw new Error("refusing Cookbook scripts directory outside ~/.claude/plugins");
+  return realpathSync(candidate);
+}
+
+function safeReadJson(filePath, maxBytes = 1_000_000) {
+  const noFollow = constants.O_NOFOLLOW ?? 0;
+  let fd;
+  try {
+    if (noFollow === 0 && lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) return null;
+    fd = openSync(filePath, constants.O_RDONLY | noFollow | (constants.O_NONBLOCK ?? 0));
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > maxBytes || st.nlink !== 1) return null;
+    if (typeof process.getuid === "function" && (st.uid !== process.getuid() || (st.mode & 0o002) !== 0)) return null;
+    const buf = Buffer.alloc(st.size);
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    return safeJsonParse(buf.toString("utf8", 0, got));
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function writeJsonAtomicLocal(filePath, data) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
+    renameSync(tmp, filePath);
+  } catch (err) {
+    try {
+      rmSync(tmp, { force: true });
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+function pruneState(state, nowMs) {
+  const out = emptyState();
+  for (const [runId, entry] of Object.entries(state?.handledRuns ?? {})) {
+    if (typeof entry?.atMs === "number" && nowMs - entry.atMs < STATE_RETENTION_MS) out.handledRuns[runId] = entry;
+  }
+  for (const [tid, entry] of Object.entries(state?.threads ?? {})) {
+    const events = (Array.isArray(entry?.events) ? entry.events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < STATE_RETENTION_MS);
+    if (events.length) out.threads[tid] = { events };
+  }
+  for (const [prov, info] of Object.entries(state?.providerLimits ?? {})) {
+    const untilMs = parseIsoMs(info?.untilMs);
+    const seenAtMs = parseIsoMs(info?.seenAtMs);
+    if ((untilMs !== null && untilMs > nowMs) || (seenAtMs !== null && nowMs - seenAtMs < PROVIDER_COOLDOWN_MS)) out.providerLimits[prov] = info;
+  }
+  return out;
+}
+
+export async function readT3Snapshot(dbPath, { onlyThreadId = null } = {}) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    const projectsById = new Map();
+    for (const p of db.prepare("SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL").all()) {
+      projectsById.set(p.project_id, { projectId: p.project_id, title: p.title, workspaceRoot: p.workspace_root, repoSlug: null });
+    }
+    const threadSql = onlyThreadId
+      ? "SELECT thread_id, project_id, title, provider_instance_id, archived_at, deleted_at, payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ?"
+      : "SELECT thread_id, project_id, title, provider_instance_id, archived_at, deleted_at, payload_json FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL AND archived_at IS NULL";
+    const threadRows = onlyThreadId ? db.prepare(threadSql).all(onlyThreadId) : db.prepare(threadSql).all();
+
+    const threads = [];
+    const candidateThreadIds = [];
+    for (const row of threadRows) {
+      const tp = safeJsonParse(row.payload_json) ?? {};
+      if (tp.settledAt) continue;
+      threads.push({
+        threadId: row.thread_id,
+        projectId: row.project_id,
+        title: row.title ?? tp.title ?? "",
+        providerInstanceId: row.provider_instance_id ?? tp.providerInstanceId ?? null,
+        modelSelection: tp.modelSelection ?? null,
+        model: tp.modelSelection?.model ?? null,
+        worktreePath: tp.worktreePath ?? null,
+        branch: tp.branch ?? null,
+        parentThreadId: tp.lineage?.parentThreadId ?? tp.parentThreadId ?? null,
+        activeRunId: null,
+        pendingRequestCount: 0,
+        settledAt: tp.settledAt ?? null,
+        archivedAt: row.archived_at ?? tp.archivedAt ?? null,
+        deletedAt: row.deleted_at ?? tp.deletedAt ?? null,
+        pinnedAt: tp.pinnedAt ?? null,
+        snoozedUntil: tp.snoozedUntil ?? null,
+        limitRecovery: tp.limitRecovery ?? null,
+      });
+      candidateThreadIds.push(row.thread_id);
+    }
+
+    const runsByThread = new Map();
+    const itemsByRun = new Map();
+    const firstMsgByThread = new Map();
+
+    if (candidateThreadIds.length > 0) {
+      const ph = candidateThreadIds.map(() => "?").join(",");
+      try {
+        const reqRows = db.prepare(`SELECT thread_id, COUNT(*) AS cnt FROM orchestration_v2_projection_runtime_requests WHERE thread_id IN (${ph}) AND status = 'pending' GROUP BY thread_id`).all(...candidateThreadIds);
+        const pendingMap = new Map(reqRows.map((r) => [r.thread_id, Number(r.cnt) || 0]));
+        for (const t of threads) t.pendingRequestCount = pendingMap.get(t.threadId) ?? 0;
+      } catch {
+        // optional in minimal fixtures
+      }
+
+      const failedRunIds = [];
+      for (const r of db.prepare(`SELECT run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json FROM orchestration_v2_projection_runs WHERE thread_id IN (${ph}) ORDER BY thread_id ASC, ordinal ASC`).all(...candidateThreadIds)) {
+        const rp = safeJsonParse(r.payload_json) ?? {};
+        const run = {
+          runId: r.run_id,
+          threadId: r.thread_id,
+          ordinal: r.ordinal,
+          provider: r.provider,
+          providerInstanceId: r.provider_instance_id ?? rp.providerInstanceId ?? r.provider,
+          status: r.status,
+          requestedAt: r.requested_at,
+          completedAt: r.completed_at,
+          modelSelection: rp.modelSelection ?? null,
+        };
+        if (!runsByThread.has(r.thread_id)) runsByThread.set(r.thread_id, []);
+        runsByThread.get(r.thread_id).push(run);
+        if (BUSY_RUN_STATUSES.has(r.status)) {
+          const th = threads.find((x) => x.threadId === r.thread_id);
+          if (th) th.activeRunId = r.run_id;
+        }
+        if (r.status === "failed") failedRunIds.push(r.run_id);
+      }
+
+      if (failedRunIds.length > 0) {
+        const rph = failedRunIds.map(() => "?").join(",");
+        for (const it of db.prepare(`SELECT run_id, payload_json FROM orchestration_v2_projection_turn_items WHERE run_id IN (${rph}) AND payload_json LIKE '%"type":"error"%' ORDER BY rowid ASC`).all(...failedRunIds)) {
+          const p = safeJsonParse(it.payload_json);
+          if (!p) continue;
+          if (!itemsByRun.has(it.run_id)) itemsByRun.set(it.run_id, []);
+          itemsByRun.get(it.run_id).push(p);
+        }
+        for (const t of threads) {
+          const rs = runsByThread.get(t.threadId) ?? [];
+          if (!rs.length || rs[rs.length - 1].status !== "failed") continue;
+          try {
+            for (const m of db.prepare("SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 5").all(t.threadId)) {
+              const p = safeJsonParse(m.payload_json);
+              if (p?.role === "user" && typeof p.text === "string" && p.text.trim()) {
+                firstMsgByThread.set(t.threadId, p.text.slice(0, 4000));
+                break;
+              }
+            }
+          } catch {
+            // optional in minimal fixtures
+          }
+        }
+      }
+    }
+
+    return { threads, projectsById, runsByThread, itemsByRun, firstMsgByThread };
+  } finally {
+    db.close();
+  }
+}
+
+export function resolveGitOrigin(dir, spawnFn = spawnSync) {
+  if (!dir || !isAbsolute(dir) || !existsSync(dir)) return null;
+  const r = spawnFn("git", ["-C", dir, "remote", "get-url", "origin"], { encoding: "utf8", timeout: 5000 });
+  return r.status === 0 ? parseTokyoBeansRepo(String(r.stdout ?? "").trim()) : null;
+}
+
+export function runCodexStartCheck({ scriptsDir, repoName, checkoutDir, spawnFn = spawnSync }) {
+  const r = spawnFn(process.execPath, [join(scriptsDir, "codex-start-check.mjs"), repoName, checkoutDir], { encoding: "utf8", timeout: 25_000 });
+  return { ok: r.status === 0 || r.status === 3, code: r.status, output: String(r.stdout || r.stderr || "").trim().slice(0, 300) };
+}
+
+export async function loadBudgetSnapshot({ scriptsDir, home = homedir(), nowMs = Date.now() }) {
+  const mod = await import(pathToFileURL(join(scriptsDir, "model-budget.mjs")).href);
+  const r = await mod.readUsage({ home, now: nowMs, cacheOnly: true });
+  const models = r.models ?? mod.DEFAULT_MODELS;
+  if (r.usage) return mod.decide(r.usage, nowMs, { gemini: r.gemini?.usage ?? null, codex: r.codex?.usage ?? null, models, fit: "standard" });
+  return {
+    held: false,
+    redeem: null,
+    claude: { available: false, model: "wait", why: r.error ?? "Claude usage unknown", target: null },
+    fable: { available: false, target: null },
+    gemini: mod.geminiStatus(r.gemini?.usage ?? null, nowMs, models),
+    codex: mod.codexStatus(r.codex?.usage ?? null, nowMs, models),
+    models,
+  };
+}
+
+export function applyInPlaceFailover({ threadId, target, prompt, t3Bin = "t3", spawnFn = spawnSync }) {
+  if (typeof threadId !== "string" || !SAFE_THREAD_ID_RE.test(threadId)) return { ok: false, step: "validate", error: "invalid threadId" };
+  if (!isAllowedFlagshipTarget(target)) return { ok: false, step: "validate", error: "target failed flagship High+ validation" };
+  const cfgArgs = ["thread", "configure", "--provider", target.providerInstanceId, "--model", target.model];
+  if (isObj(target.options)) {
+    for (const [k, v] of Object.entries(target.options)) {
+      const sv = String(v ?? "");
+      if (SAFE_OPTION_KEY_RE.test(k) && SAFE_OPTION_VAL_RE.test(sv)) cfgArgs.push("--option", `${k}=${sv}`);
+    }
+  }
+  cfgArgs.push(threadId);
+  const cfg = spawnFn(t3Bin, cfgArgs, { encoding: "utf8", timeout: 20_000 });
+  if (cfg.status !== 0) return { ok: false, step: "configure", error: `t3 thread configure failed (exit ${cfg.status}): ${String(cfg.stderr || cfg.stdout || "").trim().slice(0, 240)}` };
+  const send = spawnFn(t3Bin, ["thread", "send", threadId, prompt], { encoding: "utf8", timeout: 25_000 });
+  if (send.status !== 0) return { ok: false, step: "send", error: `t3 thread send failed (exit ${send.status}): ${String(send.stderr || send.stdout || "").trim().slice(0, 240)}` };
+  return { ok: true, step: "sent" };
+}
+
+function parseArgs(argv) {
+  const out = { dryRun: false, json: false, thread: null, db: null, stateDir: null, maxPerTick: MAX_FAILOVERS_PER_TICK, t3Bin: "t3", help: false };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--dry-run") out.dryRun = true;
+    else if (a === "--json") out.json = true;
+    else if (a === "-h" || a === "--help") out.help = true;
+    else if (a === "--thread") out.thread = argv[++i] ?? null;
+    else if (a === "--db") out.db = argv[++i] ?? null;
+    else if (a === "--state-dir") out.stateDir = argv[++i] ?? null;
+    else if (a === "--t3-bin") out.t3Bin = argv[++i] ?? "t3";
+    else if (a === "--max-per-tick") {
+      const n = Number(argv[++i]);
+      if (!Number.isInteger(n) || n < 1 || n > 20) throw new Error("--max-per-tick must be an integer 1..20");
+      out.maxPerTick = n;
+    } else throw new Error(`unknown flag: ${a}`);
+  }
+  return out;
+}
+
+export async function main(args, opts = {}) {
+  let cli;
+  try {
+    cli = parseArgs(args);
+  } catch (err) {
+    (opts.warn ?? console.error)(`limited-failover: ${err.message}`);
+    return 2;
+  }
+  if (cli.help) {
+    (opts.log ?? console.log)("usage: limited-failover.mjs [--dry-run] [--json] [--thread <id>] [--db <path>] [--state-dir <path>] [--max-per-tick <N>]");
+    return 0;
+  }
+
+  const home = opts.home ?? homedir();
+  const nowMs = opts.nowMs ?? Date.now();
+  const dbPath = cli.db ?? opts.db ?? join(home, ".t3", "userdata", "statev2.sqlite");
+  const stateDir = cli.stateDir ?? opts.stateDir ?? join(home, ".local", "share", "claude-cookbook", "limited-failover");
+  const log = opts.log ?? console.log;
+  const warn = opts.warn ?? console.error;
+  const spawnFn = opts.spawnFn ?? spawnSync;
+  const scriptsDir = opts.scriptsDir ?? resolveCookbookScriptsDir(home);
+
+  let snapshot;
+  try {
+    snapshot = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: cli.thread });
+  } catch (err) {
+    const msg = `limited-failover: T3 state unreadable (${err?.code ?? err?.message ?? "error"})`;
+    if (cli.json) log(JSON.stringify({ ok: false, error: msg, actions: [], skipped: [] }));
+    else warn(msg);
+    return 0;
+  }
+
+  const repoByCheckout = new Map();
+  const resolveOriginFn = opts.resolveOrigin ?? ((dir) => resolveGitOrigin(dir, spawnFn));
+  for (const t of snapshot.threads) {
+    const rs = snapshot.runsByThread.get(t.threadId) ?? [];
+    if (!rs.length || rs[rs.length - 1].status !== "failed") continue;
+    const proj = snapshot.projectsById.get(t.projectId);
+    for (const dir of [t.worktreePath, proj?.workspaceRoot]) {
+      if (dir && !repoByCheckout.has(dir)) repoByCheckout.set(dir, resolveOriginFn(dir));
+    }
+  }
+
+  const budget = opts.budget ?? (await loadBudgetSnapshot({ scriptsDir, home, nowMs }));
+  const statePath = join(stateDir, "state.json");
+  const state = pruneState(safeReadJson(statePath) ?? emptyState(), nowMs);
+  const plan = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId: cli.thread, minAgeMs: opts.minAgeMs ?? MIN_FAILED_AGE_MS, maxPerTick: cli.maxPerTick });
+
+  state.providerLimits = { ...state.providerLimits, ...plan.observedProviderLimits };
+  const results = [];
+  const startCheckFn = opts.startCheck ?? ((arg) => runCodexStartCheck({ scriptsDir, ...arg, spawnFn }));
+  const applyFn = opts.applyFailover ?? ((arg) => applyInPlaceFailover({ ...arg, t3Bin: cli.t3Bin, spawnFn }));
+
+  for (const act of plan.actions) {
+    let chosen = null;
+    let deniedReason = null;
+    for (const cand of [act.target, ...act.alternatives]) {
+      if (cand.providerInstanceId === "claudeAgent") {
+        chosen = cand;
+        break;
+      }
+      if (!act.scope.repoName || !act.scope.checkoutDir) {
+        deniedReason = "missing verified TOKYO-BEANS repo or checkoutDir for start check";
+        continue;
+      }
+      const check = startCheckFn({ repoName: act.scope.repoName, checkoutDir: act.scope.checkoutDir });
+      if (check.ok) {
+        chosen = cand;
+        break;
+      }
+      deniedReason = `codex-start-check denied ${cand.providerInstanceId} (exit ${check.code}): ${check.output}`;
+    }
+    if (!chosen) {
+      results.push({ threadId: act.threadId, runId: act.runId, status: "blocked", why: deniedReason ?? "start check denied" });
+      continue;
+    }
+
+    const prompt = chosen === act.target ? act.prompt : buildContinuationPrompt({ failedProvider: act.failedProvider, failedModel: act.failedModel, target: chosen, repoSlug: act.scope.repoSlug, resetAt: act.resetAt });
+    if (cli.dryRun) {
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: chosen, status: "would_switch", why: act.why, undoCmd: act.undoCmd });
+      continue;
+    }
+
+    try {
+      const recheck = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: act.threadId });
+      const stillThread = recheck.threads.find((t) => t.threadId === act.threadId);
+      const stillRuns = recheck.runsByThread.get(act.threadId) ?? [];
+      const stillLatest = stillRuns[stillRuns.length - 1];
+      if (!stillThread || stillThread.activeRunId || !stillLatest || stillLatest.runId !== act.runId || stillLatest.status !== "failed") {
+        results.push({ threadId: act.threadId, runId: act.runId, status: "skipped_changed", why: "thread state changed before failover" });
+        continue;
+      }
+    } catch (err) {
+      results.push({ threadId: act.threadId, runId: act.runId, status: "skipped_changed", why: `TOCTOU re-read failed (${err?.code ?? "error"})` });
+      continue;
+    }
+
+    const applied = applyFn({ threadId: act.threadId, target: chosen, prompt });
+    const prevAttempts = state.handledRuns[act.runId]?.attempts ?? 0;
+    if (applied.ok) {
+      state.handledRuns[act.runId] = { status: "switched", atMs: nowMs, attempts: prevAttempts + 1, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model };
+      const prevEvents = Array.isArray(state.threads[act.threadId]?.events) ? state.threads[act.threadId].events : [];
+      state.threads[act.threadId] = { events: [...prevEvents, { atMs: nowMs, runId: act.runId, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model }] };
+      mkdirSync(stateDir, { recursive: true });
+      appendFileSync(join(stateDir, "log.jsonl"), `${JSON.stringify({ at: new Date(nowMs).toISOString(), threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: { providerInstanceId: chosen.providerInstanceId, model: chosen.model, options: chosen.options }, reason: act.why, undoCmd: act.undoCmd })}\n`, { mode: 0o600 });
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: chosen, status: "switched", why: act.why, undoCmd: act.undoCmd });
+    } else {
+      state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, error: applied.error };
+      results.push({ threadId: act.threadId, runId: act.runId, status: "error", step: applied.step, error: applied.error });
+    }
+  }
+
+  if (!cli.dryRun) {
+    try {
+      writeJsonAtomicLocal(statePath, pruneState(state, nowMs));
+    } catch (err) {
+      warn(`limited-failover: could not save state (${err?.code ?? err?.message ?? "error"})`);
+    }
+  }
+
+  const summary = { ok: true, dryRun: cli.dryRun, at: new Date(nowMs).toISOString(), actions: results, skipped: plan.skipped };
+  if (cli.json) {
+    log(JSON.stringify(summary, null, 2));
+  } else if (results.length === 0 && plan.skipped.length === 0) {
+    log("limited-failover: no limited threads");
+  } else {
+    for (const r of results) log(`limited-failover: ${r.status} ${r.threadId} (${r.from?.providerInstanceId ?? "?"} -> ${r.to?.label ?? r.to?.model ?? "?"}): ${r.why ?? r.error ?? ""}`);
+    for (const s of plan.skipped) log(`limited-failover: skip ${s.threadId} [${s.code}]: ${s.why}`);
+  }
+  return 0;
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+  process.exitCode = await main(process.argv.slice(2));
+}
