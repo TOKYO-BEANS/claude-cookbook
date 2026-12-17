@@ -992,8 +992,13 @@ test("hooks.json runs the gate before the three T3 tools that start an agent, an
   // (recipes/parallel-chats.md), the sandbox route (recipes/sandboxes.md), the intake brief
   // check (recipes/intake.md), and the provider-guard preflight (recipes/provider-guardrails.md),
   // which can only deny or stay silent and never block on failure; last, the freshness gate
-  // (recipes/freshness.md), which also only denies or stays silent.
-  assert.equal(groups.length, 6);
+  // (recipes/freshness.md), which also only denies or stays silent; after it, the artifact gate
+  // (recipes/owner-replies.md), which also only denies or stays silent.
+  assert.equal(groups.length, 7);
+  assert.deepEqual(groups[6], {
+    matcher: "mcp__.*(claude[-_]artifacts__(publish_version|publish_files|edit_version|create_from_type)|Claude_Docs__batch)",
+    hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/artifact-gate.mjs"', timeout: 10 }],
+  });
   assert.deepEqual(groups[5], {
     matcher: "Edit|Write|NotebookEdit|Bash|PowerShell",
     hooks: [{ type: "command", command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/freshness-gate.mjs"', timeout: 60 }],

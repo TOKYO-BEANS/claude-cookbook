@@ -1,6 +1,6 @@
 {
   "about": "Provider parity of the plugin's hooks (recipes/provider-parity.md, scripts/hook-parity.mjs). Every hook file belongs to one rule; each rule says how it holds for claude, codex and gemini. Levels: hook (the provider's own hook), check (a script, test or Spine gate that runs whoever did the work), instruction (a written rule only: a gap), absent (nothing: a gap). A gap names what would close it; only the owner turns one into an accepted state (ownerApproved: date and words). After changing a hook file look at its three entries again, then `node scripts/hook-parity.mjs --update`.",
-  "maxGaps": 19,
+  "maxGaps": 21,
   "rules": [
     {
       "id": "freshness",
@@ -236,6 +236,29 @@
         "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
       },
       "sha256": "7b54d2ee918b4f504e7128f7b149701c3639e9bc4b8ed5061eafdb07a753dd7e"
+    },
+    {
+      "id": "artifact-gate",
+      "rule": "No claude.ai artifact or Claude doc for owner plans, roadmaps, audits, reports or decisions unless the owner asks for one in their own words: Gemini and Codex cannot read them; the record is the owning repo doc or handoff plus the Spine Change link (owner 17 Dec 2026; recipes/owner-replies.md).",
+      "files": [
+        "hooks/artifact-gate.mjs",
+        "hooks/artifact-gate-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "plugin hooks.json: PreToolUse refusal on claude-artifacts publish_version, publish_files, edit_version, create_from_type and Claude Docs batch create, when the page title or headings name owner material and the owner did not ask for an artifact in this chat."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "No claude.ai artifact or Claude Docs tool is wired into Codex, so the publish this hook stops cannot happen there; the rule in recipes/owner-replies.md and decision-records.md, read through ~/.codex/AGENTS.md, covers any other store only Codex can read.",
+        "gap": "Port the gate into the Codex hooks file (`freshness-setup.mjs install`) if Codex ever gains an artifact or doc publish tool, or a hook event shows owner material written outside the repo."
+      },
+      "gemini": {
+        "level": "instruction",
+        "how": "No claude.ai artifact or Claude Docs tool is wired into Gemini; Antigravity keeps its own plan and walkthrough artifacts in its brain folder, which other providers do not read. The rule in recipes/owner-replies.md and decision-records.md, read through GEMINI.md, says owner material goes into the owning repo.",
+        "gap": "Port the gate into the Antigravity hooks file (`freshness-setup.mjs install`) as a check that owner plans and decisions land in a repo file, once a real T3 session of Gemini has shown its hook events run."
+      },
+      "sha256": "87e715fd6415300798cd9f8a72a2f30d5fd866e3ffaf2368b643a14a9abd3637"
     }
   ]
 }

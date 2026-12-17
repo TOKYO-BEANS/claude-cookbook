@@ -130,6 +130,16 @@
             "timeout": 60
           }
         ]
+      },
+      {
+        "matcher": "mcp__.*(claude[-_]artifacts__(publish_version|publish_files|edit_version|create_from_type)|Claude_Docs__batch)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/artifact-gate.mjs\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "PostToolUse": [

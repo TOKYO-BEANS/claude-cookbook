@@ -3,7 +3,7 @@
 Why (8 Dec 2026): a sandbox-only Spine job (Lean trial, no PR) kept owner's decision & trial result in a Claude artifact, server evidence folder & Claude memory. Gemini & Codex never open artifacts & read Claude memory only now & then, never writing it, so neither is a record they can rely on; evidence they find only when a repo file names its path. Repo files = only record every model on every machine reads.
 
 - **What:** every owner decision (question as asked, owner's own answer word for word, date, chat id & title) & every job result (what ran, numbers, verdict, evidence path) -> handoff entry of owning repo, in full words that stand w/o any link, chat, or model-private memory. Applies to dialog & prose answers alike, "not now" incl. (recorded as outstanding).
-- **Never sole record:** artifact (owner's phone view), chat, Claude memory (Claude-only copy), evidence folder (named by path from entry).
+- **Never sole record:** artifact (only made when owner asked or for visual work), chat, Claude memory (Claude-only copy), evidence folder (named by path from entry). Owner-facing plans, roadmaps, audits, reports & decision material: NO claude.ai artifact or Claude doc unless owner asks in own words in that chat, or visual work (owner 17 Dec 2026, because Gemini & Codex cannot open them; [owner-replies.md](owner-replies.md), `hooks/artifact-gate.mjs`); phone view = Spine Change page link + repo doc.
 - **Job w/ Spine Change:** entry in that Change (global handoff rule).
 - **Job w/o own Change** (sandbox-only trial, research, investigation, consult): entry text goes to first that fits:
   1. Active Spine Change on same subject in owning repo: send full entry text to its chat (`t3_thread_send`) & see it land in its branch before settling.
