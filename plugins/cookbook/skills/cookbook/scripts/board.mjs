@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { markLook } from "./lib/look-stamp.mjs";
 
 export const STORE = { owner: "TOKYO-BEANS", name: "Stack-Atlas", branch: "chat-board", dir: "claims" };
 export const STALE_MS = 12 * 3_600_000; // a claim not updated this long is marked stale
@@ -236,7 +237,9 @@ export function readSettledThreads(dbPath, threadIds) {
 // expired claims and claims whose threads are verified settled), and removes claims that
 // nobody updated for DROP_MS. A file it cannot read as a claim stays: it may be a claim of a
 // newer board.mjs on the other machine (5 December 2026: an older copy hid a delegate's claim).
-export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io, readSettled = readSettledThreads, home = homedir() }) {
+// `onLook(repo)` is told after the board was read in full (look) or a claim was posted: the
+// owner-answers hooks then take that look as done (lib/look-stamp.mjs). Never after a failure.
+export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io, readSettled = readSettledThreads, home = homedir(), onLook = null }) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -285,7 +288,11 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
         if (mine && (cmd === "claim" || cmd === "done") && mine.claim?.chat !== chat) return { code: 1, out: `${STORE.dir}/${name} holds no claim of this chat: left alone.` };
         const own = mine?.claim?.chat === chat ? mine : undefined;
         const claims = files.map((f) => f.claim).filter(Boolean);
-        if (cmd === "look") return { code: 0, out: render(claims, { mine: own?.claim ?? null, now, machine }) };
+        if (cmd === "look") {
+          const out = render(claims, { mine: own?.claim ?? null, now, machine });
+          looked(onLook, "");
+          return { code: 0, out };
+        }
         if (cmd === "done") {
           if (own) io.del(name, own.sha);
           return { code: 0, out: own ? "Claim removed from the board." : "This chat had no claim on the board." };
@@ -357,7 +364,9 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
             // another chat removed or changed it first: nothing depends on this
           }
         }
-        return { code: 0, out: `Claim posted.\n${render(claims, { mine: claim, now, machine })}` };
+        const out = `Claim posted.\n${render(claims, { mine: claim, now, machine })}`;
+        looked(onLook, claim.repo);
+        return { code: 0, out };
       } catch (e) {
         if (e?.conflict && attempt < 2) continue; // the file changed between read and write: read again
         throw e;
@@ -369,8 +378,19 @@ export function run({ argv, env = {}, now = Date.now(), machine = hostname(), io
   }
 }
 
+// A stamp that cannot be written changes nothing of the board's answer: the hooks then ask.
+function looked(onLook, repo) {
+  if (typeof onLook !== "function") return;
+  try {
+    onLook(repo);
+  } catch {
+    // no stamp: the next gate asks for the look as before
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const r = run({ argv: process.argv.slice(2), env: process.env, io: ghStore(ghCli) });
+  const onLook = (repo) => markLook({ env: process.env, repo });
+  const r = run({ argv: process.argv.slice(2), env: process.env, io: ghStore(ghCli), onLook });
   process.stdout.write(`${r.out}\n`);
   process.exitCode = r.code;
 }

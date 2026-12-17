@@ -56,7 +56,8 @@
       "files": [
         "hooks/owner-answers.mjs",
         "hooks/owner-answers-lib.mjs",
-        "hooks/owner-answers-store.mjs"
+        "hooks/owner-answers-store.mjs",
+        "skills/cookbook/scripts/lib/look-stamp.mjs"
       ],
       "claude": {
         "level": "hook",
@@ -72,7 +73,7 @@
         "how": "recipes/parallel-chats.md, board.md and decision-records.md, read through GEMINI.md; recipes/gemini.md says no hook checks the decision record there.",
         "gap": "Port it into the Codex and Antigravity hooks files (`freshness-setup.mjs install` writes both) once a real T3 session of that provider has shown its hook events run; until then the written rule is all that holds."
       },
-      "sha256": "f2b0c1161de61b3e2e0eb6adf33796c4b0f911f3515bb95480dac401cdef3083"
+      "sha256": "d09c3ce1bed726d288779c2046c7b8f839dbca879b088116e7b00cf00add9710"
     },
     {
       "id": "sandbox-route",
@@ -278,7 +279,7 @@
         "level": "hook",
         "how": "Rides hooks/freshness-gate.mjs on SessionStart and PreInvocation (turn start, invocationNum === 0) in ~/.gemini/config/hooks.json (linked into T3 Antigravity by `freshness-setup.mjs install`), tracked per own conversationId so subagents receive their own card and long sessions refresh after 4 hours."
       },
-      "sha256": "fa47054e7c8833decdd64b055fb7daf9101db28768e0e601f72a02b1fd9ba209"
+      "sha256": "5d80c12aedbb50cdec390bda972c82d9e5cc75528481d534408e885e5c2f4e22"
     }
   ]
 }

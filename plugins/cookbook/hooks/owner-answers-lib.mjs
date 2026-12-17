@@ -157,10 +157,10 @@ function noteFor(q, { input, env, now, repo, state }) {
 // Outside a repository nothing is told and nothing is written.
 // The board look is due before a chat's first question to the owner, and again after
 // EDIT_PASS_MS, in or out of a repository; never for a subagent or a delegate child.
-export function decideAsk({ input, env = {}, now, ledgerText, state = {}, repo = "" }) {
+export function decideAsk({ input, env = {}, now, ledgerText, state = {}, repo = "", look = null }) {
   const questions = questionsOf(input);
   if (!questions.length) return { output: null, append: [], state };
-  const board = !input.agent_id && !isDelegate(env) && !passed(state.askBoardAt, now, EDIT_PASS_MS);
+  const board = !input.agent_id && !isDelegate(env) && !passed(state.askBoardAt, now, EDIT_PASS_MS) && !passed(lookedAt(look), now, EDIT_PASS_MS);
   const boardState = board ? { askBoardAt: now } : {};
   const inRepo = REPO.test(repo);
   const shown = Array.isArray(state.shown) ? state.shown : [];
@@ -223,9 +223,9 @@ const SPINE_RETURN_NOTE = [
 
 // A chat's message: { output, state }. Board look once at first message; on the laptop, a
 // spine-return reminder at most once per hour. Never for subagents or delegate children.
-export function decidePrompt({ input, env = {}, now, state = {}, onLaptop = false }) {
+export function decidePrompt({ input, env = {}, now, state = {}, onLaptop = false, look = null }) {
   if (input?.agent_id || isDelegate(env)) return { output: null, state };
-  const needBoard = typeof state.startNoteAt !== "number";
+  const needBoard = typeof state.startNoteAt !== "number" && !passed(lookedAt(look), now, EDIT_PASS_MS);
   const needSpine = onLaptop === true && Boolean(str(env.T3CODE_THREAD_ID)) && !passed(state.spineReturnAt, now, SPINE_RETURN_MS);
   if (!needBoard && !needSpine) return { output: null, state };
   const note = [needBoard ? START_NOTE : null, needSpine ? SPINE_RETURN_NOTE : null].filter(Boolean).join("\n\n");
@@ -257,6 +257,13 @@ const LAUNCH_REASON = [
   "Then call this tool again: it passes for ten minutes.",
 ].join("\n");
 
+// The shared board stamp (skills/cookbook/scripts/lib/look-stamp.mjs): `board.mjs look` and
+// `claim` write when this session last read the board, and per repository when it claimed
+// there. A gate takes it in place of asking for that same look again, inside the gate's own
+// window; no stamp, or an old or future-dated one, and the gate asks as before.
+const lookedAt = (look) => (isObject(look) && typeof look.at === "number" ? look.at : null);
+const claimedAt = (look, repo) => (isObject(look) && isObject(look.repos) && Object.hasOwn(look.repos, repo) && typeof look.repos[repo] === "number" ? look.repos[repo] : null);
+
 // A delegate child works for the chat that started it, which took the look.
 const isDelegate = (env) => str(env.T3CODE_THREAD_ID).startsWith("thread:delegated-task:");
 
@@ -274,11 +281,13 @@ const editReason = (onDefault) => [
 
 // Before a chat changes a file of a repository: { output, state }. One look per repository,
 // taken again after EDIT_PASS_MS. A subagent and a delegate child are left alone.
-export function decideEdit({ input, env = {}, now, state = {}, repo = "", onDefault = false }) {
+// A claim in this repository through `board.mjs claim` is this look and its step 4 taken.
+export function decideEdit({ input, env = {}, now, state = {}, repo = "", onDefault = false, look = null }) {
   if (input?.agent_id || isDelegate(env) || !REPO.test(repo)) return { output: null, state };
   const looks = isObject(state.editLooks) ? state.editLooks : {};
   const last = Object.hasOwn(looks, repo) && typeof looks[repo] === "number" ? looks[repo] : null;
   if (last !== null && now - last >= 0 && now - last < EDIT_PASS_MS) return { output: null, state };
+  if (passed(claimedAt(look, repo), now, EDIT_PASS_MS)) return { output: null, state };
   return { output: deny(editReason(onDefault === true)), state: { ...state, editLooks: { ...looks, [repo]: now } } };
 }
 
@@ -302,13 +311,13 @@ const passed = (at, now, ms) => typeof at === "number" && now - at >= 0 && now -
 
 // Before a chat starts a new chat: { output, state }. `load` is a laptop-load-lib reading,
 // taken only for a launch that starts here.
-export function decideLaunch({ input, env = {}, now, state = {}, load = null }) {
+export function decideLaunch({ input, env = {}, now, state = {}, load = null, look = null }) {
   if (isDelegate(env)) return { output: null, state };
-  const look = !passed(state.launchCheckedAt, now, LAUNCH_PASS_MS);
+  const due = !passed(state.launchCheckedAt, now, LAUNCH_PASS_MS) && !passed(lookedAt(look), now, LAUNCH_PASS_MS);
   const boat = load?.near === true && Array.isArray(load.reasons) && launchesHere(input) && !passed(state.boatToldAt, now, LAUNCH_PASS_MS);
-  if (!look && !boat) return { output: null, state };
-  const reason = [look ? LAUNCH_REASON : null, boat ? boatReason(load.reasons) : null].filter(Boolean).join("\n\n");
-  const next = { ...state, ...(look ? { launchCheckedAt: now } : {}), ...(boat ? { boatToldAt: now } : {}) };
+  if (!due && !boat) return { output: null, state };
+  const reason = [due ? LAUNCH_REASON : null, boat ? boatReason(load.reasons) : null].filter(Boolean).join("\n\n");
+  const next = { ...state, ...(due ? { launchCheckedAt: now } : {}), ...(boat ? { boatToldAt: now } : {}) };
   return { output: deny(reason), state: next };
 }
 
@@ -354,16 +363,17 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     // Reading the list, deciding and writing are one turn at the list: two chats that ask in
     // the same moment then see each other's dialog.
     const turn = (fn) => (typeof io.locked === "function" ? io.locked(fn) : fn());
+    const look = () => (typeof io.readLook === "function" ? io.readLook(session) : null);
     if (event === "UserPromptSubmit") {
       const onLaptop = typeof io.onLaptop === "function" ? io.onLaptop() === true : false;
-      const r = decidePrompt({ input, env, now, state: io.readState(session), onLaptop });
+      const r = decidePrompt({ input, env, now, state: io.readState(session), onLaptop, look: look() });
       if (r.output) io.writeState(session, r.state);
       return r.output;
     }
     if (tool === ASK && event === "PreToolUse") {
       const repo = io.repo(str(input.cwd));
       return turn(() => {
-        const r = decideAsk({ input, env, now, ledgerText: io.readLedger(), state: io.readState(session), repo });
+        const r = decideAsk({ input, env, now, ledgerText: io.readLedger(), state: io.readState(session), repo, look: look() });
         if (r.append.length) io.append(r.append);
         if (r.output) io.writeState(session, r.state);
         return r.output;
@@ -376,7 +386,7 @@ export function run({ input, env = {}, now = Date.now(), io }) {
     }
     if (LAUNCH.test(tool) && event === "PreToolUse") {
       const load = launchesHere(input) && typeof io.laptopLoad === "function" ? io.laptopLoad() : null;
-      const r = decideLaunch({ input, env, now, state: io.readState(session), load });
+      const r = decideLaunch({ input, env, now, state: io.readState(session), load, look: look() });
       if (r.output) io.writeState(session, r.state);
       return r.output;
     }
@@ -395,7 +405,7 @@ export function run({ input, env = {}, now = Date.now(), io }) {
       if (!file || input.agent_id || isDelegate(env)) return null;
       // The repository is the edited file's own, wherever the chat's folder is.
       const where = io.checkout(str(input.cwd), file);
-      const r = decideEdit({ input, env, now, state: io.readState(session), repo: str(where?.repo), onDefault: where?.onDefault === true });
+      const r = decideEdit({ input, env, now, state: io.readState(session), repo: str(where?.repo), onDefault: where?.onDefault === true, look: look() });
       if (r.output) io.writeState(session, r.state);
       return r.output;
     }

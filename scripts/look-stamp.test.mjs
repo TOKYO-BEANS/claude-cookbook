@@ -1,0 +1,116 @@
+// One board look per session (duplicate-work audit #5, 17 December 2026): `board.mjs look` and
+// `claim` stamp the look, and each owner-answers gate takes a fresh stamp in place of asking
+// for the same look again. A stale, future-dated or missing stamp still stops the call.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { EDIT_PASS_MS, LAUNCH_PASS_MS, decideAsk, decideEdit, decideLaunch, decidePrompt, run as hookRun } from "../plugins/cookbook/hooks/owner-answers-lib.mjs";
+import { openStore } from "../plugins/cookbook/hooks/owner-answers-store.mjs";
+import { parseClaim, run as boardRun } from "../plugins/cookbook/skills/cookbook/scripts/board.mjs";
+import { lookFile, markLook, parseLook, readLook } from "../plugins/cookbook/skills/cookbook/scripts/lib/look-stamp.mjs";
+
+const NOW = Date.parse("2026-12-17T20:00:00Z");
+const MIN = 60_000;
+const SESSION = "6faa08ef-2f98-462f-81a6-c046ecd4b556";
+const REPO = "tokyo-beans/claude-cookbook";
+const env = { T3CODE_THREAD_ID: "mcp:launch:dea6f7ce18065e66" };
+const ask = { session_id: SESSION, tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Which one?" }] } };
+const edit = { session_id: SESSION, tool_name: "Edit", tool_input: { file_path: "/x/a.mjs" } };
+const launch = { session_id: SESSION, tool_name: "mcp__t3-code__t3_thread_launch", tool_input: { environmentId: "spine" } };
+const prompt = { session_id: SESSION, hook_event_name: "UserPromptSubmit" };
+const denied = (r) => r.output?.hookSpecificOutput?.permissionDecision === "deny";
+const look = (at, repos = {}) => ({ at, repos });
+
+const tmp = () => mkdtempSync(join(tmpdir(), "look-stamp-"));
+
+test("start note: a fresh board look skips it; none or a stale one still tells it", () => {
+  assert.equal(decidePrompt({ input: prompt, env, now: NOW, look: look(NOW - 5 * MIN) }).output, null);
+  assert.ok(decidePrompt({ input: prompt, env, now: NOW }).output);
+  assert.ok(decidePrompt({ input: prompt, env, now: NOW, look: look(NOW - EDIT_PASS_MS) }).output);
+  assert.ok(decidePrompt({ input: prompt, env, now: NOW, look: look(NOW + 10 * MIN) }).output, "future-dated is no look");
+});
+
+test("question gate: a fresh board look passes; none or a stale one stops", () => {
+  assert.ok(!denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "", look: look(NOW - 20 * MIN) })));
+  assert.ok(denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "" })));
+  assert.ok(denied(decideAsk({ input: ask, env, now: NOW, ledgerText: "", look: look(NOW - EDIT_PASS_MS - 1) })));
+});
+
+test("write gate: a fresh claim in this repository passes; a look alone, another repository's claim or a stale claim stops", () => {
+  assert.ok(!denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW - 20 * MIN, { [REPO]: NOW - 20 * MIN }) })));
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO })));
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW - MIN) })), "a look is not the claim this gate asks for");
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW - MIN, { "tokyo-beans/spine": NOW - MIN }) })));
+  assert.ok(denied(decideEdit({ input: edit, env, now: NOW, repo: REPO, look: look(NOW, { [REPO]: NOW - EDIT_PASS_MS }) })));
+});
+
+test("launch gate: a board look inside its ten minutes passes; none or an older one stops", () => {
+  assert.ok(!denied(decideLaunch({ input: launch, env, now: NOW, look: look(NOW - 3 * MIN) })));
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW })));
+  assert.ok(denied(decideLaunch({ input: launch, env, now: NOW, look: look(NOW - LAUNCH_PASS_MS) })));
+});
+
+test("a fresh look does not quiet the laptop-load note of a launch", () => {
+  const r = decideLaunch({ input: { ...launch, tool_input: {} }, env, now: NOW, look: look(NOW - MIN), load: { near: true, reasons: ["memory 92% used"] } });
+  assert.ok(denied(r));
+  assert.doesNotMatch(r.output.hookSpecificOutput.permissionDecisionReason, /Parallel-chats check/);
+  assert.match(r.output.hookSpecificOutput.permissionDecisionReason, /Laptop load/);
+});
+
+test("the stamp file: round trip, per-repository claims kept, bad shapes read as no look", () => {
+  const dir = tmp();
+  try {
+    const e = { CLAUDE_CODE_SESSION_ID: SESSION, OWNER_ANSWERS_DIR: dir };
+    assert.equal(markLook({ env: e, now: NOW - MIN, repo: "TOKYO-BEANS/claude-cookbook" }), true);
+    assert.equal(markLook({ env: e, now: NOW, repo: "" }), true);
+    assert.deepEqual(readLook(dir, SESSION), { at: NOW, repos: { [REPO]: NOW - MIN } });
+    assert.equal(markLook({ env: { OWNER_ANSWERS_DIR: dir }, now: NOW }), false, "no session: nothing written");
+    assert.deepEqual(readLook(dir, "other-session-0000"), { at: 0, repos: {} });
+    writeFileSync(lookFile(dir, SESSION), "{not json");
+    assert.deepEqual(readLook(dir, SESSION), { at: 0, repos: {} });
+    assert.deepEqual(parseLook(JSON.stringify({ at: "x", repos: { "Bad Repo": NOW, [REPO]: 5 } })), { at: 0, repos: {} });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("end to end: board look then claim, read through the hooks' own store, lets the question, write and launch gates pass", () => {
+  const dir = tmp();
+  try {
+    const e = { ...env, CLAUDE_CODE_SESSION_ID: SESSION, OWNER_ANSWERS_DIR: dir };
+    const files = new Map();
+    const io = {
+      read: () => [...files].map(([name, f]) => ({ name, sha: f.sha, claim: parseClaim(f.text) })),
+      ensureBranch() {},
+      put: (name, text) => files.set(name, { text, sha: String(files.size + 1) }),
+      del: (name) => files.delete(name),
+    };
+    const onLook = (repo) => markLook({ env: e, now: NOW - 20 * MIN, repo });
+    assert.equal(boardRun({ argv: ["look"], env: e, now: NOW - 21 * MIN, io, onLook }).code, 0);
+    assert.equal(boardRun({ argv: ["claim", "--repo", "TOKYO-BEANS/claude-cookbook", "--what", "x"], env: e, now: NOW - 20 * MIN, io, onLook }).code, 0);
+    const store = openStore({ OWNER_ANSWERS_DIR: dir });
+    const hookIo = { ...store, repo: () => REPO, checkout: () => ({ repo: REPO, onDefault: false }), laptopLoad: () => null };
+    assert.equal(hookRun({ input: { ...ask, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }), null);
+    assert.equal(hookRun({ input: { ...edit, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }), null);
+    // The launch window is ten minutes: twenty minutes on, it asks again, as before.
+    assert.ok(hookRun({ input: { ...launch, hook_event_name: "PreToolUse" }, env, now: NOW, io: hookIo }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the board stamps nothing when it cannot be read", () => {
+  let told = 0;
+  const io = { read: () => { throw Object.assign(new Error("gh: down"), { unreachable: true }); } };
+  const r = boardRun({ argv: ["look"], env, now: NOW, io, onLook: () => told++ });
+  assert.equal(r.code, 2);
+  assert.equal(told, 0);
+});
+
+test("a stamp that cannot be written leaves the board's answer as it was", () => {
+  const io = { read: () => [] };
+  const r = boardRun({ argv: ["look"], env, now: NOW, io, onLook: () => { throw new Error("disk full"); } });
+  assert.equal(r.code, 0);
+});

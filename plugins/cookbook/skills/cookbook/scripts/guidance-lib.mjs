@@ -7,7 +7,7 @@
 // models are not the same?" Providers publish model- and effort-specific guidance; one shared
 // rule text cannot carry it. The law stays one file; only the steering differs, and only thinly.
 import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 export const PROVIDERS = Object.freeze(["claude", "codex", "gemini"]);
@@ -317,18 +317,47 @@ export async function t3Selection(home, threadId) {
   }
 }
 
-// The whole step for a hook: { text, state } to add, or null. Never throws.
-export async function sessionCard({ provider, input, state, threadId, root, home, now, sub = false }) {
+// What the card is made of, without reading it: who the session is, the install's root, and
+// the size, time and inode of laws.json and of every profile file. The same mark inside
+// REFRESH_MS is the same card already shown, so nothing is read or rendered (why, 17 December
+// 2026, duplicate-work audit #6: the card was built in full on every prompt and every subagent
+// start, then thrown away by decideCard for four hours). "" when a file cannot be looked at:
+// the card is then built, as before.
+export function guidanceMark(root, who) {
   try {
-    const { laws, profiles } = loadGuidance(root);
+    const dir = join(root, "skills", "cookbook", "guidance");
+    const stamp = (path) => {
+      const st = statSync(path);
+      return `${st.size}:${st.mtimeMs}:${st.ino}`;
+    };
+    const parts = [who.provider, who.model, who.effort, root, `laws.json=${stamp(join(dir, "laws.json"))}`];
+    for (const n of readdirSync(join(dir, "profiles")).filter((x) => /^[a-z0-9-]+\.json$/.test(x)).sort()) parts.push(`${n}=${stamp(join(dir, "profiles", n))}`);
+    return createHash("sha256").update(parts.join("\n")).digest("hex").slice(0, 16);
+  } catch {
+    return "";
+  }
+}
+
+// The whole step for a hook: { text, state } to add, or null. Never throws. The decision comes
+// first: a card already shown, of the same session's model and the same files, inside
+// REFRESH_MS, is not built at all. A card built and found the same as the one shown (an old
+// state without its mark, a file touched but not changed) gives { text: "", state }: nothing to
+// add, and the mark kept so the next start skips the build. `load` is for tests.
+export async function sessionCard({ provider, input, state, threadId, root, home, now, sub = false, load = loadGuidance }) {
+  try {
     const selection = sub && hookModelOf(input) ? null : await t3Selection(home, threadId);
     const who = identify({ provider, input, selection, sub });
+    const mark = guidanceMark(root, who);
+    const g = isObject(state?.guidance) ? state.guidance : {};
+    if (mark && g.mark === mark && typeof g.at === "number" && now - g.at >= 0 && now - g.at < REFRESH_MS) return null;
+    const { laws, profiles } = load(root);
     const profile = select(profiles, who);
     if (!profile) return null;
     if (Buffer.byteLength(render(profile, laws)) > CARD_MAX_BYTES) return null;
     const text = render(profile, laws, { finder: `node "${join(root, "skills", "cookbook", "scripts", "guidance.mjs")}"` });
     const d = decideCard({ state, key: cardKey(who, text), now });
-    return d.inject ? { text, state: d.state } : null;
+    if (d.inject) return { text, state: mark ? { ...d.state, guidance: { ...d.state.guidance, mark } } : d.state };
+    return mark && g.mark !== mark ? { text: "", state: { ...state, guidance: { ...g, mark } } } : null;
   } catch {
     return null;
   }

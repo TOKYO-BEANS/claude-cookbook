@@ -7,6 +7,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { writeFileAtomic } from "../skills/cookbook/scripts/lib/atomic-io.mjs";
 import { gitFolders } from "../skills/cookbook/scripts/lib/git-folders.mjs";
+import { readLook } from "../skills/cookbook/scripts/lib/look-stamp.mjs";
 import { laptopLoad } from "./laptop-load-lib.mjs";
 import { CLOCK_SLACK_MS, WINDOW_MS, parseLedger, repoLabel } from "./owner-answers-lib.mjs";
 
@@ -323,6 +324,8 @@ export function openStore(env = process.env, { lockWaitMs = LOCK_WAIT_MS, fstat 
         }
       }
     },
+    // When this session last read the board, and claimed per repository (board.mjs).
+    readLook: (session) => readLook(dir, session),
     // The repository a chat works in, from its checkout's remote; "" when there is none.
     repo: (cwd) => (cwd ? repoLabel(originUrl(cwd)) : ""),
     // The checkout a file is in (a path from `cwd` when it is not a whole one): its
