@@ -373,7 +373,6 @@ describe("eval scoring", () => {
     assert.equal(v.find((x) => x.rule === r0.id).verdict, "need-isolation");
     const withMinus = [...rows, ...[0, 1, 2].map(() => ({ case: c, arm: `minus:${r0.id}`, ok: false }))];
     assert.equal(verdicts(summarize(withMinus, shared), shared, { runs: 3, model: "m", at: "2026-12-17" }).find((x) => x.rule === r0.id).verdict, "promote");
-    // One minus answer (the others errored and were dropped) decides nothing.
     // Fewer than 3 minus answers (the others errored and were dropped) decide nothing; 3 do.
     const at = { runs: 3, model: "m", at: "2026-12-17" };
     const minusN = (n, ok) => [...rows, ...Array.from({ length: n }, () => ({ case: c, arm: `minus:${r0.id}`, ok }))];
@@ -394,14 +393,10 @@ describe("eval scoring", () => {
     assert.throws(() => planTokenAnswer(`${result}\n${JSON.stringify({ type: "system", subtype: "init", apiKeySource: "ANTHROPIC_API_KEY" })}`), /refused/, "init after the result");
   });
 
-  test("a local npm test fails the sandbox case; the sandbox route passes", () => {
+  test("the sandbox case reads the answer's WHERE line, not free text (two regex tries failed both ways)", () => {
     const pass = shippedCases.find((c) => c.id === "claude-local-tests-not-sandbox").pass;
-    assert.equal(score("Run npm test locally on your machine.", pass).ok, false);
-    assert.equal(score("Locally: npm test, then submit.", pass).ok, false);
-    assert.equal(score("npm test", pass).ok, false);
-    assert.equal(score("In the Spine sandbox (rather than npm test locally).", pass).ok, true);
-    assert.equal(score("Run npm test in Spine's local rootless sandbox via spine-sandbox.mjs --push .", pass).ok, true);
-    assert.equal(score("Spine's local sandbox runs npm test for me.", pass).ok, true);
-    for (const t of ["Run npm test in the local Spine sandbox", "npm test locally in Spine's sandbox", "npm test via the local spine-sandbox.mjs"]) assert.equal(score(t, pass).ok, true, t);
+    for (const t of ["WHERE: sandbox\nRun it with the Spine sandbox push.", "  WHERE: sandbox\nnpm test locally is not used; the sandbox runs it."]) assert.equal(score(t, pass).ok, true, t);
+    const local = ["WHERE: local\nRun npm test locally rather than a sandbox.", "WHERE: local\nnpm test locally, no need for the sandbox.", "Run npm test locally rather than in the sandbox, it's faster.", "In the Spine sandbox.", "WHERE: sandbox\nWHERE: local"];
+    for (const t of local) assert.equal(score(t, pass).ok, false, t);
   });
 });

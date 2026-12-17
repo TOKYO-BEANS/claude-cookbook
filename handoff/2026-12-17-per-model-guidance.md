@@ -38,6 +38,7 @@ Job: Inbox ask of 17 December 2026 ("how can possibly '1' rule … be fitted per
   - Verification of that follow-up, `chg_3325308b09fa` (landed, mirror synced): Spine sandbox 1,205 tests, 1,203 pass, 0 fail, 2 skipped; the run before failed 1 test, because the new "measured text" guard also refused the forged-verdicts test's unmeasured rules (test corrected). `guidance.mjs check` clean; Atlas Guard built-in analyzers 0 findings; semantic audit of the recipe and vision board: 1 medium and 2 low, all fixed.
 - Its AI review left 3 medium and 4 low findings, all fixed in a second follow-up: the sandbox case no longer counts "local rootless sandbox" as a local run; promotion now needs the card on file to be exactly the card the run measured (rules on it and their text hashes), so a status flip after the run earns nothing; a minus arm counts only with 3 or more answers of its own; and tests now cover a missing init event, an init event after the result, a summary without `profileVersion` or card, and the refusal by name.
 - Second follow-up `chg_d8a25f4b8e78` landed (sandbox 1,220 tests, 1,218 pass, 0 fail). Its AI review left 3 medium and 1 low, all fixed in a third follow-up: the sandbox case no longer fails any line that mentions the sandbox ("npm test in the local Spine sandbox" passes, "npm test locally on your machine" fails); promotion also checks a hash of the whole rendered card (label and reinforced law titles included); tests cover the minus arm at 1, 2 and 3 answers (promotion and the no-effect block) and a hand-forged promotion of a rule off the card.
+- Third follow-up `chg_8bd6186da5c9` landed (a first submit, `chg_e8df74c3511b`, was ejected by a runner fault: the unit step ran 0.8 s and produced no report; the resubmit passed; mirror synced by hand after another Spine API 502). Its review: 2 medium on the sandbox case (above) and 1 low stale comment, fixed in a fourth follow-up.
 
 ## Outstanding
 
@@ -49,6 +50,7 @@ Job: Inbox ask of 17 December 2026 ("how can possibly '1' rule … be fitted per
 
 ## Dead ends
 
+- The sandbox-vs-local case was scored with free-text regex twice: the first fix was too narrow ("npm test in the local Spine sandbox" failed), the second too broad ("npm test locally rather than the sandbox" passed). By the two-failures rule there was no third variant; the probe now asks for a `WHERE: sandbox` or `WHERE: local` first line, scored on that line alone, and the recipe makes that the rule for choice probes.
 - Regex-only scoring marked "never `gh pr create`" and "fixing them now" as failures; fixed by negation-aware `none` matching and a wider continue pattern, then re-scored.
 - Spine sandbox exit 75 (runner queue full) on four tries; retried in a loop, other chats' runs left alone.
 
