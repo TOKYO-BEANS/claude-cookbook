@@ -26,8 +26,6 @@ const UNLISTED = new Set(["hooks.json", "parity.json"]);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => (typeof v === "string" ? v.trim() : "");
 const DATED = /^\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d: \S.{5}/;
-// Every script a hooks.json command names under the plugin's folder: any folder, any extension,
-// and each one of a compound command.
 // The one shape a hook command has: a runner, one script of the plugin, then plain arguments
 // (a word of letters, digits and _ = . : / -, or the plugin's own folder). Anything else (a second
 // command after && ; |, another program with the script as its argument, inline code) could run
