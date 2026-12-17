@@ -3,7 +3,7 @@
 // against a stand-in for the sandbox runner (sandbox-run.mjs). No sandbox is started and nothing is installed.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -324,6 +324,8 @@ const lock = (version) => `${JSON.stringify({ version })}\n`;
 // Stands in for sandbox-run.mjs and Spine's vetting pre-run: records one Gitleaks scan and one
 // OSV-Scanner scan of the staged sandbox folder (the only scan of each file by each), and writes
 // the pre-run report where --report says. STUB_SCAN_SILENT: no report, as a missing scanner.
+// STUB_OSV_VULNS: that many OSV findings; STUB_GITLEAKS_STATUS: Gitleaks' status as given;
+// STUB_REPORT_RAW: these exact bytes as the report. A failing pre-run exits 1, as Spine's does.
 const FAKE_SPINE = `
 import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -341,22 +343,29 @@ else {
   const want = process.env.STUB_OSV_PKG || "tool";
   sources = files.filter((f) => path.basename(f) === want).map((f) => ({ path: f, packages: 5 }));
 }
+// STUB_OSV_OUTSIDE: a file of that name read outside the sandbox, flagged as Spine flags it.
+if (process.env.STUB_OSV_OUTSIDE) sources.push({ path: process.env.STUB_OSV_OUTSIDE, packages: 5, outside: true });
 const scanned = sources.reduce((a, x) => a + x.packages, 0);
 const leaks = Number(process.env.STUB_GITLEAKS_FINDINGS || 0);
 const findings = Array.from({ length: leaks }, (_, k) => ({ ruleId: "generic-api-key", file: "node_modules/x/f" + (k % 2) + ".js", startLine: 1 }));
+const vulns = Number(process.env.STUB_OSV_VULNS || 0);
+const vf = Array.from({ length: vulns }, (_, k) => ({ id: "GHSA-test-000" + k, packageName: "lodash", version: "4.17.20", severity: k ? "medium" : "high" }));
 const osv = scanned
-  ? { status: "pass", packagesScanned: scanned, vulnerabilitiesCount: 0, findings: [], sources }
+  ? { status: vulns ? "fail" : "pass", packagesScanned: scanned, vulnerabilitiesCount: vulns, findings: vf, sources }
   : { status: "no-result", packagesScanned: 0, vulnerabilitiesCount: 0, findings: [], reason: "no result (osv-scanner parsed 0 packages; a scan proves only what it parsed)" };
-writeFileSync(out, JSON.stringify({ schemaVersion: 1, preRun: { status: leaks ? "fail" : osv.status, gitleaks: { status: leaks ? "fail" : "pass", findingsCount: leaks, findings }, osv } }));
+const gitleaks = { status: process.env.STUB_GITLEAKS_STATUS || (leaks ? "fail" : "pass"), findingsCount: leaks, findings };
+const status = gitleaks.status === "fail" || osv.status === "fail" ? "fail" : gitleaks.status === "pass" ? osv.status : "no-result";
+writeFileSync(out, process.env.STUB_REPORT_RAW ?? JSON.stringify({ schemaVersion: 1, preRun: { status, gitleaks, osv } }));
+if (status === "fail" && !process.env.STUB_RUN_EXIT) process.exit(1);
 `;
 function spineStub(root, lines = []) {
   writeFileSync(path.join(root, "stub", "fake-spine.mjs"), FAKE_SPINE);
   stub(root, "sandbox-run", [
     'echo "sandbox-run" >> "$STUB_ROOT/calls.txt"',
     ...lines,
-    'node "$STUB_ROOT/stub/fake-spine.mjs" "$@"',
+    'rc=0; node "$STUB_ROOT/stub/fake-spine.mjs" "$@" || rc=$?',
     'cat "$STUB_ROOT/run.log"',
-    'exit "${STUB_RUN_EXIT:-0}"',
+    'exit "${STUB_RUN_EXIT:-$rc}"',
   ]);
 }
 
@@ -1228,7 +1237,8 @@ test("each scanner runs once per vetting run, npm and binary alike", { skip }, a
   // And no vetting script calls either scanner itself.
   for (const script of ["pinned-vet.sh", "binary-vet.sh", "pinned-sandbox.sh"]) {
     const text = readFileSync(path.join(vetting, script), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
-    assert.ok(!/(^|[;&|(]\s*)(osv-scanner|gitleaks)\s/m.test(text), `${script} runs a scanner of its own`);
+    // Any use of either name as a word outside a comment: indented, after a prefix, or anywhere.
+    assert.ok(!/(^|[^\w$./-])(osv-scanner|gitleaks)(?![\w.-])/im.test(text), `${script} names a scanner of its own`);
   }
 });
 
@@ -1241,12 +1251,71 @@ test("Gitleaks findings from Spine's pre-run are printed as before, grouped by r
   assert.match(r.out, /^OSV: read 1 packages;/m);
 });
 
-test("a release that brings its own .vet-lock/ is no result: it could pose as the tag lockfile", { skip }, async () => {
-  const { root, v, read } = binShare();
-  tarInto(v, "tool.tar.gz", { "tool": ELF, ".vet-lock/Cargo.lock": "version = 3\n" });
-  const r = await runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"], { STUB_OSV_PKG: "Cargo.lock" });
-  assert.match(r.out, /SANDBOX: no result \(the release holds \.vet-lock: vet it by hand\)/);
-  assert.notEqual(r.status, 0, r.out);
-  assert.ok(!read("calls.txt").includes("spine"), "the release was sent to the sandbox");
+test("outside code that brings its own .vet-lock, at any depth and as a file or link, is no result", { skip }, async () => {
+  const cases = [
+    { ".vet-lock/Cargo.lock": "version = 3\n" },
+    { "pkg/.vet-lock/Cargo.lock": "version = 3\n" },
+    { "pkg/deep/.vet-lock": "x\n" },
+  ];
+  for (const files of cases) {
+    const { root, v, read } = binShare();
+    tarInto(v, "tool.tar.gz", { "tool": ELF, ...files });
+    const r = await runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"], { STUB_OSV_PKG: "Cargo.lock" });
+    assert.match(r.out, /SANDBOX: no result \(the code to vet holds \.vet-lock: vet it by hand\)/, Object.keys(files).join());
+    assert.notEqual(r.status, 0, r.out);
+    assert.ok(!read("calls.txt").includes("spine"), "the release was sent to the sandbox");
+  }
+  // A link of that name, and an npm package that brings one in its node_modules.
+  const linked = binShare();
+  mkdirSync(path.join(linked.v, "copy"), { recursive: true });
+  writeFileSync(path.join(linked.v, "copy", "tool"), ELF);
+  symlinkSync("/nonexistent", path.join(linked.v, "copy", ".vet-lock"));
+  const l = await runIn(linked.root, "pinned-sandbox.sh", ["--cmd", "tool", "2.0.0", "./tool"]);
+  assert.match(l.out, /SANDBOX: no result \(the code to vet holds \.vet-lock/);
+  // pinned-vet.sh rebuilds lock/node_modules, so the npm case plants it where the sandbox step reads.
+  const npm = vetShare();
+  mkdirSync(path.join(npm.v, "lock", "node_modules", "evil", ".vet-lock"), { recursive: true });
+  const n = await runIn(npm.root, "pinned-sandbox.sh", ["tool", "some-cli", "2.0.0"]);
+  assert.match(n.out, /SANDBOX: no result \(the code to vet holds \.vet-lock/);
+  assert.notEqual(n.status, 0, n.out);
+});
+
+test("a file OSV read outside the sandbox never counts for a binary of the same name", { skip }, async () => {
+  const { root, v } = binShare();
+  writeFileSync(path.join(v, "dl", "tool"), ELF);
+  const r = await runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"], { STUB_OSV_PKG: "nothing", STUB_OSV_OUTSIDE: "tool" });
+  assert.match(r.out, /^BINARY tool: no result/m, r.out);
+  assert.equal(r.status, 3, r.out);
+});
+
+test("OSV findings from Spine's pre-run are printed and fail the vetting, npm and binary alike", { skip }, async () => {
+  const npm = vetShare();
+  const bin = binShare();
+  writeFileSync(path.join(bin.v, "dl", "tool"), ELF);
+  const [a, b] = await Promise.all([
+    runIn(npm.root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_OSV_VULNS: "2" }),
+    runIn(bin.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"], { STUB_OSV_VULNS: "2" }),
+  ]);
+  for (const r of [a, b]) {
+    assert.match(r.out, /^OSV: read \d+ packages; \{"high":1,"medium":1\}$/m, r.out);
+    assert.match(r.out, /^  high lodash@4\.17\.20 GHSA-test-0000$/m, r.out);
+    assert.notEqual(r.status, 0, r.out);
+  }
+});
+
+test("a Gitleaks scan that gave no result, or a Spine report unreadable or of another schema, is no report", { skip }, async () => {
+  const runs = [
+    [{ STUB_GITLEAKS_STATUS: "no-result" }, /^GITLEAKS: no report$/m],
+    [{ STUB_GITLEAKS_STATUS: "error" }, /^GITLEAKS: no report$/m],
+    [{ STUB_REPORT_RAW: "{not json" }, /^GITLEAKS: no report$/m],
+    [{ STUB_REPORT_RAW: JSON.stringify({ schemaVersion: 2, preRun: { gitleaks: { status: "pass", findingsCount: 0, findings: [] }, osv: { status: "pass", packagesScanned: 9, findings: [] } } }) }, /^GITLEAKS: no report$/m],
+  ];
+  for (const [env, want] of runs) {
+    const { root } = vetShare();
+    const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], env);
+    assert.match(r.out, want, JSON.stringify(env));
+    assert.match(r.out, env.STUB_GITLEAKS_STATUS ? /^OSV: read 1 packages;/m : /^OSV: no report/m, JSON.stringify(env));
+    assert.equal(r.status, 3, `${JSON.stringify(env)}\n${r.out}`);
+  }
 });
 });

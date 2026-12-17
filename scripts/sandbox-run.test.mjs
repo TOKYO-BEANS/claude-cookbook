@@ -508,7 +508,17 @@ test("--report keeps Spine's report (pass or fail) outside the --vet folder, and
     mkdirSync(sb);
     const at = join(v, "out", "spine-vet.json");
     assert.equal(args("--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x").report, at);
-    assert.match(args("--timeout", "9", "--vet", "sandbox", "--report", "--", "bash", "sandbox-probe.sh", "x").error ?? "", /a command is required|--report/);
+    for (const bad of [["--report", "--", "bash", "sandbox-probe.sh", "x"], ["--report", "--include-trivy", "--", "bash", "x"], ["--report"]]) {
+      const r = args("--timeout", "9", "--vet", "sandbox", ...bad);
+      assert.equal(r.error, "--report needs a file path", bad.join(" "));
+      assert.equal(r.report, undefined);
+    }
+
+    // A passing pre-run keeps its report, for vet-summary.mjs to read.
+    writeFileSync(at, "stale\n");
+    const passing = world({ vetFolder: () => sb });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x"], passing.deps), 0);
+    assert.equal(JSON.parse(readFileSync(at, "utf8")).preRun.osv.packagesScanned, 12);
 
     // A failed pre-run still keeps its report: what it found is printed from it.
     const failing = makeSpineReport({ verdict: "fail", exitCode: 1, preRun: { status: "fail", gitleaks: { status: "fail", findingsCount: 2, findings: [] } } });

@@ -307,9 +307,20 @@ export function reportPath(file, vetDir) {
 }
 
 export function writeReport(file, report) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
-  renameSync(tmp, file);
+  // A new file of our own: never through a link, never over one already there.
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  let fd = null;
+  try {
+    fd = openSync(tmp, fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW, 0o600);
+    writeFileSync(fd, `${JSON.stringify(report, null, 2)}\n`);
+    closeSync(fd);
+    fd = null;
+    renameSync(tmp, file);
+  } catch (e) {
+    if (fd !== null) closeSync(fd);
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 export function resolveSpineVetScript(candidates = SPINE_VET_SCRIPTS) {
@@ -403,7 +414,8 @@ export function parseArgs(argv) {
       allowInstallScripts = true;
     } else if (a === "--report") {
       const v = value();
-      if (!v || /[\x00-\x1f\x7f]/.test(v)) return { error: "--report takes a file path" };
+      // A missing value, or another option in its place, is refused by name: never taken as the file.
+      if (!v || v.startsWith("-") || /[\x00-\x1f\x7f]/.test(v)) return { error: "--report needs a file path" };
       report = v;
     } else if (a === "--vet") {
       const v = value();

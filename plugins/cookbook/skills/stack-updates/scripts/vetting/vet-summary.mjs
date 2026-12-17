@@ -21,7 +21,9 @@ const rd = (f) => { try { return JSON.parse(readFileSync(path.join(O, f), "utf8"
 const line = (s, n = 160) => String(s ?? "").replace(/[^\x20-\x7e]+/g, " ").slice(0, n);
 let missing = 0;
 
-const pre = rd("spine-vet.json")?.preRun ?? null;
+// A report of another shape is no report: its fields cannot be trusted to mean what is read here.
+const report = rd("spine-vet.json");
+const pre = report && report.schemaVersion === 1 && report.preRun && typeof report.preRun === "object" ? report.preRun : null;
 const ran = (check) => Boolean(check) && (check.status === "pass" || check.status === "fail");
 
 // OSV-Scanner, in Spine's pre-run: lockfiles and, with its Go and Rust binary plugins, binaries.
@@ -39,6 +41,8 @@ if (ran(osv) && Number(osv.packagesScanned) > 0) {
   hi.slice(0, 12).forEach((l) => console.log(`  ${l}`));
   // The staged sandbox holds the copy at its top and the tag lockfiles in .vet-lock/.
   for (const s of osv.sources || []) {
+    // A file outside the staged sandbox is none of the copy's or lock/'s files.
+    if (s.outside) continue;
     const p = String(s.path);
     const key = p.startsWith(".vet-lock/") ? `lock/${p.slice(".vet-lock/".length)}` : `copy/${p}`;
     sources[key] = Math.max(sources[key] || 0, Number(s.packages) || 0);

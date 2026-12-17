@@ -41,12 +41,18 @@ else RUNNER="$TOOLS/../../../cookbook/scripts/sandbox-run.mjs"; RUN=(node "$RUNN
 if [ "$MODE" = cmd ]; then
   [ -n "${START:-}" ] || { echo "SANDBOX: no result (no start command)"; exit 2; }
   [ -d "$V/copy" ] && [ -n "$(ls -A "$V/copy")" ] || { echo "SANDBOX: no result (nothing unpacked in $V/copy)"; exit 2; }
-  # .vet-lock/ is where the tag lockfiles go: a release that brings its own could pose as one.
-  [ ! -e "$V/copy/.vet-lock" ] || { echo "SANDBOX: no result (the release holds .vet-lock: vet it by hand)"; exit 2; }
 else
   [ -f "$V/lock/package-lock.json" ] || { echo "SANDBOX: no result (no lockfile in $V/lock)"; exit 2; }
 fi
 [ -f "$RUNNER" ] || { echo "SANDBOX: no result (no sandbox runner at $RUNNER)"; exit 2; }
+# .vet-lock is where the tag lockfiles go, and the probe skips that name at any depth: outside
+# code that brings its own, anywhere and in any form (folder, file, link), could pose as one.
+# What gets staged: the copy and lock/ (cmd), or lock/node_modules (npm).
+if [ "$MODE" = cmd ]; then OWN=("$V/copy" "$V/lock"); else OWN=("$V/lock/node_modules"); fi
+HAS=""; for d in "${OWN[@]}"; do [ -e "$d" ] && HAS="$HAS$(find "$d" -name .vet-lock -print -quit 2>/dev/null)"; done
+if [ -n "$HAS" ]; then
+  echo "SANDBOX: no result (the code to vet holds .vet-lock: vet it by hand)"; exit 2
+fi
 SB="$V/sandbox"
 rm -rf "$SB"; mkdir -p "$SB" "$V/out"
 rm -f "$V/out/spine-vet.json"
