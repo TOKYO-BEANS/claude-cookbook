@@ -91,12 +91,12 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
       } catch {
         cardState = {};
       }
-      try {
-        const pickCard = d.sessionCard ?? (await import("../skills/cookbook/scripts/guidance-lib.mjs")).sessionCard;
-        card = await pickCard({ provider, input, state: cardState, threadId, root: loadedRoot, home, now, sub: norm.sub });
-      } catch {
-        card = null;
-      }
+    }
+    try {
+      const pickCard = d.sessionCard ?? (await import("../skills/cookbook/scripts/guidance-lib.mjs")).sessionCard;
+      card = await pickCard({ provider, input, state: cardState, threadId, root: loadedRoot, home, now, sub: norm.sub });
+    } catch {
+      card = null;
     }
   }
   const context = [card?.text, r.context].filter(Boolean).join("\n\n");

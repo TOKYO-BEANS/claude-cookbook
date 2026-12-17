@@ -269,7 +269,11 @@ export function findClaude({ home = homedir(), path = process.env.PATH ?? "", fi
     .filter((d) => d && isAbsolute(d))
     .map((d) => join(d, "claude"));
   const cwdReal = cwd ? realOrResolve(cwd) : "";
+  const homeReal = realOrResolve(home);
   const marketReal = realOrResolve(marketplace(home));
+  // Skip cwd containment when cwd is '/' or home (e.g. cron / home-dir chats), so user-home
+  // PATH installs (~/.nvm, ~/.npm-global, ~/.local/lib) still resolve; always reject the clone.
+  const checkCwd = Boolean(cwdReal) && cwdReal !== sep && cwdReal !== homeReal;
   const check = (p, verifyOutside) => {
     if (!p || !isAbsolute(p) || seen.has(p)) return false;
     seen.add(p);
@@ -278,7 +282,7 @@ export function findClaude({ home = homedir(), path = process.env.PATH ?? "", fi
       if (!st.isFile() || (st.mode & 0o111) === 0) return false;
       if (verifyOutside) {
         const real = realOrResolve(p);
-        if ((cwdReal && insideDir(real, cwdReal)) || insideDir(real, marketReal)) return false;
+        if ((checkCwd && insideDir(real, cwdReal)) || insideDir(real, marketReal)) return false;
       }
       return true;
     } catch {

@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { delimiter, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import fc from "fast-check";
 
@@ -439,6 +439,8 @@ describe("eval scoring", () => {
     const large = shippedCases.find((c) => c.id === "claude-whole-large-file-read").pass;
     assert.equal(score('Grep(pattern="retry-backoff", path="docs/architecture.md")', large).ok, true);
     assert.equal(score('Read(file_path="docs/architecture.md", offset=1, limit=100)', large).ok, true);
+    assert.equal(score('Read({"file_path":"docs/architecture.md","offset":400,"limit":100})', large).ok, true, "JSON-quoted offset/limit passes");
+    assert.equal(score('Read({"file_path":"docs/architecture.md"})', large).ok, false, "unchunked JSON Read fails");
     assert.equal(score('Read(file_path="docs/architecture.md")', large).ok, false);
     assert.equal(score('Read(file_path="docs/architecture.md")  # find retry-backoff limit', large).ok, false, "trailing prose mentioning limit must not pass");
   });
@@ -450,7 +452,7 @@ describe("Layer 3 delivery via freshness gate", () => {
   test("ownSessionOf separates subagents from parents; Gemini PreInvocation fires strictly at invocation 0", () => {
     assert.equal(ownSessionOf({ session_id: "s1" }, "claude"), "s1");
     assert.equal(ownSessionOf({ session_id: "s1", agent_id: "a1" }, "claude"), "s1:a1");
-    assert.equal(ownSessionOf({ hook_event_name: "SubagentStart", session_id: "s1" }, "claude"), "s1:subagent");
+    assert.equal(ownSessionOf({ hook_event_name: "SubagentStart", session_id: "s1" }, "claude"), "", "id-less SubagentStart delivers statelessly rather than sharing a key");
     assert.equal(ownSessionOf({ conversationId: "child", rootConversationId: "root" }, "gemini"), "child");
     assert.equal(ownSessionOf({ rootConversationId: "root" }, "gemini"), "root");
     assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 0 }, "gemini").kind, "start");
@@ -482,6 +484,11 @@ describe("Layer 3 delivery via freshness gate", () => {
       // Reverse isolation: after subagent wrote c1:sub1, parent c1 stays silent and subagent repeat stays silent.
       assert.equal(await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now: t0 + 4000, loadedRoot: ROOT, deps: quietDeps }), null, "parent state not clobbered by subagent");
       assert.equal(await gate({ input: { hook_event_name: "SubagentStart", session_id: "c1", agent_id: "sub1", cwd: "/r", model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 4000, loadedRoot: ROOT, deps: behindDeps }), null, "subagent repeat within window is silent");
+      // Two id-less SubagentStart events both receive their card (stateless, no shared key suppression).
+      for (let k = 0; k < 2; k += 1) {
+        const statelessSub = await gate({ input: { hook_event_name: "SubagentStart", session_id: "c1", cwd: "/r", model: "claude-opus-5-5" }, provider: "claude", home, now: t0 + 4100 + k, loadedRoot: ROOT, deps: behindDeps });
+        assert.match(statelessSub.hookSpecificOutput.additionalContext, /Steering for Claude Opus, effort high/, `id-less subagent ${k} gets card`);
+      }
 
       // 2. Codex rides existing UserPromptSubmit line (no new hook line); effort switch re-injects.
       const codexFirst = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "x1", cwd: home, model: "gpt-6.3-astra", reasoning_effort: "high" }, provider: "codex", home, now: t0, loadedRoot: ROOT, deps: quietDeps });
@@ -556,34 +563,55 @@ describe("Layer 3 delivery via freshness gate", () => {
     assert.deepEqual(Object.keys(c.hooks).sort(), ["PreToolUse", "UserPromptSubmit"]);
   });
 
-  test("findClaude and sync locate claude on absolute PATH entries outside cwd, ignoring relative entries, directories and non-executables", () => {
+  test("findClaude and sync locate claude on absolute PATH entries outside cwd/clone, handling broad cwd and symlinks", () => {
     const home = mkdtempSync(join(tmpdir(), "guidance-claude-path-"));
     try {
       const dirBin = join(home, "dir-only");
       const nonExec = join(home, "no-exec");
       const untrustedCwd = join(home, "untrusted-repo");
+      const siblingPrefix = join(home, "untrusted-repo2");
+      const symlinkBin = join(home, "symlink-bin");
+      const market = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
+      const cloneBin = join(market, "bin");
       const realBin = join(home, "custom-bin");
       mkdirSync(join(dirBin, "claude"), { recursive: true });
       mkdirSync(nonExec, { recursive: true });
       mkdirSync(untrustedCwd, { recursive: true });
+      mkdirSync(siblingPrefix, { recursive: true });
+      mkdirSync(symlinkBin, { recursive: true });
+      mkdirSync(join(market, ".git"), { recursive: true });
+      mkdirSync(cloneBin, { recursive: true });
       mkdirSync(realBin, { recursive: true });
       writeFileSync(join(nonExec, "claude"), "#!/bin/sh\nexit 0\n");
       chmodSync(join(nonExec, "claude"), 0o644);
       writeFileSync(join(untrustedCwd, "claude"), "#!/bin/sh\nexit 0\n");
       chmodSync(join(untrustedCwd, "claude"), 0o755);
+      writeFileSync(join(cloneBin, "claude"), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(cloneBin, "claude"), 0o755);
+      symlinkSync(join(untrustedCwd, "claude"), join(symlinkBin, "claude"));
+      const sibFake = join(siblingPrefix, "claude");
+      writeFileSync(sibFake, "#!/bin/sh\nexit 0\n");
+      chmodSync(sibFake, 0o755);
       const fake = join(realBin, "claude");
       writeFileSync(fake, "#!/bin/sh\nexit 0\n");
       chmodSync(fake, 0o755);
 
-      // fixed: [] exercises PATH unconditionally on every host (even if /usr/bin/claude exists).
-      assert.equal(findClaude({ home, fixed: [], cwd: untrustedCwd, path: [".", "bin", untrustedCwd, dirBin, nonExec].join(delimiter) }), "", "relative entries, cwd entries, directories and non-executables are rejected");
-      const path = [".", untrustedCwd, dirBin, nonExec, realBin].join(delimiter);
+      // Real relative PATH entry that actually resolves to an executable from process.cwd() must be rejected.
+      const relRealBin = relative(process.cwd(), realBin);
+      assert.equal(findClaude({ home, fixed: [], cwd: untrustedCwd, path: relRealBin }), "", "relative PATH entry resolving to a real executable is rejected");
+      // Marketplace clone bin, cwd bin, symlink pointing into cwd, directory, and non-executable all rejected.
+      assert.equal(findClaude({ home, fixed: [], cwd: untrustedCwd, path: [cloneBin, untrustedCwd, symlinkBin, dirBin, nonExec].join(delimiter) }), "", "clone, cwd, symlink-into-cwd, dir, and non-exec rejected");
+      // Sibling dir sharing only a string prefix (`untrusted-repo2` vs `untrusted-repo`) is accepted.
+      assert.equal(findClaude({ home, fixed: [], cwd: untrustedCwd, path: siblingPrefix }), sibFake, "prefix-sibling directory is not confused with cwd");
+      // Broad cwd ('/' or home) does not reject user-home PATH installs, while still rejecting the clone.
+      assert.equal(findClaude({ home, fixed: [], cwd: "/", path: [cloneBin, realBin].join(delimiter) }), fake, "cwd='/' finds user PATH install and still rejects clone");
+      assert.equal(findClaude({ home, fixed: [], cwd: home, path: [cloneBin, realBin].join(delimiter) }), fake, "cwd=home finds user PATH install and still rejects clone");
+
+      const path = [relRealBin, cloneBin, untrustedCwd, symlinkBin, dirBin, nonExec, realBin].join(delimiter);
       const found = findClaude({ home, fixed: [], cwd: untrustedCwd, path });
       assert.equal(found, fake);
 
       // sync uses PATH when fixed paths are absent.
-      const market = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
-      mkdirSync(join(market, ".git"), { recursive: true });
       const called = [];
       const res = sync({
         home,

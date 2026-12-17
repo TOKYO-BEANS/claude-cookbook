@@ -350,13 +350,15 @@ export function shellTargets(command, cwd, home = homedir()) {
 }
 
 // Own conversation id for per-conversation state (e.g. steering cards), distinct for subagents
-// and delegates so a parent's injected card never suppresses a child's.
+// and delegates so a parent's injected card never suppresses a child's. Returns "" when a
+// SubagentStart event has no agent/subagent id (stateless delivery: avoids a shared key).
 export function ownSessionOf(input, provider) {
   if (!isObject(input)) return "";
   if (provider === "gemini") return str(input.conversationId) || str(input.rootConversationId);
   const sid = str(input.session_id);
   if (!sid) return "";
-  const aid = str(input.agent_id) || (str(input.hook_event_name) === "SubagentStart" ? str(input.subagent_id) || "subagent" : "");
+  const aid = str(input.agent_id) || str(input.subagent_id);
+  if (str(input.hook_event_name) === "SubagentStart" && !aid) return "";
   return aid ? `${sid}:${aid}` : sid;
 }
 

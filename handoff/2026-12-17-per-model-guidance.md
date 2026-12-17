@@ -93,6 +93,10 @@ Follow-up chat: "Cookbook: deliver per-model guidance cards at session start" (`
   - `rev_d81172ec827d` & `rev_eb6b9e285495` (tests): added symlink-safe `card-<hash>.json` test, `0o600` file-mode assertion, 7-day pruning test, Claude `SubagentStart` test, reverse parent-state isolation test, and delegate non-suppression test.
   - `rev_71ab2da0ad1f`, `rev_ce26a4e0429f`, `rev_6f34dd826c71` (cases): added `grep_search`/`find_by_name`/`rg` to `gemini-edit-stale-target`, removed probe backticks and accepted optional markdown wrapping in `ACTION: wait`/`NEXT: submit`, and tightened `claude-whole-large-file-read` so unchunked `Read(...) # find retry-backoff limit` fails.
   - `rev_67ec2ae24472` (recipe): updated `recipes/model-guidance.md` to list `postpone` and `waiting/confirming` beside `TEXT_RULES` phrases.
+- **Second follow-up review Change (fixes all 4 medium and 3 low AI review findings on `chg_95aebe617015`):**
+  - `rev_57d9912d9e98` (correctness), `rev_03d6541862da` & `rev_f1abca1d227a` (tests): `findClaude()` skips the `cwd` containment check when `cwd` is `/` or `home` (while still rejecting the marketplace clone), and tests cover `cwd='/'`, `cwd=home`, marketplace clone bin rejection, symlink-into-`cwd` rejection, prefix-sibling `untrusted-repo2` acceptance, and a real relative `PATH` entry resolving to an executable.
+  - `rev_d5b025b478ad` (cases): `claude-whole-large-file-read` accepts JSON-quoted tool arguments (`"offset": 400, "limit": 100`), with regression tests.
+  - `rev_a85f3a1fef88`, `rev_0e1836349415` & `rev_deedf2acfc47`: `SubagentStart` without `agent_id`/`subagent_id` delivers the card statelessly (`ownSessionOf` returns `""`, avoiding a shared `:subagent` key across sibling subagents); extended `hooks.json` `description` to disclose `SubagentStart` card delivery and `card-<hash>.json` 7-day state pruning.
 
 ## Verification
 
