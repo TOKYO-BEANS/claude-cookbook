@@ -509,9 +509,9 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
     latestRunStats: stats,
   });
   const completedRun = (id, endMs, prov = "antigravity") => ({ runId: id, ordinal: 1, providerInstanceId: prov, status: "completed", requestedAt: iso(endMs - 600_000), completedAt: iso(endMs) });
-  const runMain = async ({ snapshot, budget, stateDir, nowMs, apply }) => {
+  const runMain = async ({ snapshot, budget, stateDir, nowMs, apply, args = [] }) => {
     const lines = [];
-    await main(["--json", "--state-dir", stateDir, "--db", "/nonexistent.sqlite"], {
+    await main(["--json", "--state-dir", stateDir, "--db", "/nonexistent.sqlite", ...args], {
       home: stateDir,
       nowMs,
       scriptsDir: "/nonexistent",
@@ -624,13 +624,79 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
     assert.notEqual(tick.actions[0].target.providerInstanceId, "claudeAgent");
   });
 
-  test("a sweep move the continuation cap made configure-only is followed by the owed send next tick (rev_f1cf24ee2659)", () => {
-    // Tick 1: cap of 0 continuations: the sweep only reconfigures.
-    const t1 = core.planTick({ snapshot: snap({ runs: [completedRun("r1", T0 - 60_000)], stats: notice }), budget: drainedBudget(), state: emptyState(), nowMs: T0, maxPerTick: 0 });
-    assert.deepEqual(t1.actions.map((a) => a.kind), ["configure"]);
-    // The watcher records that move for turn r1; next tick the thread is on Claude and gets its continuation.
-    const t2 = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: notice }), budget: drainedBudget(), state: movedState(null), nowMs: T0 + 30_000 });
-    assert.deepEqual(t2.actions.map((a) => [a.kind, a.source]), [["send", "owed"]]);
+  test("a sweep move the continuation cap made configure-only gets its owed send next tick, end to end (rev_f1cf24ee2659, rev_de49c71e742e)", async (t) => {
+    const dir = tmpState(t);
+    const T2 = "mcp:review-fix-2";
+    const both = (provider) => {
+      const sel = provider === "claudeAgent" ? { instanceId: "claudeAgent", model: DEFAULT_MODELS.opus.model, options: [{ id: "effort", value: "high" }] } : gem;
+      const th2 = thread({ threadId: T2, worktreePath: "/srv/wt-2", providerInstanceId: provider, modelSelection: sel });
+      const base = snap({ runs: [completedRun("r1", T0 - 60_000)], stats: notice });
+      return {
+        ...base,
+        threads: [base.threads[0], th2],
+        runsByThread: new Map([[TID, [completedRun("r1", T0 - 60_000)]], [T2, [completedRun("r2", T0 - 60_000)]]]),
+        firstMsgByThread: new Map([[TID, "Repository: TOKYO-BEANS/sample-app"], [T2, "Repository: TOKYO-BEANS/sample-app"]]),
+        latestRunStats: new Map([[TID, notice.get(TID)], [T2, notice.get(TID)]]),
+      };
+    };
+    const calls = [];
+    const apply = (arg) => (calls.push(arg), { ok: true, step: arg.prompt ? "sent" : "configured" });
+    // Tick 1, cap of 1 continuation: TID continues, T2 is only reconfigured.
+    const out1 = await runMain({ snapshot: both("antigravity"), budget: drainedBudget(), stateDir: dir, nowMs: T0, apply, args: ["--max-per-tick", "1"] });
+    assert.deepEqual(out1.actions.map((a) => [a.threadId, a.kind, a.status]), [[TID, "continue", "switched"], [T2, "configure", "moved"]]);
+    // Tick 2 on the saved state: T2 now on Claude gets its continuation; TID gets nothing more.
+    const moved = both("claudeAgent");
+    moved.threads[0] = { ...moved.threads[0], providerInstanceId: "claudeAgent", modelSelection: moved.threads[1].modelSelection };
+    const out2 = await runMain({ snapshot: moved, budget: drainedBudget(), stateDir: dir, nowMs: T0 + 30_000, apply, args: ["--max-per-tick", "1"] });
+    assert.deepEqual(out2.actions.map((a) => [a.threadId, a.kind, a.status]), [[T2, "send", "resent"]]);
+    const st = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    assert.equal(st.threads[T2].events.at(-1).kind, "continue", "the owed send uses a window slot (rev_672ef3f1ea86)");
+    const out3 = await runMain({ snapshot: moved, budget: drainedBudget(), stateDir: dir, nowMs: T0 + 60_000, apply });
+    assert.equal(out3.actions.length, 0);
+  });
+
+  test("owed send skipped when the owner moved the thread again after the watcher (rev_912a4c476a47, rev_a37b17426f47)", () => {
+    const onCodex = thread({ providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: DEFAULT_MODELS.codex.model, options: [{ id: "reasoningEffort", value: "high" }] } });
+    const tick = core.planTick({ snapshot: snap({ th: onCodex, runs: [completedRun("r1", T0 - 60_000)], stats: notice }), budget: budgetFor({ gemini: "drained" }, DEFAULT_MODELS), state: movedState(), nowMs: T0 });
+    assert.equal(tick.actions.length, 0);
+    assert.equal(tick.skipped.find((x) => x.threadId === TID)?.code, "owed_send_owner_moved");
+  });
+
+  test("the sweep never continues a drain turn the watcher did not own (rev_ad7401cddbe9)", () => {
+    // Owner moved the thread to Claude by hand days after an empty Gemini turn; now Claude runs low.
+    const old = completedRun("r1", T0 - 3 * 86_400_000);
+    const empty = new Map([[TID, { assistantCount: 0, quotaNotice: false, durationMs: 1000 }]]);
+    const args = { repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: { ...budgetFor({}, DEFAULT_MODELS), claudeNear: true }, nowMs: T0 };
+    const ownerMoved = core.planTick({ ...args, snapshot: snap({ th: onClaudeThread(), runs: [old], stats: empty }), state: emptyState() });
+    assert.deepEqual(ownerMoved.actions.map((a) => a.kind), ["configure"]);
+    // The same turn, recent and moved by the watcher: continued.
+    const ours = core.planTick({ ...args, snapshot: snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: empty }), state: movedState() });
+    assert.deepEqual(ours.actions.map((a) => a.kind), ["continue"]);
+  });
+
+  test("state saved by the previous watcher (with a pendingSend entry) still gets its continuation once (rev_e344d3cb8586)", async (t) => {
+    const dir = tmpState(t);
+    mkdirSync(dir, { recursive: true });
+    const legacy = {
+      version: 1,
+      handledRuns: { r1: { status: "error", atMs: T0 - 30_000, attempts: 1, step: "send", error: "t3 thread send failed (exit 1): busy" } },
+      threads: { [TID]: {
+        events: [{ atMs: T0 - 30_000, runId: "r1", kind: "configure", fromProvider: "antigravity", toProvider: "claudeAgent", toModel: DEFAULT_MODELS.opus.model }],
+        pendingSend: { runId: "r1", prompt: "old prompt", atMs: T0 - 30_000, attempts: 1, toProvider: "claudeAgent", target: DEFAULT_MODELS.opus },
+      } },
+      providerLimits: {},
+    };
+    writeFileSync(join(dir, "state.json"), JSON.stringify(legacy));
+    const sent = [];
+    const apply = (arg) => (sent.push(arg), { ok: true, step: "sent" });
+    const snapshot = snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)], stats: notice });
+    const out = await runMain({ snapshot, budget: drainedBudget(), stateDir: dir, nowMs: T0, apply });
+    assert.deepEqual(out.actions.map((a) => [a.kind, a.status]), [["send", "resent"]]);
+    const st = JSON.parse(readFileSync(join(dir, "state.json"), "utf8"));
+    assert.equal(st.threads[TID].pendingSend, undefined);
+    assert.equal(st.handledRuns.r1.status, "switched");
+    await runMain({ snapshot, budget: drainedBudget(), stateDir: dir, nowMs: T0 + 30_000, apply });
+    assert.equal(sent.length, 1, "sent exactly once");
   });
 
   test("a moved thread whose new turn failed on its new pool is failed over with a continuation (rev_1827d8e8ea56)", () => {

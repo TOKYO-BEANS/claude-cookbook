@@ -526,6 +526,7 @@ export async function main(args, opts = {}) {
     };
     if (applied.ok && act.kind === "send") {
       if (act.runId) state.handledRuns[act.runId] = { ...(state.handledRuns[act.runId] ?? {}), status: "switched", atMs: nowMs };
+      addEvent("continue"); // counts toward the 2-continuations/4 h window like any other continuation
       writeLog("send");
       results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, to: chosen, status: "resent", why: act.why });
     } else if (applied.ok) {
