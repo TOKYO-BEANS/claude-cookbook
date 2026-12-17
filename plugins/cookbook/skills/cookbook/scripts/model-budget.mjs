@@ -28,6 +28,7 @@ export const RULES = Object.freeze({
   expiryHours: 12, // a reset this close to its end is redeemed at expiryFloor
   expiryFloor: 50,
   stopAt: 99, // % used: nothing runs
+  peerNearAt: 95, // % used of a Gemini or Codex window: no new work starts there, and the watcher moves threads off it before it runs dry
   cacheMs: 10 * 60000, // a signed reading serves every session for this long
   retryMs: 10 * 60000, // pause after a failed read: with the line above, one read per ten minutes at most
   staleMs: 60 * 60000, // with no fresh signed reading, one younger than this stands in
@@ -173,6 +174,13 @@ function peerStatus(usage, now, target, name) {
   // Never assume capacity when either quota window (5-hour or weekly) is missing.
   if (usage.session === null || usage.week === null) {
     return { available: null, drained: null, why: `${name} usage incomplete`, wait: null, target };
+  }
+  // Nearly spent (owner 17 Dec 2026, "switch before the usage runs out"): no room for new work; not yet drained.
+  const nearWeek = usage.week.used >= RULES.peerNearAt && (usage.week.resetsAt === null || usage.week.resetsAt > now);
+  const nearSession = usage.session.used >= RULES.peerNearAt && (usage.session.resetsAt === null || usage.session.resetsAt > now);
+  if (nearWeek || nearSession) {
+    const why = nearWeek ? `${name} weekly limit is nearly spent` : `${name} 5-hour limit is nearly spent`;
+    return { available: false, drained: false, near: true, why, wait: null, target: null };
   }
   return { available: true, drained: false, why: `${name} has capacity`, wait: null, target };
 }

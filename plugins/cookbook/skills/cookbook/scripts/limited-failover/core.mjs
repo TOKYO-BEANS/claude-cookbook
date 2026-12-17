@@ -3,13 +3,17 @@
 
 import { isAbsolute } from "node:path";
 
-export const MIN_FAILED_AGE_MS = 15_000;
+export const MIN_FAILED_AGE_MS = 5_000;
 export const MAX_FAILOVERS_PER_WINDOW = 2;
 export const FAILOVER_WINDOW_MS = 4 * 3_600_000;
 export const PROVIDER_COOLDOWN_MS = 30 * 60_000;
 export const MAX_FAILOVERS_PER_TICK = 5;
 export const MAX_CLI_ATTEMPTS_PER_RUN = 2;
 export const STATE_RETENTION_MS = 14 * 86_400_000;
+// Proactive drain sweep (owner 17 Dec 2026: "fix this long term", switch before the usage runs out).
+export const NEAR_DRAIN_PCT = 95;
+export const MAX_CONFIGURES_PER_TICK = 20;
+export const EMPTY_RUN_MAX_MS = 60_000;
 
 export const SAFE_THREAD_ID_RE = /^[A-Za-z0-9][A-Za-z0-9:._-]{3,199}$/;
 export const SAFE_OPTION_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
@@ -47,7 +51,9 @@ const NO_CODEX_PATTERNS = [
 
 const NON_LIMIT_ERROR_CLASSES = new Set(["permission_error", "provider_error", "transport_error", "auth_error", "cancelled", "interrupted"]);
 const USAGE_LIMIT_CODES = new Set(["usagelimitexceeded", "usage_limit_exceeded", "rate_limit_exceeded", "quota_exceeded", "insufficient_quota"]);
-const USAGE_LIMIT_MSG_RE = /\b(?:usage limit reached|out of credits|quota exceeded|usage limit exceeded|weekly limit.*(?:reached|exhausted|spent)|5-hour limit.*(?:reached|exhausted|spent)|hit your usage limit)\b/i;
+const USAGE_LIMIT_MSG_RE = /\b(?:usage limit reached|out of credits|quota exceeded|usage limit exceeded|weekly limit.*(?:reached|exhausted|spent)|5-hour limit.*(?:reached|exhausted|spent)|hit your usage limit|individual quota reached|quota for this period)\b/i;
+// Antigravity's mid-turn drain notice: an assistant message, while the turn keeps running (17 Dec 2026 replay).
+export const QUOTA_NOTICE_RE = /\b(?:individual quota reached|usage limit reached|hit your usage limit|out of credits|quota for this period)\b/i;
 
 export const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 export const cleanInline = (v, max = 120) => String(v ?? "").replace(/[\u0000-\u001F\u007F-\u009F\r\n]+/g, " ").trim().slice(0, max);
@@ -210,10 +216,11 @@ export function pickFailoverTarget({ failedProvider, fit = "standard", scope, bu
   const excluded = new Set(excludedProviders);
   if (failedProvider) excluded.add(failedProvider);
   const models = isObj(budget?.models) ? budget.models : {};
-  const claudeAvail = budget?.claude?.available === true && budget?.held !== true && !budget?.redeem;
+  // A target must have room in every window (owner 17 Dec 2026): never switch into a drained or nearly spent pool.
+  const claudeAvail = budget?.claude?.available === true && budget?.held !== true && !budget?.redeem && budget?.claudeNear !== true;
   const fableAvail = claudeAvail && budget?.fable?.available === true;
-  const geminiAvail = budget?.gemini?.available === true;
-  const codexAvail = budget?.codex?.available === true;
+  const geminiAvail = budget?.gemini?.available === true && budget?.gemini?.near !== true;
+  const codexAvail = budget?.codex?.available === true && budget?.codex?.near !== true;
 
   const candidateFor = (prov) => {
     if (excluded.has(prov)) return null;
@@ -320,6 +327,20 @@ export function planFailovers({
     }
   }
 
+  // Any recent limit failure marks its pool, even when a later queued run hides it (17 Dec 2026 replay).
+  for (const thread of threads) {
+    for (const r of runsByThread.get(thread.threadId ?? thread.id) ?? []) {
+      if (r.status !== "failed") continue;
+      const f = detectUsageLimitFailure({ ...thread, activeRunId: null, pendingRequestCount: 0, settledAt: null, pinnedAt: null, snoozedUntil: null, parentThreadId: null }, r, itemsByRun.get(r.runId ?? r.id) ?? [], { nowMs, minAgeMs: 0 });
+      if (!f) continue;
+      const untilMs = f.resetAtMs ?? (f.completedAtMs !== null ? f.completedAtMs + providerCooldownMs : null);
+      if (untilMs === null || untilMs <= nowMs) continue;
+      if (!observedProviderLimits[f.failedProvider] || untilMs > (observedProviderLimits[f.failedProvider].untilMs ?? 0)) {
+        observedProviderLimits[f.failedProvider] = { untilMs, seenAtMs: nowMs };
+      }
+    }
+  }
+
   const detected = [];
   for (const thread of threads) {
     const threadId = thread.threadId ?? thread.id;
@@ -348,7 +369,8 @@ export function planFailovers({
       skipped.push({ threadId, runId, failedProvider, code: "already_handled", why: `run ${runId} already handled (${prevRun.status})` });
       continue;
     }
-    const recentEvents = (Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs);
+    // Configure-only moves (drain sweep) do not count toward the cap: they send nothing and cannot loop a turn.
+    const recentEvents = (Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs && ev.kind !== "configure");
     if (recentEvents.length >= maxPerWindow) {
       skipped.push({ threadId, runId, failedProvider, code: "max_failovers_reached", why: `thread already failed over ${recentEvents.length}/${maxPerWindow} times within ${Math.round(windowMs / 3_600_000)}h` });
       continue;
@@ -356,7 +378,10 @@ export function planFailovers({
 
     const excludedProviders = new Set(globalExcluded);
     excludedProviders.add(failedProvider);
-    for (const ev of recentEvents) if (ev.fromProvider) excludedProviders.add(ev.fromProvider);
+    // Never back to a provider this thread left in the window, whichever kind of move it was.
+    for (const ev of Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events : []) {
+      if (typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs && ev.fromProvider) excludedProviders.add(ev.fromProvider);
+    }
     for (const r of runs) {
       if (r.status !== "failed") continue;
       const f = detectUsageLimitFailure({ ...thread, activeRunId: null, pendingRequestCount: 0, settledAt: null }, r, itemsByRun.get(r.runId ?? r.id) ?? [], { nowMs, minAgeMs: 0 });
@@ -402,4 +427,163 @@ export function planFailovers({
   }
 
   return { actions, skipped, observedProviderLimits };
+}
+
+// Which pools are drained or nearly spent now: model-budget's readings plus limits the watcher saw itself.
+export function poolPressure(budget, observedProviderLimits = {}, nowMs = Date.now()) {
+  const peer = (st) => ({ near: st?.drained === true || st?.near === true, drained: st?.drained === true, resetAtMs: typeof st?.wait?.until === "number" ? st.wait.until : null, why: st?.why ?? null });
+  const pools = {
+    claudeAgent: { near: budget?.claudeNear === true, drained: budget?.claudeNear === true && budget?.claude?.available !== true, resetAtMs: null, why: budget?.claudeNear === true ? "Claude limit is nearly spent" : null },
+    antigravity: peer(budget?.gemini),
+    codex: peer(budget?.codex),
+  };
+  for (const [prov, info] of Object.entries(observedProviderLimits ?? {})) {
+    if (!pools[prov]) continue;
+    const untilMs = typeof info?.untilMs === "number" ? info.untilMs : null;
+    if (untilMs !== null && untilMs <= nowMs) continue;
+    pools[prov] = { near: true, drained: true, resetAtMs: untilMs ?? pools[prov].resetAtMs, why: `${prov} hit its usage limit in a recent turn` };
+  }
+  return pools;
+}
+
+const optionsObject = (ms) =>
+  Array.isArray(ms?.options)
+    ? Object.fromEntries(ms.options.filter((o) => isObj(o) && typeof o.id === "string").map((o) => [o.id, o.value]))
+    : isObj(ms?.options)
+      ? { ...ms.options }
+      : {};
+
+// Proactive sweep: every unsettled top-level thread whose provider is drained or nearly spent moves to a
+// provider with room before its next turn. Idle threads switch in place; a turn that ended on the drained
+// pool (quota notice, or an empty turn that lost its message) also gets a continuation. A thread mid-turn
+// cannot be switched from outside T3 Code (CLI refuses: "has an active turn"), so it is reported and moved
+// the moment its turn ends. Pinned and snoozed threads are only reconfigured, never messaged.
+export function planDrainSweep({
+  threads = [],
+  projectsById = new Map(),
+  runsByThread = new Map(),
+  latestRunStats = new Map(),
+  firstMsgByThread = new Map(),
+  repoByCheckout = new Map(),
+  budget,
+  pools,
+  state = emptyState(),
+  nowMs = Date.now(),
+  onlyThreadId = null,
+  skipThreadIds = new Set(),
+  excludedProviders = new Set(),
+  maxPerWindow = MAX_FAILOVERS_PER_WINDOW,
+  windowMs = FAILOVER_WINDOW_MS,
+  maxConfigures = MAX_CONFIGURES_PER_TICK,
+  maxContinues = MAX_FAILOVERS_PER_TICK,
+}) {
+  const threadState = isObj(state?.threads) ? state.threads : {};
+  const actions = [];
+  const skipped = [];
+  let configures = 0;
+  let continues = 0;
+  for (const thread of threads) {
+    const threadId = thread.threadId ?? thread.id;
+    if (onlyThreadId && threadId !== onlyThreadId) continue;
+    if (typeof threadId !== "string" || !SAFE_THREAD_ID_RE.test(threadId) || skipThreadIds.has(threadId)) continue;
+    if (thread.deletedAt || thread.archivedAt || thread.settledAt || thread.parentThreadId) continue;
+    const prov = normalizeProvider(thread.providerInstanceId ?? thread.modelSelection?.instanceId);
+    const pool = prov ? pools?.[prov] : null;
+    if (!pool?.near) continue;
+    const snoozedUntilMs = parseIsoMs(thread.snoozedUntil);
+    const snoozed = snoozedUntilMs !== null && snoozedUntilMs > nowMs;
+    if (snoozed && pool.resetAtMs !== null && snoozedUntilMs >= pool.resetAtMs) {
+      skipped.push({ threadId, provider: prov, code: "snoozed_past_reset", why: "snoozed until after this pool resets" });
+      continue;
+    }
+    const runs = runsByThread.get(threadId) ?? [];
+    const latest = runs[runs.length - 1] ?? null;
+    if (thread.activeRunId || (latest && BUSY_RUN_STATUSES.has(latest.status)) || (thread.pendingRequestCount ?? 0) > 0) {
+      skipped.push({ threadId, provider: prov, code: "busy_on_drained", why: `${pool.why ?? prov}; mid-turn, moves when this turn ends (T3 Code cannot switch a running thread from outside)` });
+      continue;
+    }
+    // Failed turns the reactive planner saw are in skipThreadIds; any other failed turn (pinned, or not a limit error) is only reconfigured.
+
+    const project = projectsById.get(thread.projectId) ?? null;
+    const checkoutDir = thread.worktreePath || project?.workspaceRoot || null;
+    const repoSlug =
+      parseTokyoBeansRepo(project?.repoSlug) ??
+      parseTokyoBeansRepo(checkoutDir ? repoByCheckout.get(checkoutDir) : null) ??
+      parseTokyoBeansRepo(project?.workspaceRoot ? repoByCheckout.get(project.workspaceRoot) : null);
+    const firstUserMessage = firstMsgByThread.get(threadId) ?? "";
+    const scope = classifyThreadScope({ repoSlug, workspaceRoot: project?.workspaceRoot ?? null, worktreePath: thread.worktreePath ?? null, title: thread.title ?? "", firstUserMessage });
+    const ms = thread.modelSelection ?? null;
+    const fromModel = typeof ms?.model === "string" ? ms.model : thread.model ?? null;
+    const fit = inferThreadFit({ firstUserMessage, failedProvider: prov, failedModel: fromModel });
+    const excl = new Set(excludedProviders);
+    for (const [p, info] of Object.entries(pools ?? {})) if (info?.near) excl.add(p);
+    const pick = pickFailoverTarget({ failedProvider: prov, fit, scope, budget, excludedProviders: excl });
+    if (!pick.target) {
+      skipped.push({ threadId, provider: prov, repoSlug: scope.repoSlug, code: "no_eligible_target", why: `${pool.why ?? prov}; ${pick.why}` });
+      continue;
+    }
+    const stats = latestRunStats.get(threadId) ?? null;
+    const endedOnDrain =
+      !!latest && latest.status === "completed" && normalizeProvider(latest.providerInstanceId ?? latest.provider) === prov &&
+      (stats?.quotaNotice === true || (stats?.assistantCount === 0 && typeof stats?.durationMs === "number" && stats.durationMs <= EMPTY_RUN_MAX_MS));
+    let kind = endedOnDrain && !snoozed && !thread.pinnedAt ? "continue" : "configure";
+    if (kind === "continue") {
+      const recent = (Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs && ev.kind !== "configure");
+      if (recent.length >= maxPerWindow || continues >= maxContinues) kind = "configure";
+      if (latest && state?.handledRuns?.[latest.runId ?? latest.id]?.status === "switched") kind = "configure";
+    }
+    if (kind === "configure" && configures >= maxConfigures) {
+      skipped.push({ threadId, provider: prov, code: "tick_cap_reached", why: `deferred: max ${maxConfigures} moves per tick` });
+      continue;
+    }
+    if (kind === "continue") continues++;
+    else configures++;
+    const from = { providerInstanceId: thread.providerInstanceId ?? ms?.instanceId ?? prov, model: fromModel, options: optionsObject(ms) };
+    const why = `${pool.why ?? `${prov} is nearly spent`}; move to ${pick.target.label ?? pick.target.model} before the next turn (${scope.why})`;
+    actions.push({
+      kind,
+      threadId,
+      title: thread.title ?? "",
+      runId: latest?.runId ?? latest?.id ?? null,
+      failedProvider: prov,
+      failedModel: fromModel,
+      from,
+      resetAt: pool.resetAtMs !== null ? new Date(pool.resetAtMs).toISOString() : null,
+      fit,
+      scope,
+      target: pick.target,
+      alternatives: pick.alternatives,
+      why,
+      prompt: kind === "continue" ? buildContinuationPrompt({ failedProvider: prov, failedModel: fromModel, target: pick.target, repoSlug: scope.repoSlug, resetAt: pool.resetAtMs !== null ? new Date(pool.resetAtMs).toISOString() : null }) : null,
+      undoCmd: buildUndoCommand({ threadId, from }),
+    });
+  }
+  return { actions, skipped };
+}
+
+// One watcher tick, pure: the reactive plan for failed turns, then the proactive drain sweep.
+export function planTick({ snapshot, repoByCheckout = new Map(), budget, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, minAgeMs = MIN_FAILED_AGE_MS, maxPerTick = MAX_FAILOVERS_PER_TICK }) {
+  const plan = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
+  const providerLimits = { ...(isObj(state?.providerLimits) ? state.providerLimits : {}), ...plan.observedProviderLimits };
+  const pools = poolPressure(budget, providerLimits, nowMs);
+  const sweep = planDrainSweep({
+    ...snapshot,
+    latestRunStats: snapshot.latestRunStats ?? new Map(),
+    repoByCheckout,
+    budget,
+    pools,
+    state,
+    nowMs,
+    onlyThreadId,
+    skipThreadIds: new Set([...plan.actions, ...plan.skipped].map((a) => a.threadId)),
+    excludedProviders: new Set(Object.keys(plan.observedProviderLimits)),
+    maxContinues: maxPerTick,
+  });
+  return {
+    actions: [...plan.actions.map((a) => ({ ...a, kind: "continue", source: "reactive" })), ...sweep.actions.map((a) => ({ ...a, source: "sweep" }))],
+    skipped: [...plan.skipped, ...sweep.skipped],
+    observedProviderLimits: plan.observedProviderLimits,
+    providerLimits,
+    pools,
+  };
 }

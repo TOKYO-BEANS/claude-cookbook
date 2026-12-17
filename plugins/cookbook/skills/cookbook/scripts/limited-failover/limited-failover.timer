@@ -1,10 +1,10 @@
 [Unit]
-Description=Check for usage-limited T3 Code threads every minute
+Description=Move T3 Code threads off drained or nearly spent model pools every 30 seconds
 
 [Timer]
-OnBootSec=1min
-OnUnitActiveSec=1min
-AccuracySec=10s
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
 
 [Install]
 WantedBy=timers.target

@@ -52,8 +52,10 @@ import {
   classifyThreadScope,
   detectUsageLimitFailure,
   emptyState,
+  isAllowedFlagshipTarget,
   pickFailoverTarget,
   planFailovers,
+  planTick,
 } from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/core.mjs";
 
 const BANNED_MODEL_RE = /\b(?:haiku|sonnet|flash|lite|carbon|hydrogen|sol|terra|luna|mini|nano)\b/i;
@@ -1038,6 +1040,119 @@ describe("fast-check property invariants", () => {
 
     for (const [branch, count] of Object.entries(cov)) {
       assert.ok(count > 0, `limited-failover property branch "${branch}" had 0 hits`);
+    }
+  });
+
+  test("12. limited-failover drain sweep: never stuck on a drained pool, never into one, never below flagship-high or out of scope", () => {
+    const cov = { moved: 0, continued: 0, midTurn: 0, waited: 0, outOfScopeClaude: 0, pinnedConfigureOnly: 0 };
+    const PROVS = ["claudeAgent", "antigravity", "codex"];
+    const arb = fc.record({
+      provider: fc.constantFrom(...PROVS),
+      pools: fc.record({ claudeAgent: fc.constantFrom("ok", "near"), antigravity: fc.constantFrom("ok", "near", "drained"), codex: fc.constantFrom("ok", "near", "drained") }),
+      state: fc.constantFrom("idle", "running", "failedLimit", "emptyRun", "quotaNotice"),
+      repo: fc.constantFrom("TOKYO-BEANS/example-app", "TOKYO-BEANS/Stack-Atlas", "external/third-party", ""),
+      claudeOnlyText: fc.boolean(),
+      noCodexText: fc.boolean(),
+      pinned: fc.boolean(),
+      fit: fc.constantFrom("standard", "hard", "neon", "astra"),
+    });
+    const modelFor = { claudeAgent: DEFAULT_MODELS.opus, antigravity: DEFAULT_MODELS.gemini, codex: DEFAULT_MODELS.codex };
+    const peer = (st, t) => (st === "ok" ? { available: true, drained: false, target: t } : st === "near" ? { available: false, drained: false, near: true, target: null } : { available: false, drained: true, wait: { until: BASE_NOW + 2 * HOUR }, target: null });
+
+    fc.assert(
+      fc.property(arb, (x) => {
+        const msg = [x.repo ? `Repository: ${x.repo}` : "", `Fit: ${x.fit} -> model`, x.claudeOnlyText ? "--claude-only security audit" : "", x.noCodexText ? "--no-codex pinned-vet.sh" : ""].filter(Boolean).join("\n");
+        const sel = modelFor[x.provider];
+        const thread = {
+          threadId: "mcp:prop-sweep-1",
+          projectId: "proj-1",
+          title: "Prop sweep thread",
+          providerInstanceId: x.provider,
+          modelSelection: { instanceId: x.provider, model: sel.model, options: Object.entries(sel.options).map(([id, value]) => ({ id, value })) },
+          worktreePath: "/home/agent/.t3/worktrees/example/wt-1",
+          pinnedAt: x.pinned ? new Date(BASE_NOW - HOUR).toISOString() : null,
+          activeRunId: x.state === "running" ? "run:prop:2" : null,
+          pendingRequestCount: 0,
+        };
+        const runs = [{ runId: "run:prop:1", ordinal: 1, providerInstanceId: x.provider, status: "completed", requestedAt: new Date(BASE_NOW - 2 * HOUR).toISOString(), completedAt: new Date(BASE_NOW - HOUR).toISOString() }];
+        const itemsByRun = new Map();
+        const latestRunStats = new Map();
+        if (x.state === "running") runs.push({ runId: "run:prop:2", ordinal: 2, providerInstanceId: x.provider, status: "running", requestedAt: new Date(BASE_NOW - 60_000).toISOString() });
+        if (x.state === "failedLimit") {
+          runs.push({ runId: "run:prop:2", ordinal: 2, providerInstanceId: x.provider, status: "failed", requestedAt: new Date(BASE_NOW - 120_000).toISOString(), completedAt: new Date(BASE_NOW - 60_000).toISOString() });
+          itemsByRun.set("run:prop:2", [{ type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded", resetAt: new Date(BASE_NOW + 2 * HOUR).toISOString() } }]);
+        }
+        if (x.state === "emptyRun" || x.state === "quotaNotice") {
+          runs.push({ runId: "run:prop:2", ordinal: 2, providerInstanceId: x.provider, status: "completed", requestedAt: new Date(BASE_NOW - 30_000).toISOString(), completedAt: new Date(BASE_NOW - 29_000).toISOString() });
+          latestRunStats.set(thread.threadId, x.state === "emptyRun" ? { assistantCount: 0, quotaNotice: false, durationMs: 1000 } : { assistantCount: 2, quotaNotice: true, durationMs: 600_000 });
+        }
+        const budget = {
+          held: false,
+          redeem: null,
+          claudeNear: x.pools.claudeAgent === "near",
+          claude: { available: true, target: DEFAULT_MODELS.opus },
+          fable: { available: true, target: DEFAULT_MODELS.fable },
+          gemini: peer(x.pools.antigravity, DEFAULT_MODELS.gemini),
+          codex: peer(x.pools.codex, DEFAULT_MODELS.codex),
+          models: DEFAULT_MODELS,
+        };
+        const snapshot = {
+          threads: [thread],
+          projectsById: new Map([["proj-1", { projectId: "proj-1", workspaceRoot: "/home/agent/work/example", repoSlug: x.repo || null }]]),
+          runsByThread: new Map([[thread.threadId, runs]]),
+          itemsByRun,
+          firstMsgByThread: new Map([[thread.threadId, msg]]),
+          latestRunStats,
+        };
+        const tick = planTick({ snapshot, budget, state: emptyState(), nowMs: BASE_NOW, minAgeMs: 0 });
+        const scope = classifyThreadScope({ repoSlug: x.repo || null, worktreePath: thread.worktreePath, title: thread.title, firstUserMessage: msg });
+        const pressured = (p) => tick.pools[p]?.near === true;
+
+        for (const a of tick.actions) {
+          assert.ok(isAllowedFlagshipTarget(a.target), "never below flagship-high");
+          assert.doesNotMatch(a.target.model, BANNED_MODEL_RE);
+          assert.notEqual(a.target.providerInstanceId, x.provider);
+          assert.equal(pressured(a.target.providerInstanceId), false, "never switch into a drained or nearly spent pool");
+          if (!scope.allowGemini && !scope.allowCodex) {
+            assert.equal(a.target.providerInstanceId, "claudeAgent");
+            cov.outOfScopeClaude += 1;
+          }
+          if (scope.noCodex) assert.notEqual(a.target.providerInstanceId, "codex");
+          if (x.pinned && a.source === "sweep") {
+            assert.equal(a.kind, "configure", "pinned threads are never messaged by the sweep");
+            cov.pinnedConfigureOnly += 1;
+          }
+        }
+
+        if (x.state === "running") {
+          assert.equal(tick.actions.length, 0, "a running turn is never switched from outside");
+          if (pressured(x.provider)) {
+            assert.equal(tick.skipped[0]?.code, "busy_on_drained");
+            cov.midTurn += 1;
+          }
+          return;
+        }
+        // Never stuck: an idle thread on a pressured pool moves whenever some eligible pool has room.
+        const roomFor = (p) =>
+          p !== x.provider && !pressured(p) && (p === "claudeAgent" || (p === "antigravity" && scope.allowGemini) || (p === "codex" && scope.allowCodex));
+        const anyRoom = PROVS.some(roomFor);
+        if (pressured(x.provider)) {
+          if (anyRoom) {
+            assert.equal(tick.actions.length, 1, `idle thread on a pressured pool must move (${JSON.stringify(x)})`);
+            if (tick.actions[0].kind === "continue") cov.continued += 1;
+            else cov.moved += 1;
+          } else {
+            assert.equal(tick.actions.length, 0);
+            assert.ok(tick.skipped.some((s) => s.code === "no_eligible_target"), "no pool with room: waits with a reason");
+            cov.waited += 1;
+          }
+        }
+      }),
+      { seed: 2026121702, numRuns: 1500 },
+    );
+
+    for (const [branch, count] of Object.entries(cov)) {
+      assert.ok(count > 0, `drain-sweep property branch "${branch}" had 0 hits`);
     }
   });
 });

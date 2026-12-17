@@ -33,6 +33,8 @@ import {
   BUSY_RUN_STATUSES,
   MAX_FAILOVERS_PER_TICK,
   MIN_FAILED_AGE_MS,
+  NEAR_DRAIN_PCT,
+  QUOTA_NOTICE_RE,
   PROVIDER_COOLDOWN_MS,
   SAFE_OPTION_KEY_RE,
   SAFE_OPTION_VAL_RE,
@@ -42,9 +44,11 @@ import {
   emptyState,
   isAllowedFlagshipTarget,
   isObj,
+  normalizeProvider,
   parseIsoMs,
   parseTokyoBeansRepo,
-  planFailovers,
+  planTick,
+  poolPressure,
 } from "./core.mjs";
 
 export * from "./core.mjs";
@@ -132,7 +136,7 @@ function pruneState(state, nowMs) {
   return out;
 }
 
-export async function readT3Snapshot(dbPath, { onlyThreadId = null } = {}) {
+export async function readT3Snapshot(dbPath, { onlyThreadId = null, providersOfInterest = null } = {}) {
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
@@ -197,16 +201,31 @@ export async function readT3Snapshot(dbPath, { onlyThreadId = null } = {}) {
           providerInstanceId: r.provider_instance_id ?? rp.providerInstanceId ?? r.provider,
           status: r.status,
           requestedAt: r.requested_at,
+          startedAt: typeof rp.startedAt === "string" ? rp.startedAt : null,
           completedAt: r.completed_at,
           modelSelection: rp.modelSelection ?? null,
         };
         if (!runsByThread.has(r.thread_id)) runsByThread.set(r.thread_id, []);
         runsByThread.get(r.thread_id).push(run);
-        if (BUSY_RUN_STATUSES.has(r.status)) {
-          const th = threads.find((x) => x.threadId === r.thread_id);
-          if (th) th.activeRunId = r.run_id;
-        }
         if (r.status === "failed") failedRunIds.push(r.run_id);
+      }
+      // A busy run counts only when no later run has ended: T3 can leave a stale "queued" run behind
+      // a newer finished one (17 Dec 2026 replay), which would hide the thread from the watcher forever.
+      for (const [tid, rs] of runsByThread) {
+        let laterEnded = false;
+        for (let i = rs.length - 1; i >= 0; i--) {
+          if (BUSY_RUN_STATUSES.has(rs[i].status)) {
+            if (!laterEnded) {
+              const th = threads.find((x) => x.threadId === tid);
+              if (th && !th.activeRunId) th.activeRunId = rs[i].runId;
+            }
+          } else {
+            laterEnded = true;
+          }
+        }
+        if (rs.length && rs.some((r, i) => BUSY_RUN_STATUSES.has(r.status) && rs.slice(i + 1).some((x) => !BUSY_RUN_STATUSES.has(x.status)))) {
+          runsByThread.set(tid, rs.filter((r, i) => !(BUSY_RUN_STATUSES.has(r.status) && rs.slice(i + 1).some((x) => !BUSY_RUN_STATUSES.has(x.status)))));
+        }
       }
 
       if (failedRunIds.length > 0) {
@@ -235,7 +254,49 @@ export async function readT3Snapshot(dbPath, { onlyThreadId = null } = {}) {
       }
     }
 
-    return { threads, projectsById, runsByThread, itemsByRun, firstMsgByThread };
+    // Latest-turn facts for idle threads on a drained or nearly spent pool (proactive sweep).
+    const latestRunStats = new Map();
+    const interest = providersOfInterest instanceof Set ? providersOfInterest : null;
+    if (interest && interest.size > 0) {
+      for (const t of threads) {
+        if (t.parentThreadId || t.activeRunId) continue;
+        if (!interest.has(normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId))) continue;
+        const rs = runsByThread.get(t.threadId) ?? [];
+        const last = rs[rs.length - 1];
+        if (last && last.status === "completed") {
+          try {
+            let assistantCount = 0;
+            let quotaNotice = false;
+            for (const it of db.prepare(`SELECT payload_json FROM orchestration_v2_projection_turn_items WHERE run_id = ? AND payload_json LIKE '%"type":"assistant_message"%'`).all(last.runId)) {
+              const p = safeJsonParse(it.payload_json);
+              if (!p || p.type !== "assistant_message") continue;
+              assistantCount++;
+              if (typeof p.text === "string" && QUOTA_NOTICE_RE.test(p.text)) quotaNotice = true;
+            }
+            const startMs = parseIsoMs(last.startedAt) ?? parseIsoMs(last.requestedAt);
+            const endMs = parseIsoMs(last.completedAt);
+            latestRunStats.set(t.threadId, { assistantCount, quotaNotice, durationMs: startMs !== null && endMs !== null ? endMs - startMs : null });
+          } catch {
+            // optional in minimal fixtures
+          }
+        }
+        if (!firstMsgByThread.has(t.threadId)) {
+          try {
+            for (const m of db.prepare("SELECT payload_json FROM orchestration_v2_projection_messages WHERE thread_id = ? ORDER BY rowid ASC LIMIT 5").all(t.threadId)) {
+              const p = safeJsonParse(m.payload_json);
+              if (p?.role === "user" && typeof p.text === "string" && p.text.trim()) {
+                firstMsgByThread.set(t.threadId, p.text.slice(0, 4000));
+                break;
+              }
+            }
+          } catch {
+            // optional in minimal fixtures
+          }
+        }
+      }
+    }
+
+    return { threads, projectsById, runsByThread, itemsByRun, firstMsgByThread, latestRunStats };
   } finally {
     db.close();
   }
@@ -256,10 +317,16 @@ export async function loadBudgetSnapshot({ scriptsDir, home = homedir(), nowMs =
   const mod = await import(pathToFileURL(join(scriptsDir, "model-budget.mjs")).href);
   const r = await mod.readUsage({ home, now: nowMs, cacheOnly: true });
   const models = r.models ?? mod.DEFAULT_MODELS;
-  if (r.usage) return mod.decide(r.usage, nowMs, { gemini: r.gemini?.usage ?? null, codex: r.codex?.usage ?? null, models, fit: "standard" });
+  if (r.usage) {
+    const d = mod.decide(r.usage, nowMs, { gemini: r.gemini?.usage ?? null, codex: r.codex?.usage ?? null, models, fit: "standard" });
+    const live = (w) => isObj(w) && typeof w.used === "number" && (typeof w.resetsAt !== "number" || w.resetsAt > nowMs);
+    const claudeNear = (live(r.usage.week) && r.usage.week.used >= NEAR_DRAIN_PCT) || (live(r.usage.session) && r.usage.session.used >= NEAR_DRAIN_PCT);
+    return { ...d, claudeNear };
+  }
   return {
     held: false,
     redeem: null,
+    claudeNear: false,
     claude: { available: false, model: "wait", why: r.error ?? "Claude usage unknown", target: null },
     fable: { available: false, target: null },
     gemini: mod.geminiStatus(r.gemini?.usage ?? null, nowMs, models),
@@ -281,6 +348,9 @@ export function applyInPlaceFailover({ threadId, target, prompt, t3Bin = "t3", s
   cfgArgs.push(threadId);
   const cfg = spawnFn(t3Bin, cfgArgs, { encoding: "utf8", timeout: 20_000 });
   if (cfg.status !== 0) return { ok: false, step: "configure", error: `t3 thread configure failed (exit ${cfg.status}): ${String(cfg.stderr || cfg.stdout || "").trim().slice(0, 240)}` };
+  // The CLI prints a refusal yet exits 0 when the thread has an active turn: verify the switch took.
+  if (/has an active turn/i.test(String(cfg.stdout ?? "") + String(cfg.stderr ?? ""))) return { ok: false, step: "configure", error: "thread has an active turn" };
+  if (prompt === null || prompt === undefined) return { ok: true, step: "configured" };
   const send = spawnFn(t3Bin, ["thread", "send", threadId, prompt], { encoding: "utf8", timeout: 25_000 });
   if (send.status !== 0) return { ok: false, step: "send", error: `t3 thread send failed (exit ${send.status}): ${String(send.stderr || send.stdout || "").trim().slice(0, 240)}` };
   return { ok: true, step: "sent" };
@@ -328,9 +398,15 @@ export async function main(args, opts = {}) {
   const spawnFn = opts.spawnFn ?? spawnSync;
   const scriptsDir = opts.scriptsDir ?? resolveCookbookScriptsDir(home);
 
+  const budget = opts.budget ?? (await loadBudgetSnapshot({ scriptsDir, home, nowMs }));
+  const statePath = join(stateDir, "state.json");
+  const state = pruneState(safeReadJson(statePath) ?? emptyState(), nowMs);
+  const pools0 = poolPressure(budget, state.providerLimits, nowMs);
+  const providersOfInterest = new Set(Object.entries(pools0).filter(([, p]) => p.near).map(([k]) => k));
+
   let snapshot;
   try {
-    snapshot = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: cli.thread });
+    snapshot = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: cli.thread, providersOfInterest });
   } catch (err) {
     const msg = `limited-failover: T3 state unreadable (${err?.code ?? err?.message ?? "error"})`;
     if (cli.json) log(JSON.stringify({ ok: false, error: msg, actions: [], skipped: [] }));
@@ -342,24 +418,26 @@ export async function main(args, opts = {}) {
   const resolveOriginFn = opts.resolveOrigin ?? ((dir) => resolveGitOrigin(dir, spawnFn));
   for (const t of snapshot.threads) {
     const rs = snapshot.runsByThread.get(t.threadId) ?? [];
-    if (!rs.length || rs[rs.length - 1].status !== "failed") continue;
+    const failedLatest = rs.length > 0 && rs[rs.length - 1].status === "failed";
+    const onPressuredPool = !t.parentThreadId && providersOfInterest.has(normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId));
+    if (!failedLatest && !onPressuredPool) continue;
     const proj = snapshot.projectsById.get(t.projectId);
     for (const dir of [t.worktreePath, proj?.workspaceRoot]) {
       if (dir && !repoByCheckout.has(dir)) repoByCheckout.set(dir, resolveOriginFn(dir));
     }
   }
 
-  const budget = opts.budget ?? (await loadBudgetSnapshot({ scriptsDir, home, nowMs }));
-  const statePath = join(stateDir, "state.json");
-  const state = pruneState(safeReadJson(statePath) ?? emptyState(), nowMs);
-  const plan = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId: cli.thread, minAgeMs: opts.minAgeMs ?? MIN_FAILED_AGE_MS, maxPerTick: cli.maxPerTick });
+  const tick = planTick({ snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId: cli.thread, minAgeMs: opts.minAgeMs ?? MIN_FAILED_AGE_MS, maxPerTick: cli.maxPerTick });
+  state.providerLimits = tick.providerLimits;
+  const { pools } = tick;
+  const allActions = tick.actions;
+  const allSkipped = tick.skipped;
 
-  state.providerLimits = { ...state.providerLimits, ...plan.observedProviderLimits };
   const results = [];
   const startCheckFn = opts.startCheck ?? ((arg) => runCodexStartCheck({ scriptsDir, ...arg, spawnFn }));
   const applyFn = opts.applyFailover ?? ((arg) => applyInPlaceFailover({ ...arg, t3Bin: cli.t3Bin, spawnFn }));
 
-  for (const act of plan.actions) {
+  for (const act of allActions) {
     let chosen = null;
     let deniedReason = null;
     for (const cand of [act.target, ...act.alternatives]) {
@@ -379,13 +457,18 @@ export async function main(args, opts = {}) {
       deniedReason = `codex-start-check denied ${cand.providerInstanceId} (exit ${check.code}): ${check.output}`;
     }
     if (!chosen) {
-      results.push({ threadId: act.threadId, runId: act.runId, status: "blocked", why: deniedReason ?? "start check denied" });
+      results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "blocked", why: deniedReason ?? "start check denied" });
       continue;
     }
 
-    const prompt = chosen === act.target ? act.prompt : buildContinuationPrompt({ failedProvider: act.failedProvider, failedModel: act.failedModel, target: chosen, repoSlug: act.scope.repoSlug, resetAt: act.resetAt });
+    const prompt =
+      act.kind === "configure"
+        ? null
+        : chosen === act.target
+          ? act.prompt
+          : buildContinuationPrompt({ failedProvider: act.failedProvider, failedModel: act.failedModel, target: chosen, repoSlug: act.scope.repoSlug, resetAt: act.resetAt });
     if (cli.dryRun) {
-      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: chosen, status: "would_switch", why: act.why, undoCmd: act.undoCmd });
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "would_move" : "would_switch", why: act.why, undoCmd: act.undoCmd });
       continue;
     }
 
@@ -393,28 +476,38 @@ export async function main(args, opts = {}) {
       const recheck = await (opts.readSnapshot ?? readT3Snapshot)(dbPath, { onlyThreadId: act.threadId });
       const stillThread = recheck.threads.find((t) => t.threadId === act.threadId);
       const stillRuns = recheck.runsByThread.get(act.threadId) ?? [];
-      const stillLatest = stillRuns[stillRuns.length - 1];
-      if (!stillThread || stillThread.activeRunId || !stillLatest || stillLatest.runId !== act.runId || stillLatest.status !== "failed") {
-        results.push({ threadId: act.threadId, runId: act.runId, status: "skipped_changed", why: "thread state changed before failover" });
+      const stillLatest = stillRuns[stillRuns.length - 1] ?? null;
+      const changed =
+        act.source === "reactive"
+          ? !stillThread || stillThread.activeRunId || !stillLatest || stillLatest.runId !== act.runId || stillLatest.status !== "failed"
+          : !stillThread ||
+            stillThread.activeRunId ||
+            (stillLatest?.runId ?? null) !== (act.runId ?? null) ||
+            (stillLatest && BUSY_RUN_STATUSES.has(stillLatest.status)) ||
+            normalizeProvider(stillThread.providerInstanceId ?? stillThread.modelSelection?.instanceId) !== act.failedProvider;
+      if (changed) {
+        results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "skipped_changed", why: "thread state changed before failover" });
         continue;
       }
     } catch (err) {
-      results.push({ threadId: act.threadId, runId: act.runId, status: "skipped_changed", why: `TOCTOU re-read failed (${err?.code ?? "error"})` });
+      results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "skipped_changed", why: `TOCTOU re-read failed (${err?.code ?? "error"})` });
       continue;
     }
 
     const applied = applyFn({ threadId: act.threadId, target: chosen, prompt });
-    const prevAttempts = state.handledRuns[act.runId]?.attempts ?? 0;
+    const prevAttempts = act.runId ? (state.handledRuns[act.runId]?.attempts ?? 0) : 0;
     if (applied.ok) {
-      state.handledRuns[act.runId] = { status: "switched", atMs: nowMs, attempts: prevAttempts + 1, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model };
+      if (act.runId && act.kind === "continue") {
+        state.handledRuns[act.runId] = { status: "switched", atMs: nowMs, attempts: prevAttempts + 1, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model };
+      }
       const prevEvents = Array.isArray(state.threads[act.threadId]?.events) ? state.threads[act.threadId].events : [];
-      state.threads[act.threadId] = { events: [...prevEvents, { atMs: nowMs, runId: act.runId, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model }] };
+      state.threads[act.threadId] = { events: [...prevEvents, { atMs: nowMs, runId: act.runId, kind: act.kind, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model }] };
       mkdirSync(stateDir, { recursive: true });
-      appendFileSync(join(stateDir, "log.jsonl"), `${JSON.stringify({ at: new Date(nowMs).toISOString(), threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: { providerInstanceId: chosen.providerInstanceId, model: chosen.model, options: chosen.options }, reason: act.why, undoCmd: act.undoCmd })}\n`, { mode: 0o600 });
-      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: chosen, status: "switched", why: act.why, undoCmd: act.undoCmd });
+      appendFileSync(join(stateDir, "log.jsonl"), `${JSON.stringify({ at: new Date(nowMs).toISOString(), kind: act.kind, source: act.source, threadId: act.threadId, title: act.title, runId: act.runId, repo: act.scope.repoSlug, from: act.from, to: { providerInstanceId: chosen.providerInstanceId, model: chosen.model, options: chosen.options }, reason: act.why, undoCmd: act.undoCmd })}\n`, { mode: 0o600 });
+      results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, repo: act.scope.repoSlug, from: act.from, to: chosen, status: act.kind === "configure" ? "moved" : "switched", why: act.why, undoCmd: act.undoCmd });
     } else {
-      state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, error: applied.error };
-      results.push({ threadId: act.threadId, runId: act.runId, status: "error", step: applied.step, error: applied.error });
+      if (act.runId && act.kind === "continue") state.handledRuns[act.runId] = { status: "error", atMs: nowMs, attempts: prevAttempts + 1, error: applied.error };
+      results.push({ threadId: act.threadId, runId: act.runId, kind: act.kind, status: "error", step: applied.step, error: applied.error });
     }
   }
 
@@ -426,14 +519,14 @@ export async function main(args, opts = {}) {
     }
   }
 
-  const summary = { ok: true, dryRun: cli.dryRun, at: new Date(nowMs).toISOString(), actions: results, skipped: plan.skipped };
+  const summary = { ok: true, dryRun: cli.dryRun, at: new Date(nowMs).toISOString(), pools, actions: results, skipped: allSkipped };
   if (cli.json) {
     log(JSON.stringify(summary, null, 2));
-  } else if (results.length === 0 && plan.skipped.length === 0) {
+  } else if (results.length === 0 && allSkipped.length === 0) {
     log("limited-failover: no limited threads");
   } else {
     for (const r of results) log(`limited-failover: ${r.status} ${r.threadId} (${r.from?.providerInstanceId ?? "?"} -> ${r.to?.label ?? r.to?.model ?? "?"}): ${r.why ?? r.error ?? ""}`);
-    for (const s of plan.skipped) log(`limited-failover: skip ${s.threadId} [${s.code}]: ${s.why}`);
+    for (const s of allSkipped) log(`limited-failover: skip ${s.threadId} [${s.code}]: ${s.why}`);
   }
   return 0;
 }

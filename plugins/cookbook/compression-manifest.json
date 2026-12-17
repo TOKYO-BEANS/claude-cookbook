@@ -398,6 +398,13 @@
       "audited": true,
       "updated_at": "2026-12-10"
     },
+    "skills/cookbook/recipes/drain-watcher.md": {
+      "compressed_sha": "8fe7654979d17b04",
+      "bytes": 4007,
+      "est_tokens": 1002,
+      "audited": true,
+      "updated_at": "2026-12-17"
+    },
     "skills/cookbook/recipes/fast-merges.md": {
       "compressed_sha": "734d100bcd2cdb30",
       "bytes": 2435,
@@ -539,9 +546,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/model-budget.md": {
-      "compressed_sha": "017cf24c8f6950d2",
-      "bytes": 8174,
-      "est_tokens": 2044,
+      "compressed_sha": "0f5848b079b7c0a9",
+      "bytes": 8188,
+      "est_tokens": 2047,
       "audited": true,
       "updated_at": "2026-12-17"
     },

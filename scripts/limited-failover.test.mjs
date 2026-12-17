@@ -161,8 +161,8 @@ describe("limited-failover watcher", () => {
     assert.equal(hit.code, "usageLimitExceeded");
     assert.equal(hit.resetAt, "2026-12-17T13:07:44.000Z");
 
-    // Must ignore too-fresh failures (<15s settle grace)
-    const tooFresh = detectUsageLimitFailure(thread, { ...latestRun, completedAt: new Date(NOW - 5_000).toISOString() }, [codexLimitItem], { nowMs: NOW });
+    // Must ignore too-fresh failures (<5s settle grace; was 15 s before the 17 Dec 2026 drain sweep)
+    const tooFresh = detectUsageLimitFailure(thread, { ...latestRun, completedAt: new Date(NOW - 2_000).toISOString() }, [codexLimitItem], { nowMs: NOW });
     assert.equal(tooFresh, null);
 
     // Must ignore permission_error (e.g. Google account validation) and provider_error (HTTP 400 / 529)

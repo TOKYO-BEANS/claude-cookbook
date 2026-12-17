@@ -1,0 +1,79 @@
+# 17 December 2026: drain watcher moves threads off a spent model pool before their next turn
+
+## For the owner, in one line
+
+Automatic now: no new work starts on a model that is 95% used, and any thread that is paused between steps on a used-up model moves to one with room within 30 seconds (it also catches turns that ended or failed on the used-up model). Still not automatic: a thread that is mid-step when its model runs out moves only when that step ends, because T3 Code offers no outside way to stop and switch a running step. That part needs a change in T3 Code itself.
+
+## Owner's words (chat `mcp:launch:6de365d4ab1d4b20399ce0bb075d3d210d0e3856afea3f892ca484fd13515979`, "Cookbook: switch models before usage runs out (no more manual switching)", dispatched from Inbox chat `7b4c058b-2fa8-4733-935c-f0e74a34badc`)
+
+> so i just had to manually again switch AI models in a lot of threads because it dindt do it in time before the models own usage was used up, i am tired of doing what you told me was setup correctly?
+>
+> Fix this long term!
+
+Second message, minutes later, with screenshots of the T3 usage page (Codex 5-hour 0% left, Gemini weekly 0% left, Claude weekly 61% left):
+
+> now i switched back to a model that has no usage?
+
+## Owner decision
+
+- **Question (17 Dec 2026, this chat):** "Can the automatic model switcher get its own T3 Code key, limited to reading and steering threads, so it can stop a thread that is mid-task on a used-up model and restart it on one with room? Today it can only move threads that are paused between steps; 6 of the 11 threads you switched by hand today were mid-task."
+- **Owner's answer:** "option 1 yes, but 30 days? what then do you, yourself re-gen a new one? i dont want to keep check of that?"
+- **What happened:** The plan became a key the watcher makes itself for 5 minutes, uses once, and revokes, so nothing is stored or renewed. Tested: T3's thread-control door (MCP at `127.0.0.1:3773/mcp`) rejects such keys (`invalid_mcp_credential`); it only accepts an OAuth sign-in. The earlier route (the `t3` command switching a busy thread) also failed. Under the owner's rule (after 2 failed routes, stop and rethink) no third variant was built. No key exists and none was left behind (the probe key was revoked at once). The mid-step case is logged below as needing T3 Code.
+
+## First action: threads moved off drained pools (19:36 UTC)
+
+- MadMatch "Basis pantry & stock-up radar" (`mcp:launch:04f78429…`): Gemini Neon -> Opus 5.5 high, with a continuation message (it had lost a background-job notice on drained Gemini).
+- machine-setup "Switch Claude to web billing by 31 Dec" (`mcp:84a0f60f…`, pinned, waits on the owner): Gemini Neon -> Opus 5.5 high, no message.
+- Left on purpose: WeCare-Wix "Wix plan expiry" (snoozed until 8 Jan 2027, after Gemini's 20 Dec reset); the Gemini hook-proof task (child of the freshness-gate chat, Gemini-specific by design); Antigravity's own subagent rows.
+
+## Root cause, per hand switch on 17 Dec
+
+Source: T3 `statev2.sqlite` `orchestration_events` (`thread.provider-switched`; a plain-UUID command id is the owner's web UI, `mcp:` is an agent or the watcher), `orchestration_v2_projection_runs`, turn items, watcher `log.jsonl` and journal.
+
+| Time (UTC) | Thread (sanitized case) | Why the watcher did not act |
+|---|---|---|
+| 08:45:42, 08:45:53, 08:47:46 | 3 Codex threads, out of credits (c01–c03) | Watcher not installed until 09:53. |
+| 19:20:55 | Gemini thread, failed at 19:20:25 then a new turn started on drained Gemini (c04) | Watcher reads only the latest turn; it was running. Mid-turn. |
+| 19:22:31 | Gemini thread, "⚠ Individual quota reached" posted at 19:20:41, turn kept running (c05) | Gemini's drain does not fail the turn; the watcher only reacted to failed turns. Mid-turn. |
+| 19:24:28 | Thread the watcher itself moved Gemini -> Codex at 19:19; Codex ran out at 19:24 (c06) | Target pool had no headroom rule; then the owner beat the 1-minute timer (11 s). |
+| 19:24:51 | New Codex thread launched into a drained pool (c07) | A stale `queued` turn that never ran made the thread look busy forever. |
+| 19:25:36 | Gemini thread, quota notice at 19:25:19, turn running (c08) | Same as c05. Mid-turn. |
+| 19:29:47, 19:29:59, 19:30:09 | 3 Gemini threads still working or waiting in a 12-minute timer on 99.9%-used Gemini (c09–c11) | No proactive rule; threads were mid-turn. |
+| 19:31:23 | Basis thread put back on Gemini by T3 itself, no command (c12) | A turn queued at 19:06 kept its old model; when it started it switched the thread back, then ran empty. |
+| 19:34:16 | Same thread: Claude's background-job notice ran on drained Gemini and did nothing (c13); owner: "now i switched back to a model that has no usage?" | Empty "completed" turn, no error for the watcher to see. |
+
+Replay score (`node scripts/limited-failover-replay.mjs`, 14 sanitized cases incl. the pinned idle thread c14): **before 0 automatic, 14 missed; after 8 automatic, 6 mid-turn (reported, moved at turn end), 0 missed.**
+
+## What changed
+
+- `scripts/limited-failover/core.mjs`: proactive drain sweep (`planDrainSweep`, `planTick`, `poolPressure`): idle top-level threads on a pool at `>=95%` (or one that failed a turn on a limit) switch in place before their next turn; turns that ended on a quota notice or ran empty get a continuation; pinned and snoozed threads are only reconfigured; targets must have room in every window (Gemini/Codex `near`, Claude `claudeNear`); limit failures anywhere in a thread's recent turns mark the pool; Gemini quota text detected; failure age 15 s -> 5 s.
+- `scripts/limited-failover/limited-failover.mjs`: reads latest-turn facts for threads on pressured pools, ignores stale queued turns behind newer ended ones, times empty turns from their start, adds Claude pressure, configure-only moves, `pools` in `--json`, `kind` in the log.
+- `limited-failover.timer`: every 30 s (was 1 min).
+- `model-budget.mjs`: Gemini/Codex window `>=95%` = nearly spent (`near: true`, `available: false`), so `byFit`, Inbox launches and work-queue dispatches no longer start work on a pool about to run dry.
+- New recipe `recipes/drain-watcher.md`; `recipes/model-budget.md` links it.
+- Tests: `scripts/limited-failover-replay.test.mjs` + harness `scripts/limited-failover-replay.mjs` + fixture `scripts/fixtures/limited-failover-2026-12-17-replay.json`; fast-check property 12 in `scripts/property-invariants.test.mjs` (never stuck idle on a pressured pool while a pool has room, never into a pressured pool, never below flagship-high, never out of scope, never messages pinned threads, never touches a running turn).
+
+## Verification
+
+- Live dry-run against Spine's `statev2.sqlite` (19:57 UTC): 0 actions, 1 skip (`snoozed_past_reset`, the WeCare-Wix thread); pools: Gemini and Codex drained, Claude has room.
+- Spine sandbox suite (`spine-sandbox.mjs --push .`): first run 1 fail (old test assumed the 15 s grace, now 5 s; test updated); rerun `# tests 1251 # pass 1249 # fail 0 # skipped 2`, `exit=0`.
+- Replay: before (HEAD watcher) 0 automatic / 14 missed; after 8 automatic / 6 mid-turn / 0 missed. Property 12 (1500 runs) passes.
+- Atlas Guard local analyzers on the changed code: 0 findings. Recipe audit by an independent reader: PASS after fixes (2 MEDIUM, 4 LOW fixed; 2 LOW from the fixes fixed).
+
+## Outstanding
+
+- **Mid-step switching needs T3 Code** (owner, no date): T3 should apply its own `fallbackModelSelection` when a turn hits a limit, or let the `t3` command interrupt or switch a busy thread. Clearing condition: such a T3 feature exists; then the watcher uses it. Sending T3 a feature request is a message to other people: owner's call.
+- **Watch item:** T3's `limitRecovery` on thread `mcp:44c2d699…` is armed to auto-resume at the Codex reset (23:11 UTC 17 Dec). If T3 resumes it on Codex while it works on Claude, the watcher log will show it; no action taken now.
+
+## Dead ends
+
+- `t3 thread configure` on a busy thread: prints "has an active turn. Wait for it to finish" and exits 0 without changing anything (the watcher now checks the text).
+- `t3 auth session issue --scope orchestration:read --scope orchestration:operate` bearer against the local MCP: `401 invalid_mcp_credential` (OAuth-only resource). Probe session revoked.
+- Interrupt then configure does work, but only through the MCP tools an agent inside T3 has (proved on a throwaway thread, since archived).
+
+## Evidence
+
+- `~/.local/share/claude-cookbook/evidence/2026-12-17-drain-watcher/switch-timeline-2026-12-17.txt`: every model change on 17 Dec from T3 events (time, thread suffix, from -> to, command or not).
+- `…/replay-before.json` (HEAD watcher) and `…/replay-after.json` (this Change): replay scores per case.
+- `…/live-dry-run-1957.json`: live dry-run against Spine's T3 state after the first action.
+- Release check record: written by `release-maintenance` into the same folder after deploy.
