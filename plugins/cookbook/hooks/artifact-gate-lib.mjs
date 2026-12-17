@@ -10,8 +10,12 @@ export const MATCHER_RE = /^mcp__.*(?:claude[-_]artifacts__(?:publish_version|pu
 
 // A mention of the thing itself; "claude doc" and a claude.ai artifact link count as asking.
 const MENTION_RE = /\b(?:artifacts?|claude[\s-]+docs?)\b|claude\.ai\/(?:artifact|public)/gi;
-// A negation shortly before a mention: "dont make it an artifact", "no artifact", "not as an artifact".
-const NEGATION_RE = /\b(?:don'?t|dont|do\s+not|no|not|never|without|stop|avoid|instead\s+of|rather\s+than|skip)\b[^.!?\n]{0,30}$/i;
+// A negation shortly before a mention: "dont make it an artifact", "no artifact", "can't be an artifact".
+const NEGATION_RE = /(?:\b(?:no|not|never|without|stop|avoid|instead\s+of|rather\s+than|skip)\b|\b(?:do|does|did|ca|can|could|wo|would|should|is|are|was|were)(?:n'?t|\s+not)\b|\bdont\b|\bcannot\b)[^.!?\n]{0,30}$/i;
+// A request shortly before a mention: only "make it an artifact", "put it in a Claude doc", "update
+// claude.ai/artifact/…" count as asking; "other providers can't read artifacts", "the CI artifacts"
+// or "the artifact gate" do not.
+const REQUEST_RE = /\b(?:make|create|publish|build|put|turn|write|use|want|give|send|share|show|prefer|update|fix|change|edit|do)\b[^.!?\n]{0,40}$/i;
 // Owner material by its title or headings: plans, roadmaps, audits, decisions, reports.
 const MATERIAL_RE = /\b(?:road\s?maps?|plans?|planning|audits?|decisions?|decide|build[\s-]+(?:vs\.?|versus|or)[\s-]+buy|proposals?|strateg(?:y|ies)|recommendations?|reports?|findings|handoffs?|lessons|next\s+steps|priorit(?:y|ies|ise|ize)|options|trade[\s-]?offs?|reviews?|retro(?:spective)?s?)\b/i;
 
@@ -29,12 +33,15 @@ const textOf = (content) => {
   return content.filter((x) => x?.type === "text").map((x) => String(x.text ?? "")).join("\n");
 };
 
-// "yes", "no" or null: the owner's last word in one text on making an artifact.
+// "yes", "no" or null: the owner's last word in one text on making an artifact. A mention that
+// neither asks nor refuses leaves the stance as it was.
 export function stanceOf(text) {
   const s = stripReminders(text);
   let stance = null;
   for (const m of s.matchAll(MENTION_RE)) {
-    stance = NEGATION_RE.test(s.slice(Math.max(0, m.index - 60), m.index)) ? "no" : "yes";
+    const before = s.slice(Math.max(0, m.index - 60), m.index);
+    if (NEGATION_RE.test(before)) stance = "no";
+    else if (REQUEST_RE.test(before)) stance = "yes";
   }
   return stance;
 }
@@ -123,8 +130,8 @@ export function decide({ tool, input, stance, readFile }) {
   if (stance === "yes") return null;
   const text = pageText(tool, input ?? {}, { readFile });
   if (text === null) return null;
-  if (stance === "no") return deny(`${REASON}\nThis chat's owner said no artifact.`);
   const title = String(input?.title ?? input?.container?.create?.name ?? "");
   if (VISUAL_RE.test(title) && !CORE_RE.test(title)) return null;
+  if (stance === "no") return deny(`${REASON}\nThis chat's owner said no artifact.`);
   return MATERIAL_RE.test(text) ? deny(REASON) : null;
 }

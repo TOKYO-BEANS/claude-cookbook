@@ -988,11 +988,11 @@ test("the hook as a program: a Claude start prints nothing, an unchecked Codex s
 
 test("hooks.json runs the gate before the three T3 tools that start an agent, and a failed hook blocks", () => {
   const groups = JSON.parse(readFileSync(HOOKS_JSON, "utf8")).hooks.PreToolUse;
-  // Six groups, all pinned whole: the gate first, then the owner-answers hook
+  // Seven groups, all pinned whole: the gate first, then the owner-answers hook
   // (recipes/parallel-chats.md), the sandbox route (recipes/sandboxes.md), the intake brief
   // check (recipes/intake.md), and the provider-guard preflight (recipes/provider-guardrails.md),
-  // which can only deny or stay silent and never block on failure; last, the freshness gate
-  // (recipes/freshness.md), which also only denies or stays silent; after it, the artifact gate
+  // which can only deny or stay silent and never block on failure; then the freshness gate
+  // (recipes/freshness.md), which also only denies or stays silent; last, the artifact gate
   // (recipes/owner-replies.md), which also only denies or stays silent.
   assert.equal(groups.length, 7);
   assert.deepEqual(groups[6], {

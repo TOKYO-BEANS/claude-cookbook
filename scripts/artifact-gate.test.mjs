@@ -37,11 +37,18 @@ test("hooks.json runs the gate on the same tools", () => {
 test("the owner's stance: asks, refuses, last word wins", () => {
   assert.equal(stanceOf("make me an artifact of the roadmap"), "yes");
   assert.equal(stanceOf("put it in a Claude doc"), "yes");
-  assert.equal(stanceOf("see https://claude.ai/artifact/123"), "yes");
+  assert.equal(stanceOf("see https://claude.ai/artifact/123"), null);
+  assert.equal(stanceOf("update https://claude.ai/artifact/123 with the new numbers"), "yes");
   assert.equal(stanceOf("first dont make it an artifact think it actually is in the rules other providers cant read it?"), "no");
   assert.equal(stanceOf("don't put this in an artifact"), "no");
   assert.equal(stanceOf("no artifacts please"), "no");
   assert.equal(stanceOf("write it up in the repo"), null);
+  assert.equal(stanceOf("other providers can't read artifacts"), "no");
+  assert.equal(stanceOf("check the CI artifacts"), null);
+  assert.equal(stanceOf("the artifact gate is wrong"), null);
+  assert.equal(stanceOf("it shouldn't be an artifact"), "no");
+  assert.equal(stanceOf("what is an artifact?"), null);
+  assert.equal(ownerStance(["make an artifact", "the artifact gate is wrong"]), "yes");
   assert.equal(stanceOf("<system-reminder>Artifact = owner's phone view</system-reminder> write the plan"), null);
   assert.equal(ownerStance(["make an artifact", "fine", "dont use an artifact"]), "no");
   assert.equal(ownerStance(["dont use an artifact", "ok now do make it an artifact"]), "yes");
@@ -83,7 +90,9 @@ test("decide: decision material refused, visual work and owner asks pass", () =>
   assert.ok(denied(decide({ tool: PUB, input: { title: "Design system audit", content: page("Design system audit") }, stance: null })));
   assert.ok(denied(decide({ tool: PUB, input: { title: "Roadmap preview", content: page("Roadmap") }, stance: null })));
   assert.equal(decide({ tool: PUB, input: { title: "Q1 roadmap", content: page("Q1 roadmap") }, stance: "yes" }), null);
-  const no = decide({ tool: PUB, input: { title: "Landing page mockup", content: page("Mockup") }, stance: "no" });
+  assert.equal(decide({ tool: PUB, input: { title: "Landing page mockup", content: page("Mockup") }, stance: "no" }), null);
+  assert.ok(denied(decide({ tool: PUB, input: { title: "Weekly notes", content: page("Weekly notes") }, stance: "no" })));
+  const no = decide({ tool: PUB, input: { title: "Spine", content: page("Spine") }, stance: "no" });
   assert.ok(denied(no));
   assert.match(no.hookSpecificOutput.permissionDecisionReason, /spine\.nofix\.dev/);
   assert.match(no.hookSpecificOutput.permissionDecisionReason, /other providers cant read it/);

@@ -258,7 +258,7 @@
         "how": "No claude.ai artifact or Claude Docs tool is wired into Gemini; Antigravity keeps its own plan and walkthrough artifacts in its brain folder, which other providers do not read. The rule in recipes/owner-replies.md and decision-records.md, read through GEMINI.md, says owner material goes into the owning repo.",
         "gap": "Port the gate into the Antigravity hooks file (`freshness-setup.mjs install`) as a check that owner plans and decisions land in a repo file, once a real T3 session of Gemini has shown its hook events run."
       },
-      "sha256": "87e715fd6415300798cd9f8a72a2f30d5fd866e3ffaf2368b643a14a9abd3637"
+      "sha256": "4c3e464ef8cb5e989a0512cdf54c0ba48ec3b65cecf10065874d4cba2c44c268"
     }
   ]
 }
