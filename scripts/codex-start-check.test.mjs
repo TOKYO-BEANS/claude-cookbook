@@ -841,6 +841,31 @@ test("t3_thread_launch: a model selection with a key the hook does not know is n
   }
 });
 
+test("t3_thread_launch: notifyOnCompletion lets a plainly-Claude launch through and changes nothing for any other", () => {
+  const opus = { provider: "claudeAgent", instanceId: "claudeAgent", model: "claude-opus-5-5", options: { effort: "high" } };
+  for (const notifyOnCompletion of [true, false]) {
+    const { out, check } = gate(hookInput("t3_thread_launch", { title: "t", message: BRIEF, environmentId: "laptop", modelSelection: opus, notifyOnCompletion }));
+    assert.equal(out, null);
+    assert.deepEqual(check.calls, []);
+    assert.equal(gate(hookInput("t3_thread_launch", { title: "t", message: "m", notifyOnCompletion })).out, null);
+  }
+  // Not a boolean, or beside a key the hook does not know: unknown, so not taken for Claude.
+  denied(gate(hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: opus, notifyOnCompletion: "yes" })).out, DENIALS.checkout);
+  denied(gate(hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: opus, notifyOnCompletion: true, somethingNew: 1 })).out, DENIALS.checkout);
+  // Not plainly Claude: refused even where the same launch without it would pass.
+  const agModel = { instanceId: "antigravity", model: "gemini-4-neon", options: { thought_level: "high" } };
+  const astra = { instanceId: "codex", model: "gpt-6.3-astra" };
+  const own = { type: "existing_worktree", worktreePath: "C:/work/checkout" };
+  for (const modelSelection of [agModel, astra]) {
+    const without = { title: "t", message: BRIEF, modelSelection, workspaceStrategy: own };
+    assert.equal(gate(hookInput("t3_thread_launch", without)).out, null);
+    const { out, check } = gate(hookInput("t3_thread_launch", { ...without, notifyOnCompletion: true }));
+    denied(out, DENIALS.checkout);
+    assert.deepEqual(check.calls, []);
+  }
+  denied(gate(hookInput("t3_thread_launch", { title: "t", message: BRIEF, modelSelection: { instanceId: "codex", model: "claude-opus-5-5" }, notifyOnCompletion: true })).out, DENIALS.checkout);
+});
+
 test("the hook denies a Codex start in a checkout it cannot check", () => {
   const cases = [
     hookInput("delegate_task", { task: BRIEF, target: codex, isolation: "worktree" }),

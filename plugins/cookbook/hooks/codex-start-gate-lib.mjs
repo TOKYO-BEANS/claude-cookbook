@@ -30,6 +30,10 @@ const DELEGATE_KEYS = ["task", "target", "isolation", "mode", "role", "runtimeMo
 const BATCH_KEYS = ["threads", "clientRequestId"];
 const THREAD_KEYS = ["prompt", "target", "title", "runtimeMode", "interactionMode"];
 const LAUNCH_KEYS = ["title", "message", "attachments", "clientRequestId", "delegatedFrom", "environmentId", "interactionMode", "modelSelection", "projectId", "runtimeMode", "scratch", "workspaceStrategy"];
+// notifyOnCompletion (a boolean: T3 wakes the launcher once when the new thread's first run
+// ends) names no provider and moves no agent. It is known on a plainly-Claude launch only; a
+// launch that is not plainly Claude and carries it stays unknown and is refused, as before.
+const CLAUDE_LAUNCH_KEYS = [...LAUNCH_KEYS, "notifyOnCompletion"];
 const onlyKeys = (object, keys) => Object.keys(object).every((key) => keys.includes(key));
 
 // Only a target that names nothing (it inherits this Claude session) or names Claude and a
@@ -125,7 +129,8 @@ function startsOf(tool, toolInput, checkout, isRoot) {
   const target = plain ? { providerInstanceId: selection.instanceId, driverKind: selection.provider, model: selection.model } : selection;
   const launchElsewhere = given(toolInput.environmentId) || given(toolInput.projectId) || (given(toolInput.scratch) && toolInput.scratch !== false);
   const here = !launchElsewhere && plain && (plainlyAntigravity(target) || plainlyCodex(target)) && allowedOwnCheckoutWorkspace(toolInput.workspaceStrategy, checkout, isRoot);
-  return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS), here }];
+  const claudeNotify = typeof toolInput.notifyOnCompletion === "boolean" && onlyKeys(toolInput, CLAUDE_LAUNCH_KEYS) && plainlyClaude(target);
+  return [{ target, brief: toolInput.message, known: onlyKeys(toolInput, LAUNCH_KEYS) || claudeNotify, here }];
 }
 
 function repoOf(brief) {
