@@ -57,7 +57,7 @@ description: Task-to-tool recipes and stack tool list. Use starting any non-triv
 | Change text | **pr-text** | plain prose | — |
 | Finished change -> landed | **Spine** (`bridge submit --wait`) | — | [ci-releases](recipes/ci-releases.md) |
 | After merge / deploy | **Release Maintenance** via **sa-release** | `release-maintenance` skill inline | [ci-releases](recipes/ci-releases.md) |
-| Hosting, edge, storage, access | **Cloudflare** (Wrangler / `cf`); **Vercel** (Next.js) | — | [cloudflare](recipes/cloudflare.md), [vercel](recipes/vercel.md) |
+| Hosting, edge, storage, access | **Cloudflare** (Wrangler / `cf`) | — | [cloudflare](recipes/cloudflare.md) |
 | Wix site | **Wix** MCP | built-in browser on Wix dashboard | [wix](recipes/wix.md) |
 | Shopify store / theme | **Shopify CLI** & **Shopify theme skills** | built-in browser on Shopify admin | — |
 | Product analytics, replays, flags, surveys, errors | **PostHog**, `posthog-exec.mjs` | — | [posthog](recipes/posthog.md) |

@@ -1,6 +1,6 @@
 # Cloudflare
 
-Default host. Next.js front end may use Vercel; DNS stays here: [vercel](vercel.md).
+Default host (Workers, D1, R2, KV, Access, DNS).
 
 - **CLIs:** `wrangler.jsonc` -> project-pinned Wrangler; `cloudflare.config.ts` -> project-pinned `cf` CLI in its `package.json`. NEVER install either machine-wide despite plugin skills (`npm install --global cf`; weighed 20 November 2026: 1.0.0 RC, no project here needs it). Other Workers / account work -> plugin `execute` or small API script w/ key-store token.
 - **Deploy & stops:**

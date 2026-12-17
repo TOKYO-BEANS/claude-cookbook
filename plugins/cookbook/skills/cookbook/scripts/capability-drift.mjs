@@ -29,7 +29,6 @@ export const HOSTED_VENDOR_DOCS = Object.freeze({
   firecrawl: ["https://www.firecrawl.dev/pricing.md", "https://www.firecrawl.dev/pricing"],
   jev: ["https://docs.typesafe.ai/", "https://docs.typesafe.ai/pricing"],
   cloudflare: ["https://developers.cloudflare.com/changelog/"],
-  vercel: ["https://vercel.com/changelog"],
   posthog: ["https://posthog.com/changelog"],
   browserbase: ["https://www.browserbase.com/changelog"],
   stagehand: ["https://www.browserbase.com/stagehand"],

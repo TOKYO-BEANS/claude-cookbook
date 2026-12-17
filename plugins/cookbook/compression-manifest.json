@@ -49,9 +49,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/SKILL.md": {
-      "compressed_sha": "3cadbee385128eba",
-      "bytes": 13855,
-      "est_tokens": 3464,
+      "compressed_sha": "1bc639844f0e3244",
+      "bytes": 13804,
+      "est_tokens": 3451,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -126,9 +126,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/options/ship.md": {
-      "compressed_sha": "9ff527e8275b59cc",
-      "bytes": 2744,
-      "est_tokens": 686,
+      "compressed_sha": "1079bb218f593e46",
+      "bytes": 2663,
+      "est_tokens": 666,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -273,11 +273,11 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/cloudflare.md": {
-      "compressed_sha": "46962946f5d633b2",
-      "bytes": 6366,
-      "est_tokens": 1592,
+      "compressed_sha": "3b1360189d2a40b1",
+      "bytes": 6330,
+      "est_tokens": 1583,
       "audited": true,
-      "updated_at": "2026-12-10"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/code-navigation.md": {
       "compressed_sha": "d676e08cb09cd3b9",
@@ -803,27 +803,6 @@
       "est_tokens": 1050,
       "audited": true,
       "updated_at": "2026-12-15"
-    },
-    "skills/cookbook/recipes/vercel-api-and-pro.md": {
-      "compressed_sha": "1dc13b01d5027305",
-      "bytes": 2682,
-      "est_tokens": 671,
-      "audited": true,
-      "updated_at": "2026-12-10"
-    },
-    "skills/cookbook/recipes/vercel-with-workers.md": {
-      "compressed_sha": "3e8954825fee0238",
-      "bytes": 5967,
-      "est_tokens": 1492,
-      "audited": true,
-      "updated_at": "2026-12-10"
-    },
-    "skills/cookbook/recipes/vercel.md": {
-      "compressed_sha": "eb6ada432c3f29f2",
-      "bytes": 6294,
-      "est_tokens": 1574,
-      "audited": true,
-      "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/vetting-sandbox-report.md": {
       "compressed_sha": "7eabb83f3c73fbfb",
