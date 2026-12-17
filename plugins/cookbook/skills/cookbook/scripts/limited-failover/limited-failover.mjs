@@ -438,6 +438,15 @@ export async function main(args, opts = {}) {
   return 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+const isDirectRun = () => {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(fileURLToPath(import.meta.url)) === realpathSync(process.argv[1]);
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+};
+
+if (isDirectRun()) {
   process.exitCode = await main(process.argv.slice(2));
 }

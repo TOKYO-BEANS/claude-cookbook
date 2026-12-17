@@ -1,8 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 
 import { DEFAULT_MODELS } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
@@ -474,5 +476,15 @@ describe("limited-failover watcher", () => {
       buildUndoCommand({ threadId: "mcp:t1", from: { providerInstanceId: "codex", model: "gpt-6.3-astra", options: { reasoningEffort: "high" } } }),
       "t3 thread configure --provider codex --model gpt-6.3-astra --option reasoningEffort=high mcp:t1",
     );
+  });
+
+  test("symlink launcher executes main() when invoked via ~/.local/bin symlink", (t) => {
+    const dir = makeTempDir(t);
+    const scriptPath = resolve(dirname(fileURLToPath(import.meta.url)), "../plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.mjs");
+    const linkPath = join(dir, "limited-failover.mjs");
+    symlinkSync(scriptPath, linkPath);
+    const r = spawnSync(process.execPath, [linkPath, "--help"], { encoding: "utf8", timeout: 10_000 });
+    assert.equal(r.status, 0);
+    assert.match(r.stdout, /usage: limited-failover\.mjs/);
   });
 });
