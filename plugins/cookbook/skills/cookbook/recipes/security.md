@@ -13,7 +13,7 @@
 | AI review of every Change | **Spine AI Change Reviewer** (Claude Opus `high` + locked-down Gemini 4 Neon `high` failover; [ai-review.md](ai-review.md)) |
 | Live site visual & speed gates | Site's recorded check script (or **Spine Site Inspector** where recorded & approved in project `CLAUDE.md`; [visual-check.md](visual-check.md)) |
 | Fix findings, failed checks, conflicts | Claude / Gemini / Codex (`sa-*` workflows, Change fixes) |
-| Vet outside code before install | Local **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Spine** vetting sandbox (`sandbox-run.mjs --vet`, [connecting.md](connecting.md), [vetting-sandbox.md](vetting-sandbox.md); NEVER part of CI) |
+| Vet outside code before install | Local **Trivy** -> **Spine** vetting sandbox (its pre-run is sole **Gitleaks** & **OSV-Scanner** scan) (`sandbox-run.mjs --vet`, [connecting.md](connecting.md), [vetting-sandbox.md](vetting-sandbox.md); NEVER part of CI) |
 
 - **24h minimum package age (owner 18–20 Nov 2026):** NEVER lower below `24h` & add NO exclusions (why: new malicious releases take hours to be detected in Aikido's malware feed — hold covers that gap). Holds back a version, NEVER a tool or job -> take newest release `>24h` old & proceed. `<24h` CVE fix -> ask owner.
 - **Push blocked on secret:** fake test value -> only owner-approved exact literal exception; real secret -> rotate, NEVER bypass.

@@ -1,6 +1,6 @@
 # Vetting outside code: reading the sandbox report
 
-**Spine** `--vet` runs (`sandbox-run.mjs --vet`) emit `SANDBOX` lines from the offline rootless container (`network=none`, `uid=65534`, `--read-only`, `/workspace:ro`, `--cap-drop ALL`, `no-new-privileges`) plus `SANDBOX spine pre-run (...)` (age, manifest/lifecycle hooks, flat-view Gitleaks, `--no-ignore` OSV, optional Trivy).
+**Spine** `--vet` runs (`sandbox-run.mjs --vet`) emit `SANDBOX` lines from the offline rootless container (`network=none`, `uid=65534`, `--read-only`, `/workspace:ro`, `--cap-drop ALL`, `no-new-privileges`) plus `SANDBOX spine pre-run (...)` (age, manifest/lifecycle hooks, flat-view Gitleaks, `--no-ignore` OSV w/ binary plugins, optional Trivy; vetting scripts run Trivy locally instead & print scanner lines from `out/spine-vet.json`).
 
 - **Expected:** `network: none` (enforced; packet capture not measured), `files outside /tmp: not measured` (enforced read-only rootfs & `/workspace:ro`), `processes left running: 0` (measured via container `/proc`), `pre-run (pass)`, exit `0`.
 - **Surprise:** any Spine pre-run finding (secret, OSV vuln, missing integrity, non-HTTPS URL, unacknowledged lifecycle script, `<24h` age), leftover container process (`> 0`), or non-zero start/install exit.

@@ -6,7 +6,7 @@
   - Lockfile overrides `zod` to 4.6.7 (why: `browse`'s resolved version has high advisory `GHSA-mrhx-c7xc-m3w5`, fixed in 4.6.6).
 - **Update flow:**
   - Resolve new version to lockfile in empty dir.
-  - Run 3 local scans ([connecting.md](connecting.md)) + sandbox run ([vetting-sandbox.md](vetting-sandbox.md); `pinned-vet.sh` there runs all 4): OSV-Scanner on lockfile, Gitleaks on pkg copy outside `node_modules` (why: Gitleaks skips `node_modules`), Trivy, sandbox.
+  - Run `pinned-vet.sh` ([vetting-sandbox.md](vetting-sandbox.md), [connecting.md](connecting.md)): Trivy locally, then Spine sandbox, whose pre-run is sole Gitleaks (incl. `node_modules`, default path skips defeated) & OSV-Scanner scan.
   - Drop `zod` override once `browse` resolves fixed version, run `npm ci --ignore-scripts` in install dir, run 1 session.
   - Packages w/ `hasInstallScript` in lockfile fetching their program (e.g. Parallel CLI) are NOT complete after `npm ci --ignore-scripts`: do manually what that script does w/ its checksum & start tool once BEFORE `updates.mjs verify` (why: `updates.mjs verify` reads version from lockfile & cannot tell whether tool starts).
   - Separate case w/o install script: site-login's `playwright-core` fetches browser build via `cli.js install chromium` when `browsers.json` moves Chromium rev — ONLY w/ owner's yes ([sign-ins-setup.md](sign-ins-setup.md)).

@@ -28,6 +28,7 @@ import {
   normalKey,
   parseArgs,
   parseVetProbeCommand,
+  reportPath,
   resolveSpineVetScript,
   scan,
   validateSpineVetReport,
@@ -497,3 +498,44 @@ test("runSpineVet enforces host-side deadline timer and waits for teardown (exit
   assert.equal(await pendingHungInterrupt, INTERRUPTED);
   assert.match(hungInterruptWorld.out.at(-1), /interrupted; the Spine vetting container may still be running/);
 });
+
+test("--report keeps Spine's report (pass or fail) outside the --vet folder, and removes an earlier one first", { skip: process.platform === "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "sr-report-"));
+  try {
+    const v = join(root, "tool-1.0.0");
+    const sb = join(v, "sandbox");
+    mkdirSync(join(v, "out"), { recursive: true });
+    mkdirSync(sb);
+    const at = join(v, "out", "spine-vet.json");
+    assert.equal(args("--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x").report, at);
+    assert.match(args("--timeout", "9", "--vet", "sandbox", "--report", "--", "bash", "sandbox-probe.sh", "x").error ?? "", /a command is required|--report/);
+
+    // A failed pre-run still keeps its report: what it found is printed from it.
+    const failing = makeSpineReport({ verdict: "fail", exitCode: 1, preRun: { status: "fail", gitleaks: { status: "fail", findingsCount: 2, findings: [] } } });
+    writeFileSync(at, "stale\n");
+    const w = world({ vetFolder: () => sb, spineVet: async () => ({ exitCode: 1, stdout: JSON.stringify(failing), stderr: "" }) });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x"], w.deps), 1);
+    assert.equal(JSON.parse(readFileSync(at, "utf8")).preRun.gitleaks.findingsCount, 2);
+
+    // No report from Spine: the earlier file is gone, never read as this run's.
+    writeFileSync(at, "stale\n");
+    const none = world({ vetFolder: () => sb, spineVet: async () => ({ exitCode: NOT_STARTED, stdout: "", stderr: "boom" }) });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x"], none.deps), NOT_STARTED);
+    assert.equal(existsSync(at), false);
+
+    // Inside the uploaded folder, or through a link, it is refused before anything runs.
+    let ran = false;
+    const inside = world({ vetFolder: () => sb, spineVet: async () => { ran = true; return { exitCode: 0, stdout: "", stderr: "" }; } });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", join(sb, "r.json"), "--", "bash", "sandbox-probe.sh", "x"], inside.deps), NOT_STARTED);
+    assert.match(inside.out.join("\n"), /--report must lie outside the --vet folder/);
+    assert.equal(ran, false);
+    symlinkSync(sb, join(v, "link"));
+    assert.throws(() => reportPath(join(v, "link", "r.json"), sb), /outside the --vet folder/);
+    symlinkSync(join(root, "elsewhere.json"), join(v, "out", "linked.json"));
+    assert.throws(() => reportPath(join(v, "out", "linked.json"), sb), /plain file/);
+    assert.throws(() => reportPath(join(root, "missing", "r.json"), sb), /existing folder/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+

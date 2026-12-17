@@ -46,7 +46,7 @@ description: Task-to-tool recipes and stack tool list. Use starting any non-triv
 | Malicious packages at install | **Spine** Dep Watch (direct Aikido malware feed, `:ro` offline CI) | — | [security](recipes/security.md) |
 | Dependency updates | **Spine** Dep Watch | — | [security](recipes/security.md) |
 | Open SAST & supply-chain alerts | **Spine** Atlas Guard & Dep Watch | — | [security](recipes/security.md) |
-| Vet outside code before install | **Gitleaks**, **OSV-Scanner**, **Trivy** -> **Spine** `--vet` sandbox | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
+| Vet outside code before install | **Trivy** -> **Spine** `--vet` sandbox (pre-run: sole **Gitleaks** & **OSV-Scanner** scan) | none: "no result" stops install | [connecting](recipes/connecting.md), [vetting-sandbox](recipes/vetting-sandbox.md) |
 | Live site visual check (customer-visible) | site's recorded check (or **Spine** Site Inspector if recorded & approved) | none: no approved check/pass -> ask owner | [visual-check](recipes/visual-check.md) |
 | Advisory UX critic (reachability, copy vs UI, empty/error) | **ux-critic** | 3 checks inline | [ux-critic](recipes/ux-critic.md) |
 | Agent config: permissions, hooks, MCP servers | **AgentShield** on sanitized copy | — | [agent-audit](recipes/agent-audit.md) |

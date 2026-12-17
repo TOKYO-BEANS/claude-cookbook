@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# The sandbox step of the vetting: pinned-vet.sh calls it after the three scanners.
+# The sandbox step of the vetting: pinned-vet.sh and binary-vet.sh call it. Spine's pre-run in this
+# step is the one Gitleaks and OSV-Scanner scan of the vetted files (the scripts run only Trivy
+# themselves); its JSON report is kept in <name>-<version>/out/spine-vet.json for them to print.
 # Usage: pinned-sandbox.sh <install folder name> <npm package> <new version>
 #    or: pinned-sandbox.sh --cmd <name> <new version> "<start command>"
 # It sends only the vetted package.json and package-lock.json (plus pre-unpacked node_modules
@@ -39,12 +41,15 @@ else RUNNER="$TOOLS/../../../cookbook/scripts/sandbox-run.mjs"; RUN=(node "$RUNN
 if [ "$MODE" = cmd ]; then
   [ -n "${START:-}" ] || { echo "SANDBOX: no result (no start command)"; exit 2; }
   [ -d "$V/copy" ] && [ -n "$(ls -A "$V/copy")" ] || { echo "SANDBOX: no result (nothing unpacked in $V/copy)"; exit 2; }
+  # .vet-lock/ is where the tag lockfiles go: a release that brings its own could pose as one.
+  [ ! -e "$V/copy/.vet-lock" ] || { echo "SANDBOX: no result (the release holds .vet-lock: vet it by hand)"; exit 2; }
 else
   [ -f "$V/lock/package-lock.json" ] || { echo "SANDBOX: no result (no lockfile in $V/lock)"; exit 2; }
 fi
 [ -f "$RUNNER" ] || { echo "SANDBOX: no result (no sandbox runner at $RUNNER)"; exit 2; }
 SB="$V/sandbox"
 rm -rf "$SB"; mkdir -p "$SB" "$V/out"
+rm -f "$V/out/spine-vet.json"
 if [ "$MODE" = cmd ]; then
   cp -r "$V/copy/." "$SB/" && cp "$TOOLS/sandbox-probe.sh" "$SB/" || { echo "SANDBOX: no result (the copy could not be staged)"; exit 2; }
   if [ -d "$V/lock" ] && [ -n "$(ls -A "$V/lock" 2>/dev/null)" ]; then
@@ -62,7 +67,7 @@ else
 fi
 cd "$V" || exit 1
 "${RUN[@]}" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} --type small --timeout 900 --vet sandbox \
-  -- bash sandbox-probe.sh "${PROBE[@]}" > "$V/out/sandbox.log" 2>&1
+  --report "$V/out/spine-vet.json" -- bash sandbox-probe.sh "${PROBE[@]}" > "$V/out/sandbox.log" 2>&1
 code=$?
 # The probe bounds its own report (about 45 lines at most); past 80 the rest is named, so
 # the last lines never drop out of sight unnoticed.

@@ -13,9 +13,12 @@
 //   node sandbox-run.mjs [--type small|default|large] --timeout <seconds>
 //                        --vet <folder> [--backend spine]
 //                        [--published-at <iso8601> [--pkg-name <n>] [--pkg-version <v>]]
-//                        [--include-trivy] [--allow-install-scripts]
+//                        [--include-trivy] [--allow-install-scripts] [--report <file>]
 //                        -- bash sandbox-probe.sh (<package> | --cmd <install> <start>)
 //
+// - `--report <file>` keeps Spine's JSON report (its pre-run Gitleaks and OSV results, the one
+//   scan of each file) for the vetting scripts to print from; the file must lie outside the
+//   `--vet` folder, and an earlier report there is removed before the run.
 // - `--vet` validates that `<folder>` lies under `~/.local/share/vetting` and holds
 //   `sandbox-probe.sh`; it never sends host or org secrets and never enables container network.
 // - "SANDBOX-RUN: not started: <why>" and exit 75 mean the command did not run; exit 1 means
@@ -278,6 +281,37 @@ export function validateSpineVetReport(report, exitCode) {
   return { ok: true, exitCode: 0, reason: "" };
 }
 
+// Where --report may write: outside the --vet folder (that folder is the untrusted upload), into
+// an existing folder, and never through a link.
+export function reportPath(file, vetDir) {
+  const at = resolve(file);
+  const dir = realpathSync(vetDir);
+  let parent;
+  try {
+    parent = realpathSync(resolve(at, ".."));
+  } catch {
+    throw new Error("--report must name a file in an existing folder");
+  }
+  const real = join(parent, basename(at));
+  if (real === dir || real.startsWith(dir + "/") || parent === dir || parent.startsWith(dir + "/")) {
+    throw new Error("--report must lie outside the --vet folder");
+  }
+  let st = null;
+  try {
+    st = lstatSync(real);
+  } catch {
+    st = null;
+  }
+  if (st && !st.isFile()) throw new Error("--report must name a plain file");
+  return real;
+}
+
+export function writeReport(file, report) {
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 });
+  renameSync(tmp, file);
+}
+
 export function resolveSpineVetScript(candidates = SPINE_VET_SCRIPTS) {
   for (const candidate of candidates) {
     try {
@@ -329,6 +363,7 @@ export function parseArgs(argv) {
   let pkgVersion = null;
   let includeTrivy = false;
   let allowInstallScripts = false;
+  let report = null;
   const cut = argv.indexOf("--");
   const own = cut < 0 ? argv : argv.slice(0, cut);
   out.command = cut < 0 ? [] : argv.slice(cut + 1);
@@ -366,11 +401,15 @@ export function parseArgs(argv) {
       includeTrivy = true;
     } else if (a === "--allow-install-scripts") {
       allowInstallScripts = true;
+    } else if (a === "--report") {
+      const v = value();
+      if (!v || /[\x00-\x1f\x7f]/.test(v)) return { error: "--report takes a file path" };
+      report = v;
     } else if (a === "--vet") {
       const v = value();
       if (!v) return { error: "--vet takes a folder" };
       out.vet = v;
-    } else return { error: `${oneLine(a)} is not an option of sandbox-run: --type, --timeout, --vet, --backend spine, --published-at, --pkg-name, --pkg-version, --include-trivy and --allow-install-scripts are the only ones` };
+    } else return { error: `${oneLine(a)} is not an option of sandbox-run: --type, --timeout, --vet, --backend spine, --published-at, --pkg-name, --pkg-version, --include-trivy, --allow-install-scripts and --report are the only ones` };
   }
   if (out.vet === null) {
     return { error: "--vet <folder> is required: sandbox-run.mjs runs untrusted Spine vetting only (for TOKYO-BEANS/* repos use bin/spine-sandbox.mjs --push <repo>)" };
@@ -390,6 +429,7 @@ export function parseArgs(argv) {
   if (pkgVersion !== null) out.pkgVersion = pkgVersion;
   if (includeTrivy) out.includeTrivy = true;
   if (allowInstallScripts) out.allowInstallScripts = true;
+  if (report !== null) out.report = report;
   return out;
 }
 
@@ -672,6 +712,24 @@ async function runSpineVet(run, deps, stop) {
   }
   const probe = parseVetProbeCommand(run.command);
   if (probe.error) return stop(probe.error);
+  let keepAt = null;
+  if (run.report) {
+    try {
+      keepAt = reportPath(run.report, dir);
+      rmSync(keepAt, { force: true });
+    } catch (e) {
+      return stop(oneLine(e?.message ?? e));
+    }
+  }
+  // The report is kept whatever its verdict: a failed pre-run still lists what it found.
+  const keep = (report) => {
+    if (!keepAt || !report || typeof report !== "object" || Array.isArray(report)) return;
+    try {
+      (deps.writeReport ?? writeReport)(keepAt, report);
+    } catch (e) {
+      deps.say(`${SAY}: the report could not be kept at ${oneLine(keepAt)}: ${oneLine(e?.message ?? e)}`);
+    }
+  };
 
   const resolver = deps.resolveSpineVetScript ?? resolveSpineVetScript;
   const scriptPath = resolver();
@@ -744,6 +802,7 @@ async function runSpineVet(run, deps, stop) {
       ]);
       if (settled.exited && settled.res) {
         const { report: settledReport, verdict: settledVerdict } = parseAndValidate(settled.res);
+        keep(settledReport);
         if (settledVerdict.hardeningViolation) {
           deps.say(`${SAY}: ${runId} stopped; ${oneLine(settledVerdict.reason)}: needs owner review`);
           return 1;
@@ -765,6 +824,7 @@ async function runSpineVet(run, deps, stop) {
       return stop(`no result (Spine vetting sandbox did not start: ${oneLine(res.error?.message ?? res.error)})`);
     }
     const { report, verdict } = parseAndValidate(res);
+    keep(report);
     if (why === "interrupted") {
       if (!res?.interruptGraceExceeded) {
         if (verdict.hardeningViolation) {

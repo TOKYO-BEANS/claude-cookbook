@@ -216,7 +216,7 @@ test("the step sends three files with --vet, and passes a finished run", { skip 
   assert.equal(r.status, 0, r.out);
   // Sorted here: the stub lists the folder in the machine's own sort order, which differs by locale.
   assert.deepEqual(r.pushed.trim().split(/\s+/).sort(), ["package-lock.json", "package.json", "sandbox-probe.sh"]);
-  assert.match(r.args, /^--type small --timeout 900 --vet sandbox -- bash sandbox-probe\.sh some-cli$/m);
+  assert.match(r.args, /^--type small --timeout 900 --vet sandbox --report \S+\/out\/spine-vet\.json -- bash sandbox-probe\.sh some-cli$/m);
   assert.match(r.out, /^SANDBOX some-cli \| Ubuntu/m);
   assert.ok(!r.out.includes("no result"));
   assert.ok(!r.out.includes("may still be running"));
@@ -320,6 +320,45 @@ async function runIn(root, script, args, env = {}) {
 }
 
 const lock = (version) => `${JSON.stringify({ version })}\n`;
+
+// Stands in for sandbox-run.mjs and Spine's vetting pre-run: records one Gitleaks scan and one
+// OSV-Scanner scan of the staged sandbox folder (the only scan of each file by each), and writes
+// the pre-run report where --report says. STUB_SCAN_SILENT: no report, as a missing scanner.
+const FAKE_SPINE = `
+import { appendFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+const args = process.argv.slice(2);
+const at = args.indexOf("--report");
+const out = at >= 0 ? args[at + 1] : null;
+appendFileSync(path.join(process.env.STUB_ROOT, "calls.txt"), "spine gitleaks\\nspine osv-scanner\\n");
+if (process.env.STUB_SCAN_SILENT || !out) process.exit(0);
+const files = [];
+const walk = (d, at = "") => { for (const e of readdirSync(d, { withFileTypes: true })) { const rel = at ? at + "/" + e.name : e.name; if (e.isDirectory()) walk(path.join(d, e.name), rel); else files.push(rel); } };
+walk("sandbox");
+let sources;
+if (files.includes("package-lock.json")) sources = process.env.STUB_OSV_EMPTY ? [] : [{ path: "package-lock.json", packages: 1 }];
+else {
+  const want = process.env.STUB_OSV_PKG || "tool";
+  sources = files.filter((f) => path.basename(f) === want).map((f) => ({ path: f, packages: 5 }));
+}
+const scanned = sources.reduce((a, x) => a + x.packages, 0);
+const leaks = Number(process.env.STUB_GITLEAKS_FINDINGS || 0);
+const findings = Array.from({ length: leaks }, (_, k) => ({ ruleId: "generic-api-key", file: "node_modules/x/f" + (k % 2) + ".js", startLine: 1 }));
+const osv = scanned
+  ? { status: "pass", packagesScanned: scanned, vulnerabilitiesCount: 0, findings: [], sources }
+  : { status: "no-result", packagesScanned: 0, vulnerabilitiesCount: 0, findings: [], reason: "no result (osv-scanner parsed 0 packages; a scan proves only what it parsed)" };
+writeFileSync(out, JSON.stringify({ schemaVersion: 1, preRun: { status: leaks ? "fail" : osv.status, gitleaks: { status: leaks ? "fail" : "pass", findingsCount: leaks, findings }, osv } }));
+`;
+function spineStub(root, lines = []) {
+  writeFileSync(path.join(root, "stub", "fake-spine.mjs"), FAKE_SPINE);
+  stub(root, "sandbox-run", [
+    'echo "sandbox-run" >> "$STUB_ROOT/calls.txt"',
+    ...lines,
+    'node "$STUB_ROOT/stub/fake-spine.mjs" "$@"',
+    'cat "$STUB_ROOT/run.log"',
+    'exit "${STUB_RUN_EXIT:-0}"',
+  ]);
+}
 
 test("a first install: no earlier version to keep, the vetted lockfile is installed, and --back has nothing to put back", { skip }, async () => {
   const root = shareWith({
@@ -514,10 +553,11 @@ function vetShare() {
   const quietScan = 'if [ -n "${STUB_SCAN_SILENT:-}" ]; then exit 127; fi';
   const fileAfter = (flag) =>
     `while [ $# -gt 0 ]; do if [ "$1" = "${flag}" ]; then out="$2"; fi; shift; done`;
-  stub(root, "osv-scanner", [said("osv-scanner"), quietScan, '[ -n "${STUB_OSV_EMPTY:-}" ] || echo "found 1 package" >&2', `echo '{"results":[]}'`]);
-  stub(root, "gitleaks", [said("gitleaks"), quietScan, fileAfter("--report-path"), 'echo "[]" > "$out"']);
+  // A local OSV-Scanner or Gitleaks run is recorded too: the replay test fails on any.
+  stub(root, "osv-scanner", [said("osv-scanner"), `echo '{"results":[]}'`]);
+  stub(root, "gitleaks", [said("gitleaks"), fileAfter("--report-path"), 'echo "[]" > "$out"']);
   stub(root, "trivy", [said("trivy"), quietScan, fileAfter("--output"), `echo '{"Results":[]}' > "$out"`]);
-  stub(root, "sandbox-run", ['echo "sandbox-run" >> "$STUB_ROOT/calls.txt"', 'cat "$STUB_ROOT/run.log"', 'exit "${STUB_RUN_EXIT:-0}"']);
+  spineStub(root);
   const calls = () => readFileSync(path.join(root, "calls.txt"), "utf8");
   return { root, calls, v: path.join(root, "share", "vetting", "tool-2.0.0") };
 }
@@ -526,10 +566,11 @@ test("a vetting run scans what this run unpacked, not an earlier copy", { skip }
   const { root, calls, v } = vetShare();
   const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"]);
   assert.equal(r.status, 0, r.out);
-  assert.ok(existsSync(path.join(v, "copy", "packages", "some-cli", "index.js")), r.out);
-  assert.ok(!existsSync(path.join(v, "copy", "packages", "stale")), "the earlier copy was scanned");
+  assert.ok(existsSync(path.join(v, "sandbox", "node_modules", "some-cli", "index.js")), r.out);
+  assert.ok(!existsSync(path.join(v, "sandbox", "node_modules", "stale")), "the earlier copy was scanned");
+  assert.ok(!existsSync(path.join(v, "copy", "packages", "stale")), "an earlier run's copy was left");
   assert.match(r.out, /resolved some-cli@2\.0\.0 \| packages 1 /);
-  assert.match(calls(), /osv-scanner\ngitleaks\ntrivy\nsandbox-run\n$/);
+  assert.match(calls(), /\ntrivy\nsandbox-run\nspine gitleaks\nspine osv-scanner\n$/);
   assert.ok(!calls().includes("an earlier lockfile"), "the lockfile was not resolved afresh");
   assert.match(r.out, /^sandbox exit 0$/m);
 });
@@ -543,7 +584,7 @@ test("a vetting run started by a relative path still reaches its sandbox step", 
     { cwd: root },
   );
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(calls(), /sandbox-run\n$/);
+  assert.match(calls(), /sandbox-run\nspine gitleaks\nspine osv-scanner\n$/);
   assert.match(r.stdout, /^sandbox exit 0$/m);
 });
 
@@ -567,6 +608,7 @@ test("a scanner that wrote no report reads as no report, never as an earlier run
   // Left from an earlier run of the same version: two findings and one finding.
   writeFileSync(path.join(v, "out", "gitleaks.json"), '[{"RuleID":"old","File":"a"},{"RuleID":"old","File":"b"}]');
   writeFileSync(path.join(v, "out", "trivy.json"), '{"Results":[{"Secrets":[{}]}]}');
+  writeFileSync(path.join(v, "out", "spine-vet.json"), '{"preRun":{"gitleaks":{"status":"fail","findingsCount":2,"findings":[]},"osv":{"status":"pass","packagesScanned":9}}}');
   const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_SCAN_SILENT: "1" });
   assert.match(r.out, /^OSV: no report /m);
   assert.match(r.out, /^GITLEAKS: no report$/m);
@@ -769,18 +811,12 @@ function binShare(files = {}) {
   const said = (scanner) => `echo "${scanner}" >> "$STUB_ROOT/calls.txt"`;
   const fileAfter = (flag) =>
     `while [ $# -gt 0 ]; do if [ "$1" = "${flag}" ]; then out="$2"; fi; shift; done`;
-  stub(root, "osv-scanner", [
-    said("osv-scanner"),
-    'for a in "$@"; do [ -d "$a" ] || continue; find "$a" -type f | while read -r f; do n=0; [[ "$(basename "$f")" == ${STUB_OSV_PKG:-tool} ]] && n=5; echo "Scanned $f file and found $n packages" >&2; done; done',
-    `echo '{"results":[]}'`,
-  ]);
+  stub(root, "osv-scanner", [said("osv-scanner"), `echo '{"results":[]}'`]);
   stub(root, "gitleaks", [said("gitleaks"), fileAfter("--report-path"), 'echo "[]" > "$out"']);
   stub(root, "trivy", [said("trivy"), 'echo "trivy $1" >> "$STUB_ROOT/calls.txt"', fileAfter("--output"), `echo '{"Results":[]}' > "$out"`]);
-  stub(root, "sandbox-run", [
-    said("sandbox-run"),
+  spineStub(root, [
     '(cd sandbox && find . -type f | sort | tr "\\n" " ") > "$STUB_ROOT/pushed.txt"',
     'printf "%s\\n" "$@" > "$STUB_ROOT/args.txt"',
-    'cat "$STUB_ROOT/run.log"',
   ]);
   const read = (name) => (existsSync(path.join(root, name)) ? readFileSync(path.join(root, name), "utf8") : "");
   return { root, v, read };
@@ -796,7 +832,7 @@ function tarInto(v, name, files) {
   return src;
 }
 
-test("a release binary is unpacked, read by all three scanners, and started in the sandbox from the copy", { skip }, async () => {
+test("a release binary is unpacked, read once by each of the three scanners, and started in the sandbox from the copy", { skip }, async () => {
   const { root, v, read } = binShare({ "share/vetting/tool-2.0.0/copy/stale": ELF });
   tarInto(v, "tool-x86_64.tar.gz", { "tool-2.0.0/tool": ELF, "tool-2.0.0/README.md": "hi\n" });
   writeFileSync(path.join(v, "dl", "tool-x86_64.tar.gz.sha256"), "abc  tool-x86_64.tar.gz\n");
@@ -806,10 +842,13 @@ test("a release binary is unpacked, read by all three scanners, and started in t
   assert.ok(!existsSync(path.join(v, "copy", "stale")), "an earlier copy was scanned");
   assert.ok(!existsSync(path.join(v, "copy", "tool-x86_64.tar.gz.sha256")), "a checksum file was scanned as code");
   // Trivy reads binaries only in rootfs mode; the sandbox gets the copy and the probe.
-  assert.match(read("calls.txt"), /^osv-scanner\ngitleaks\ntrivy\ntrivy rootfs\nsandbox-run\n$/);
+  assert.match(read("calls.txt"), /^trivy\ntrivy rootfs\nsandbox-run\nspine gitleaks\nspine osv-scanner\n$/);
   assert.deepEqual(read("pushed.txt").trim().split(" ").sort(), ["./sandbox-probe.sh", "./tool-2.0.0/README.md", "./tool-2.0.0/tool"]);
-  assert.deepEqual(read("args.txt").trimEnd().split("\n"), [
-    "--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "--cmd", "true", "./tool-2.0.0/tool --version",
+  const args = read("args.txt").trimEnd().split("\n");
+  assert.match(args[7], /\/share\/vetting\/tool-2\.0\.0\/out\/spine-vet\.json$/);
+  args.splice(7, 1, "<report>");
+  assert.deepEqual(args, [
+    "--type", "small", "--timeout", "900", "--vet", "sandbox", "--report", "<report>", "--", "bash", "sandbox-probe.sh", "--cmd", "true", "./tool-2.0.0/tool --version",
   ]);
   assert.match(r.out, /^sandbox exit 0$/m);
 });
@@ -902,7 +941,6 @@ test("a start command that failed in the sandbox is no result", { skip }, async 
 test("a binary run reads a silent scanner as no report, Trivy alone as coverage, and passes a sandbox failure on", { skip }, async () => {
   const silent = binShare();
   writeFileSync(path.join(silent.v, "dl", "tool"), ELF);
-  stub(silent.root, "gitleaks", ["exit 127"]);
 
   const trivyOnly = binShare();
   writeFileSync(path.join(trivyOnly.v, "dl", "gobin"), ELF);
@@ -916,7 +954,7 @@ test("a binary run reads a silent scanner as no report, Trivy alone as coverage,
   stub(failed.root, "sandbox-run", ['cat "$STUB_ROOT/run.log"', "exit 1"]);
 
   const [a, b, c] = await Promise.all([
-    runIn(silent.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]),
+    runIn(silent.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"], { STUB_SCAN_SILENT: "1" }),
     runIn(trivyOnly.root, "binary-vet.sh", ["tool", "2.0.0", "./gobin"], { STUB_OSV_PKG: "nothing" }),
     runIn(failed.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]),
   ]);
@@ -1165,5 +1203,50 @@ test("pinned-sandbox.sh locks VETTING_BACKEND to spine, rejects depot/bogus, sta
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+// Replay: each vetting run scans each file once per scanner. Gitleaks and OSV-Scanner run only
+// in Spine's pre-run (the sandbox step), Trivy only in the script; a second copy fails here.
+test("each scanner runs once per vetting run, npm and binary alike", { skip }, async () => {
+  const npm = vetShare();
+  const bin = binShare();
+  writeFileSync(path.join(bin.v, "dl", "tool"), ELF);
+  const [a, b] = await Promise.all([
+    runIn(npm.root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"]),
+    runIn(bin.root, "binary-vet.sh", ["tool", "2.0.0", "./tool"]),
+  ]);
+  assert.equal(a.status, 0, a.out);
+  assert.equal(b.status, 0, b.out);
+  for (const calls of [npm.calls(), bin.read("calls.txt")]) {
+    const count = (name) => calls.split("\n").filter((l) => l === name).length;
+    assert.equal(count("spine gitleaks"), 1, calls);
+    assert.equal(count("spine osv-scanner"), 1, calls);
+    assert.equal(count("trivy"), 1, calls);
+    assert.equal(count("gitleaks"), 0, `a second Gitleaks scan ran:\n${calls}`);
+    assert.equal(count("osv-scanner"), 0, `a second OSV-Scanner scan ran:\n${calls}`);
+  }
+  // And no vetting script calls either scanner itself.
+  for (const script of ["pinned-vet.sh", "binary-vet.sh", "pinned-sandbox.sh"]) {
+    const text = readFileSync(path.join(vetting, script), "utf8").split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    assert.ok(!/(^|[;&|(]\s*)(osv-scanner|gitleaks)\s/m.test(text), `${script} runs a scanner of its own`);
+  }
+});
+
+test("Gitleaks findings from Spine's pre-run are printed as before, grouped by rule and file", { skip }, async () => {
+  const { root } = vetShare();
+  const r = await runIn(root, "pinned-vet.sh", ["tool", "some-cli", "2.0.0"], { STUB_GITLEAKS_FINDINGS: "3" });
+  assert.match(r.out, /^GITLEAKS: 3 findings$/m);
+  assert.match(r.out, /^  2 generic-api-key node_modules\/x\/f0\.js$/m);
+  assert.match(r.out, /^  1 generic-api-key node_modules\/x\/f1\.js$/m);
+  assert.match(r.out, /^OSV: read 1 packages;/m);
+});
+
+test("a release that brings its own .vet-lock/ is no result: it could pose as the tag lockfile", { skip }, async () => {
+  const { root, v, read } = binShare();
+  tarInto(v, "tool.tar.gz", { "tool": ELF, ".vet-lock/Cargo.lock": "version = 3\n" });
+  const r = await runIn(root, "binary-vet.sh", ["tool", "2.0.0", "./tool"], { STUB_OSV_PKG: "Cargo.lock" });
+  assert.match(r.out, /SANDBOX: no result \(the release holds \.vet-lock: vet it by hand\)/);
+  assert.notEqual(r.status, 0, r.out);
+  assert.ok(!read("calls.txt").includes("spine"), "the release was sent to the sandbox");
 });
 });
