@@ -70,12 +70,18 @@ Replay score (`node scripts/limited-failover-replay.mjs`, 14 sanitized cases inc
 - `rev_1beccfd40bf7`, `rev_aa8a3d3c93e6`, `rev_d86e42145ac2`: tests for `readT3Snapshot` (recent quota notice on an unpressured pool read; older turns and first messages only on pressured pools), for a retried send failing again until it is dropped after 3 sends, and for "Claude spent, Gemini nearly spent" deciding `wait` with a time.
 - `rev_26256e1f74f4`: this Verification section now records each Change's own sandbox run.
 
+### Third follow-up Change: AI review findings on `chg_1f3a2794f741` (1 medium, 1 low; both fixed)
+
+- `rev_b38c820ab80c`: a retried continuation whose new pool runs low is no longer thrown away: it is handed to the sweep, which moves the thread and sends the continuation on the pool with room; the retry is cleared only once that succeeds.
+- `rev_abcd7c2a251f`: threads waiting on a retried send are left out of the reactive planner's actions before its per-tick cap (they still supply pool evidence), so they never take a cap slot from another failed thread.
+
 ## Verification
 
 - Live dry-run against Spine's `statev2.sqlite` (19:57 UTC): 0 actions, 1 skip (`snoozed_past_reset`, the WeCare-Wix thread); pools: Gemini and Codex drained, Claude has room.
 - Spine sandbox suite (`spine-sandbox.mjs --push .`): first run 1 fail (old test assumed the 15 s grace, now 5 s; test updated); rerun `# tests 1251 # pass 1249 # fail 0 # skipped 2`, `exit=0`.
 - First follow-up `chg_0aabae1dac04` (landed, proof 571 pass): sandbox `# tests 1257 # pass 1255 # fail 0 # skipped 2`, exit 0; replay unchanged.
 - Second follow-up (this round): sandbox `# tests 1276 # pass 1274 # fail 0 # skipped 2`, exit 0 (4 new watcher tests incl. a real SQLite `readT3Snapshot` read).
+- Third follow-up (this round): sandbox `# tests 1297 # pass 1295 # fail 0 # skipped 2`, exit 0 (2 new watcher tests: handed-over retry kept until the sweep's continuation succeeds; pending thread takes no cap slot).
 - Live proof, no owner action: 20:55:47 UTC the sweep moved `mcp:13c03edf…` ("Spine Cockpit /healthz" job) off spent Gemini to Opus 5.5 high; 20:56:17 the reactive planner sent its continuation; both log lines carry `undoCmd`. The other Gemini thread (`mcp:2bdb8846…`) was settled at 20:33, so it is correctly left.
 - Replay: before (HEAD watcher) 0 automatic / 14 missed; after 8 automatic / 6 mid-turn / 0 missed. Property 12 (1500 runs) passes.
 - Landed: Spine Change `chg_6d5c26ff6c90` (proof 563 pass), mirrored to `spine-mirror/main`; the Spine plugin checkout auto-updated to it. Timer copied to `~/.config/systemd/user/` (old copy backed up as `~/.local/share/claude-cookbook/limited-failover/limited-failover.timer.bak-20261217`), `daemon-reload`, restarted: fires every 30 s.

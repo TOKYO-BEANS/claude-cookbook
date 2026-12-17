@@ -326,6 +326,7 @@ export function planFailovers({
   maxPerWindow = MAX_FAILOVERS_PER_WINDOW,
   windowMs = FAILOVER_WINDOW_MS,
   providerCooldownMs = PROVIDER_COOLDOWN_MS,
+  noActionThreadIds = new Set(),
 }) {
   const handledRuns = isObj(state?.handledRuns) ? state.handledRuns : {};
   const threadState = isObj(state?.threads) ? state.threads : {};
@@ -357,6 +358,8 @@ export function planFailovers({
   for (const thread of threads) {
     const threadId = thread.threadId ?? thread.id;
     if (onlyThreadId && threadId !== onlyThreadId) continue;
+    // Threads waiting on a retried send feed pool evidence above but get no second switch (nor a cap slot).
+    if (noActionThreadIds.has(threadId)) continue;
     const runs = runsByThread.get(threadId) ?? [];
     if (!runs.length) continue;
     const latestRun = runs[runs.length - 1];
@@ -483,6 +486,7 @@ export function planDrainSweep({
   nowMs = Date.now(),
   onlyThreadId = null,
   skipThreadIds = new Set(),
+  resumeThreadIds = new Set(),
   excludedProviders = new Set(),
   sweepProviders = null,
   maxPerWindow = MAX_FAILOVERS_PER_WINDOW,
@@ -549,7 +553,8 @@ export function planDrainSweep({
     const endedOnDrain =
       !!latest && latest.status === "completed" && normalizeProvider(latest.providerInstanceId ?? latest.provider) === prov &&
       (stats?.quotaNotice === true || (stats?.assistantCount === 0 && typeof stats?.durationMs === "number" && stats.durationMs <= EMPTY_RUN_MAX_MS));
-    let kind = endedOnDrain && !snoozed && !thread.pinnedAt ? "continue" : "configure";
+    // A thread whose retried continuation was handed over (its new pool ran low) still owes that turn.
+    let kind = (endedOnDrain || resumeThreadIds.has(threadId)) && !snoozed && !thread.pinnedAt ? "continue" : "configure";
     if (kind === "continue") {
       const recent = (Array.isArray(threadState[threadId]?.events) ? threadState[threadId].events : []).filter((ev) => typeof ev?.atMs === "number" && nowMs - ev.atMs < windowMs && ev.kind !== "configure");
       if (recent.length >= maxPerWindow || continues >= maxContinues) kind = "configure";
@@ -621,9 +626,14 @@ export function planPendingSends({ threads = [], runsByThread = new Map(), state
     const snoozedMs = parseIsoMs(t.snoozedUntil);
     const held = !!t.pinnedAt || (snoozedMs !== null && snoozedMs > nowMs);
     const targetLow = pools?.[ps.toProvider]?.near === true;
-    if (stale || moved || held || targetLow || t.deletedAt || t.archivedAt || t.settledAt) {
-      const why = stale ? "continuation retries used up" : held ? "thread pinned or snoozed since; never messaged" : targetLow ? `${ps.toProvider} is nearly spent now; the sweep moves the thread instead` : "thread moved on since the failed send";
+    if (stale || moved || held || t.deletedAt || t.archivedAt || t.settledAt) {
+      const why = stale ? "continuation retries used up" : held ? "thread pinned or snoozed since; never messaged" : "thread moved on since the failed send";
       skipped.push({ threadId: tid, code: "pending_send_dropped", why, drop: true });
+      continue;
+    }
+    if (targetLow) {
+      // Kept until the sweep's move with continuation succeeds (the watcher clears it then).
+      skipped.push({ threadId: tid, code: "pending_send_handover", why: `${ps.toProvider} is nearly spent now; the sweep moves the thread and sends the continuation there`, resume: true });
       continue;
     }
     if (t.activeRunId || (latest && BUSY_RUN_STATUSES.has(latest.status)) || (t.pendingRequestCount ?? 0) > 0) continue;
@@ -635,7 +645,8 @@ export function planPendingSends({ threads = [], runsByThread = new Map(), state
 // One watcher tick, pure: retries of failed sends, the reactive plan for failed turns, then the proactive drain sweep.
 export function planTick({ snapshot, repoByCheckout = new Map(), budget, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, minAgeMs = MIN_FAILED_AGE_MS, maxPerTick = MAX_FAILOVERS_PER_TICK, sweepProviders = null }) {
   // Every thread's failed runs feed pool evidence, pending-send threads included.
-  const plan0 = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
+  const withPending = new Set(Object.entries(isObj(state?.threads) ? state.threads : {}).filter(([, e]) => isObj(e?.pendingSend)).map(([tid]) => tid));
+  const plan0 = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick, noActionThreadIds: withPending });
   const noticed = quotaNoticeLimits({ ...snapshot, latestRunStats: snapshot.latestRunStats ?? new Map(), nowMs });
   const observed = { ...plan0.observedProviderLimits };
   for (const [p, info] of Object.entries(noticed)) if (!observed[p] || info.untilMs > (observed[p].untilMs ?? 0)) observed[p] = info;
@@ -658,6 +669,7 @@ export function planTick({ snapshot, repoByCheckout = new Map(), budget, state =
     nowMs,
     onlyThreadId,
     skipThreadIds: new Set([...plan.actions, ...plan.skipped, ...pending.actions].map((a) => a.threadId)),
+    resumeThreadIds: new Set(pending.skipped.filter((x) => x.resume).map((x) => x.threadId)),
     excludedProviders: new Set(Object.keys(observed)),
     sweepProviders,
     maxContinues: maxPerTick,

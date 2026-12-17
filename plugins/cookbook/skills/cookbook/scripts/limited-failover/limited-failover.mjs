@@ -534,6 +534,8 @@ export async function main(args, opts = {}) {
       writeLog("send");
       results.push({ threadId: act.threadId, title: act.title, runId: act.runId, kind: act.kind, to: chosen, status: "resent", why: act.why });
     } else if (applied.ok) {
+      // A sweep continuation that took over a handed-over retry settles it.
+      if (act.kind === "continue" && state.threads[act.threadId]?.pendingSend) delete state.threads[act.threadId].pendingSend;
       if (act.runId && act.kind === "continue") {
         state.handledRuns[act.runId] = { status: "switched", atMs: nowMs, attempts: prevAttempts + 1, fromProvider: act.failedProvider, toProvider: chosen.providerInstanceId, toModel: chosen.model };
       }
