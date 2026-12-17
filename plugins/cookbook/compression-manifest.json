@@ -441,9 +441,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/google.md": {
-      "compressed_sha": "d61c7f8e213aad06",
-      "bytes": 2858,
-      "est_tokens": 715,
+      "compressed_sha": "dc097975db4a6570",
+      "bytes": 3508,
+      "est_tokens": 877,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -707,9 +707,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/seo.md": {
-      "compressed_sha": "1797500af7f24d4d",
-      "bytes": 3734,
-      "est_tokens": 934,
+      "compressed_sha": "7c970127879a5ae4",
+      "bytes": 3793,
+      "est_tokens": 949,
       "audited": true,
       "updated_at": "2026-12-17"
     },

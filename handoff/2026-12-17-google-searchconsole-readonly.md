@@ -36,3 +36,12 @@ The job ran in the chat "Google Search Console logins: read-only" (laptop thread
 **Outstanding.**
 - GitHub draft PR #46 in sign-in-tools stays open (see owner words above). The sign-in-tools `HANDOFF.md` entry of 17 December 2026 says "PR #46 is closed once Spine lands"; that line is superseded by the owner's words above.
 - The laptop keeps local branches with commits on no remote (`fix/searchconsole-readonly-scopes` and its `-rt-1` worktree `/home/mk/.t3/worktrees/sign-in-tools/t3-2d3751e4-f0fb0d9c647aad42`, `adopt-keeps-note`, `linux-port`, `adopt-damaged-note`). The first is fully contained in Spine Change `chg_53c93b163df4`; the others predate this job. Left untouched; no owner action.
+
+## Follow-up Change, 17 December 2026: Spine AI review findings on `chg_545b58372644`
+
+The first Cookbook Change of this job (`chg_545b58372644`, `spine-mirror/main` 42d779a) landed with proof 370 pass, but its Spine AI review (Claude Opus) listed one medium security finding and two low findings. A security finding is fixed, never answered, so this follow-up Change fixes all three:
+- `rev_b98a51dd840e` (medium, security), `recipes/google.md`: the consent steps had dropped the owner's check of account and scopes on Google's consent page before Allow, and said "ticks every box". Because the agent builds the consent link, that would let any scope (for example full `webmasters`, which needs a new owner yes) be granted unseen. Now the agent names the scopes in plain words in chat with the link; the owner compares them on the consent page, cancels if anything differs, ticks only those boxes, then clicks Allow; `google status` stays as a second check afterwards.
+- `rev_ac7f6c490455` (low), `recipes/google.md`: wrong scopes are fixed by re-running `google login` with the full scope list (it replaces the grant); `google logout` (which revokes the whole grant, and is not yet tried on Linux) for a wrong account, and first for a too-broad grant (re-running `google login` only overwrites the local key and never revokes at Google; the auditor's third pass found this).
+- `rev_3e6b37cae493` (low), `recipes/seo.md`: the exit code of `google api … > "$f"` is captured with `echo "exit=$?"` so the summary script can check it.
+
+Verification for this follow-up: `context-density-check.mjs` clean; the same independent `cookbook:reader` auditor re-checked the two recipes (Spec v2); Spine sandbox and Spine proof on this Change.
