@@ -32,7 +32,7 @@ const byFit = ({ claude, fable, gemini, codex = false }) => ({
   standard: claude ? M.opus : null,
   hard: claude ? (fable ? M.fable : M.opus) : null,
   neon: gemini ? { ...M.gemini, scope: "tokyo-beans-only" } : codex ? { ...M.codex, scope: "tokyo-beans-only" } : claude ? M.opus : null,
-  astra: codex ? { ...M.codex, scope: "tokyo-beans-only" } : claude ? (fable ? M.fable : M.opus) : gemini ? { ...M.gemini, scope: "tokyo-beans-only" } : null,
+  astra: codex ? { ...M.codex, scope: "tokyo-beans-only" } : gemini ? { ...M.gemini, scope: "tokyo-beans-only" } : claude ? (fable ? M.fable : M.opus) : null,
 });
 const STATES = [true, false].flatMap((claude) => [true, false].flatMap((fable) => [true, false].flatMap((gemini) => [true, false].map((codex) => ({ claude, fable, gemini, codex })))));
 const decisionOf = (s) => ({ byFit: byFit(s), why: "test", claude: { wait: s.claude ? null : { until: NOW + DAY } } });
@@ -120,11 +120,11 @@ test("planLaunch: every fit, provider and budget state gives a flagship at high 
         assert.deepEqual(lintBrief([...p.brief, "Intake: dispatched from abc12345; do not re-dispatch", "## Outcome", "x", "## Owner's words", "> x"].join("\n")).filter((k) => k !== "repository"), [], at);
         // The Codex start gate: a Claude chat never starts another provider in another project.
         if (provider === "claude") assert.equal(p.modelSelection.provider, "claudeAgent", at);
-        const relays = provider === "claude" && s.claude && ((fit === "neon" && (s.gemini || s.codex)) || (fit === "astra" && s.codex));
+        const relays = provider === "claude" && s.claude && ((fit === "neon" && (s.gemini || s.codex)) || (fit === "astra" && (s.codex || s.gemini)));
         assert.equal(p.relay !== null, relays, at);
         if (relays) {
           assert.equal(p.modelSelection.model, M.opus.model, at);
-          const expectedRelay = fit === "astra" ? M.codex : (s.gemini ? M.gemini : M.codex);
+          const expectedRelay = fit === "astra" ? (s.codex ? M.codex : M.gemini) : (s.gemini ? M.gemini : M.codex);
           assert.equal(p.relay.model, expectedRelay.model, at);
           assert.ok(p.brief[1].includes(`first step, unless you are ${expectedRelay.label} already: hand this checkout, this brief word for word and its attachments (intake.mjs attachments) to ${expectedRelay.label}`), at);
         }

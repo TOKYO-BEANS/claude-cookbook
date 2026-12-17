@@ -2782,6 +2782,38 @@ describe("work-queue.mjs normalized raw quota telemetry (extractQuotaUsageRaw & 
     const waitAuto = selectTeammate(ownAuto, soonerCodexWait, 0);
     assert.equal(waitAuto.runnable, false);
     assert.equal(waitAuto.waitUntil, resetMs - 5000);
+
+    // Codex concurrency cap (anti-stampede): when 1 Codex lane is already active, do NOT launch a 2nd Astra lane;
+    // fail over to Gemini first, then Claude, else wait with concurrency cap reason.
+    const allThreeOk = interpretBudget({
+      source: "live",
+      decision: {
+        model: "opus",
+        held: false,
+        claude: { available: true, model: "opus", why: "ok", target: { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", label: "Opus 5.5 high", options: { effort: "high" } } },
+        gemini: { available: true, drained: false, why: "ok", target: { providerInstanceId: "antigravity", model: "gemini-4-neon", label: "Gemini 4 Neon high", options: { thought_level: "high" } } },
+        codex: { available: true, drained: false, why: "ok", target: { providerInstanceId: "codex", model: "gpt-6.3-astra", label: "GPT-6.3 Astra high", options: { reasoningEffort: "high" } } },
+      },
+    });
+    const cdxCappedToGem = selectTeammate(ownCdx, allThreeOk, 1, { caller: "gemini", activeCodexLanes: 1 });
+    assert.equal(cdxCappedToGem.runnable, true);
+    assert.equal(cdxCappedToGem.teammate, "gemini");
+    assert.match(cdxCappedToGem.reason, /Codex concurrency cap reached/);
+
+    const cdxCappedWait = selectTeammate(ownAuto, b, 1, { caller: "gemini", activeCodexLanes: 1 });
+    assert.equal(cdxCappedWait.runnable, false);
+    assert.match(cdxCappedWait.reason, /Codex concurrency cap reached/);
+
+    const pickedCapped = pickNextSlice({
+      queue: makeQueue([ownCdx]),
+      maxLanes: 4,
+      activeLanes: 1,
+      activeCodexLanes: 1,
+      boardClaims: [],
+      budget: allThreeOk,
+    });
+    assert.equal(pickedCapped.action, "launch");
+    assert.equal(pickedCapped.teammate.teammate, "gemini");
   });
 });
 

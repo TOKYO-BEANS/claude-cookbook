@@ -1800,23 +1800,38 @@ test("3-provider Codex GPT-6.3 Astra: parseCodex, codexStatus, resolveModels, de
   assert.equal(neonToCdx.failover.from, "antigravity");
   assert.equal(neonToCdx.failover.to, "codex");
 
-  // Codex drained on astra fit fails over to Fable when Fable is ready, Opus under Fable guardrail, else Gemini
-  const astraToFable = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  // Codex drained on astra fit fails over to Gemini flagship high first on own repos (owner 17 Dec 2026),
+  // then Claude (Fable when ready, Opus under Fable guardrail) when Gemini is unavailable.
+  const astraToGemFirst = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  assert.equal(astraToGemFirst.model, "gemini");
+  assert.equal(astraToGemFirst.target.model, "gemini-4-neon");
+  assert.equal(astraToGemFirst.byFit.astra.model, "gemini-4-neon");
+  assert.equal(astraToGemFirst.failover.from, "codex");
+  assert.equal(astraToGemFirst.failover.to, "antigravity");
+  assert.equal(astraToGemFirst.failover.scope, "tokyo-beans-only");
+  assert.match(advice(astraToGemFirst), /Codex is spent; fail over on TOKYO-BEANS\/\* repos/);
+  const astraToFable = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemDrained, codex: cdxDrained, fit: "astra" });
   assert.equal(astraToFable.model, "fable");
   assert.equal(astraToFable.target.model, "claude-fable-5-2");
   assert.equal(astraToFable.failover.from, "codex");
   assert.equal(astraToFable.failover.to, "claudeAgent");
-  const astraToOpus = decide(usage({ week: 30, fable: 95 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  const astraToOpus = decide(usage({ week: 30, fable: 95 }), NOW, { gemini: gemDrained, codex: cdxDrained, fit: "astra" });
   assert.equal(astraToOpus.model, "opus");
   assert.equal(astraToOpus.target.model, "claude-opus-5-5");
   const astraToGem = decide(usage({ week: 100, fable: 100 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
   assert.equal(astraToGem.model, "gemini");
   assert.equal(astraToGem.failover.from, "codex");
   assert.equal(astraToGem.failover.to, "antigravity");
-  assert.match(astraToGem.why, /Codex 5-hour limit is spent; the week is spent/);
-  assert.match(astraToGem.failover.why, /the week is spent/);
+  assert.match(astraToGem.why, /Codex 5-hour limit is spent/);
+  assert.match(astraToGem.failover.why, /Gemini 4 Neon high on TOKYO-BEANS\/\* repos/);
   assert.match(advice(astraToGem), /Codex is spent; fail over on TOKYO-BEANS\/\* repos/);
   assert.match(advice(neonToCdx), /Gemini is spent; fail over on TOKYO-BEANS\/\* repos/);
+  // Standard fit with Codex drained and Gemini available also sets Neon-first failover target
+  const stdCdxDrainedGemOk = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemOk, codex: cdxDrained, fit: "standard" });
+  assert.equal(stdCdxDrainedGemOk.failover.from, "codex");
+  assert.equal(stdCdxDrainedGemOk.failover.to, "antigravity");
+  assert.equal(stdCdxDrainedGemOk.failover.model, "gemini-4-neon");
+  assert.match(line(usage({ week: 30, fable: 20 }), stdCdxDrainedGemOk, NOW, "UTC", gemOk, cdxDrained), /Codex is spent: fail over to Gemini 4 Neon high/);
 
   // Cross-peer failover (neon->codex, astra->gemini) with pending Claude banked reset uses the peer immediately + mentions reset
   const pendingWeekly = usage({ week: 99, fable: 100, grants: [grant({ id: "w1", gives_back_weekly: false, type: "weekly" })] });
@@ -1826,12 +1841,17 @@ test("3-provider Codex GPT-6.3 Astra: parseCodex, codexStatus, resolveModels, de
   assert.match(advice(neonPeerRedeem), /use GPT-6\.3 Astra high \(Gemini is spent; fail over on TOKYO-BEANS\/\* repos; a banked weekly reset/);
   assert.doesNotMatch(advice(neonPeerRedeem), /nothing runs/);
 
-  // fit=astra with Codex drained and pending Fable reset (!held): immediate target is Opus, post-redeem model is Fable
+  // fit=astra with Codex & Gemini drained and pending Fable reset (!held): immediate target is Opus, post-redeem model is Fable
   const pendingFable = usage({ week: 60, fable: 96, grants: [grant()] });
-  const astraRedeem = decide(pendingFable, NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  const astraRedeem = decide(pendingFable, NOW, { gemini: gemDrained, codex: cdxDrained, fit: "astra" });
   assert.equal(astraRedeem.model, "fable");
   assert.equal(astraRedeem.target.model, "claude-opus-5-5");
   assert.match(advice(astraRedeem), /after it, use Fable 5\.2 high/);
+  // When Gemini has capacity during pending Fable reset + Codex drained, astra uses Gemini immediately + mentions reset
+  const astraGemPendingFable = decide(pendingFable, NOW, { gemini: gemOk, codex: cdxDrained, fit: "astra" });
+  assert.equal(astraGemPendingFable.model, "gemini");
+  assert.equal(astraGemPendingFable.target.model, "gemini-4-neon");
+  assert.match(advice(astraGemPendingFable), /use Gemini 4 Neon high .*banked Fable reset/);
 
   // fit=standard when Gemini is spent while Codex still has capacity mentions Codex alongside Claude in advice()
   const stdGemSpentCdxOk = decide(usage({ week: 30, fable: 20 }), NOW, { gemini: gemDrained, codex: cdxOk, fit: "standard" });

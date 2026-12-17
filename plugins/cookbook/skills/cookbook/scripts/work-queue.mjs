@@ -51,6 +51,7 @@ export const BOARD_DROP_MS = 7 * 24 * 3_600_000; // matches board.mjs DROP_MS
 export const WAITING_CLAIM_MAX_FUTURE_MS = BOARD_DROP_MS; // max future horizon trusted for a waiting claim's parsed wake/ETA
 export const DEFAULT_SHARED_QUEUE_FILES = Object.freeze(["docs/work-queue.json"]);
 export const DEFAULT_PRIORITY = 100;
+export const DEFAULT_MAX_CODEX_LANES = 1; // cap concurrent Codex Astra lanes so 5h pool does not stampede
 
 export const VALID_STATUSES = Object.freeze(["ready", "in-progress", "blocked-on-owner", "done"]);
 export const VALID_TARGET_MACHINES = Object.freeze(["spine", "laptop"]);
@@ -1709,15 +1710,28 @@ export function interpretBudget(raw) {
   };
 }
 
-export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" } = {}) {
+export function selectTeammate(
+  item,
+  budget,
+  activeLanes = 0,
+  { caller = "auto", activeCodexLanes = 0, maxCodexLanes = DEFAULT_MAX_CODEX_LANES } = {},
+) {
   if (!VALID_CALLERS.includes(caller)) {
     throw new Error(`caller must be one of ${VALID_CALLERS.join(", ")}`);
   }
   const ownRepo = isTokyoBeansRepo(item.repo);
   const claudeOk = budget.claude.available === true && budget.claude.target !== null;
   const geminiOk = ownRepo && budget.gemini.available === true && budget.gemini.target !== null;
-  const codexOk = ownRepo && budget.codex?.available === true && budget.codex?.target !== null;
-  const codexWhy = budget.codex?.why ?? "Codex usage unknown";
+  const codexRawOk = ownRepo && budget.codex?.available === true && budget.codex?.target !== null;
+  const codexCapped =
+    Number.isInteger(activeCodexLanes) &&
+    Number.isInteger(maxCodexLanes) &&
+    maxCodexLanes >= 0 &&
+    activeCodexLanes >= maxCodexLanes;
+  const codexOk = codexRawOk && !codexCapped;
+  const codexWhy = codexCapped && codexRawOk
+    ? `Codex concurrency cap reached (${activeCodexLanes}/${maxCodexLanes} active Astra lane${maxCodexLanes === 1 ? "" : "s"})`
+    : (budget.codex?.why ?? "Codex usage unknown");
   const codexWait = budget.codex?.waitUntil ?? null;
 
   const makeChoice = (teammate, target, reason) => ({
@@ -1836,7 +1850,7 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
       runnable: false,
       waitUntil: earliestWait(...waitCandidates),
       waitCandidates,
-      reason: budget.codex?.drained === true
+      reason: budget.codex?.drained === true || (codexCapped && codexRawOk)
         ? `Gemini (${budget.gemini.why}), Codex (${codexWhy}), and Claude (${budget.claude.why}) are unavailable`
         : `both Gemini (${budget.gemini.why}) and Claude (${budget.claude.why}) are unavailable`,
     };
@@ -1879,7 +1893,7 @@ export function selectTeammate(item, budget, activeLanes = 0, { caller = "auto" 
     runnable: false,
     waitUntil: earliestWait(...waitCandidates),
     waitCandidates,
-    reason: budget.codex?.drained === true
+    reason: budget.codex?.drained === true || (codexCapped && codexRawOk)
       ? `Claude (${budget.claude.why}), Gemini (${budget.gemini.why}), and Codex (${codexWhy}) are unavailable`
       : `both Claude (${budget.claude.why}) and Gemini (${budget.gemini.why}) are unavailable`,
   };
@@ -2017,6 +2031,8 @@ export function pickNextSlice({
   queue,
   maxLanes = queue.defaultMaxLanes ?? 4,
   activeLanes = null,
+  activeCodexLanes = 0,
+  maxCodexLanes = DEFAULT_MAX_CODEX_LANES,
   boardClaims = [],
   staleBoardClaims = [],
   boardWarning = null,
@@ -2119,7 +2135,7 @@ export function pickNextSlice({
       continue;
     }
 
-    const selection = selectTeammate(item, budget, computedActiveLanes, { caller });
+    const selection = selectTeammate(item, budget, computedActiveLanes, { caller, activeCodexLanes, maxCodexLanes });
     if (!selection.runnable) {
       budgetBlockedCount += 1;
       earliestBudgetWait = earliestWait(earliestBudgetWait, selection.waitUntil);
@@ -2553,6 +2569,8 @@ const SUBCOMMAND_FLAGS = Object.freeze({
     "queue",
     "max-lanes",
     "active-lanes",
+    "active-codex-lanes",
+    "max-codex-lanes",
     "caller",
     "repo-dir",
     "work-root",
@@ -2710,6 +2728,14 @@ export function runCli(
         flags["active-lanes"] !== undefined
           ? parseIntFlag(flags["active-lanes"], "active-lanes", { min: 0, max: 64 })
           : null;
+      const activeCodexLanes =
+        flags["active-codex-lanes"] !== undefined
+          ? parseIntFlag(flags["active-codex-lanes"], "active-codex-lanes", { min: 0, max: 64 })
+          : 0;
+      const maxCodexLanes =
+        flags["max-codex-lanes"] !== undefined
+          ? parseIntFlag(flags["max-codex-lanes"], "max-codex-lanes", { min: 0, max: 16 })
+          : DEFAULT_MAX_CODEX_LANES;
       const caller = flags.caller ?? "auto";
       if (!VALID_CALLERS.includes(caller)) {
         throw new Error(`--caller must be one of ${VALID_CALLERS.join(", ")}`);
@@ -2767,6 +2793,8 @@ export function runCli(
         queue,
         maxLanes,
         activeLanes,
+        activeCodexLanes,
+        maxCodexLanes,
         boardClaims,
         staleBoardClaims,
         boardWarning,

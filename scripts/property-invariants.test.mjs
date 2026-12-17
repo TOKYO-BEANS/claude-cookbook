@@ -119,6 +119,13 @@ describe("fast-check property invariants", () => {
           assert.notEqual(d.model, "fable");
         }
 
+        // Neon-first Codex/Astra failover invariant (owner 17 Dec 2026):
+        // when fit=astra and Codex is unavailable while Gemini has fresh capacity, decide() MUST pick Gemini first.
+        if (x.fit === "astra" && d.codex.available !== true && d.gemini.available === true) {
+          assert.equal(d.model, "gemini", "astra failover must prefer Gemini flagship high before Claude");
+          assert.equal(d.byFit.astra?.providerInstanceId, "antigravity");
+        }
+
         // geminiStatus & codexStatus totality.
         const gs = geminiStatus(gem, BASE_NOW, DEFAULT_MODELS);
         assert.ok(gs.available === null || typeof gs.available === "boolean");

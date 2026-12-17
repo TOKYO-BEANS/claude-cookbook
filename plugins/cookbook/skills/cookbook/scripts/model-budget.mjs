@@ -333,7 +333,7 @@ export function decide(u, now, { gemini = null, codex = null, models = DEFAULT_M
     standard: claude.available ? models.opus : null,
     hard: claude.available ? (fableReady ? models.fable : models.opus) : null,
     neon: geminiScoped ?? codexScoped ?? (claude.available ? models.opus : null),
-    astra: codexScoped ?? (claude.available ? (fableReady ? models.fable : models.opus) : null) ?? geminiScoped,
+    astra: codexScoped ?? geminiScoped ?? (claude.available ? (fableReady ? models.fable : models.opus) : null),
   };
 
   let model = claudeModel;
@@ -407,29 +407,30 @@ export function decide(u, now, { gemini = null, codex = null, models = DEFAULT_M
       target = null;
     }
   } else if (fit === "astra") {
+    // Codex/Astra failover order (owner 17 Dec 2026): Gemini flagship high first on TOKYO-BEANS/* repos, then Claude (Fable/Opus high).
     if (cdx.available === true) {
       model = "codex";
       why = "Codex has capacity for hard TOKYO-BEANS/* work";
       wait = null;
       target = codexModel;
-    } else if (claude.available) {
-      model = fableAvailable ? "fable" : "opus";
-      target = redeem ? models.opus : (model === "fable" ? models.fable : models.opus);
-      why = `${cdx.why}; use ${target.label}`;
-      wait = null;
-      if (cdx.drained === true) {
-        failover = peerFailover("codex", "claudeAgent", target, "all", `${cdx.why}; fail over to ${target.label}`);
-      }
     } else if (gem.available === true) {
       model = "gemini";
-      const reason = cdx.drained === true && claudeModel === "wait" ? `${cdx.why}; ${claudeWhy}` : cdx.why;
-      why = `${reason}; use ${models.gemini.label} on TOKYO-BEANS/* repos`;
+      why = `${cdx.why}; use ${models.gemini.label} on TOKYO-BEANS/* repos`;
       wait = null;
       target = models.gemini;
       if (cdx.drained === true) {
-        failover = peerFailover("codex", "antigravity", models.gemini, "tokyo-beans-only", `${reason}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`);
-      } else if (claudeModel === "wait") {
-        failover = peerFailover("claudeAgent", "antigravity", models.gemini, "tokyo-beans-only", `${claudeWhy}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`);
+        failover = peerFailover("codex", "antigravity", models.gemini, "tokyo-beans-only", `${cdx.why}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`);
+      }
+    } else if (claude.available) {
+      model = fableAvailable ? "fable" : "opus";
+      target = redeem ? models.opus : (model === "fable" ? models.fable : models.opus);
+      const reason = cdx.drained === true && gem.drained === true ? `${cdx.why}; ${gem.why}` : cdx.why;
+      why = `${reason}; use ${target.label}`;
+      wait = null;
+      if (cdx.drained === true) {
+        failover = peerFailover("codex", "claudeAgent", target, "all", `${reason}; fail over to ${target.label}`);
+      } else if (gem.drained === true) {
+        failover = peerFailover("antigravity", "claudeAgent", target, "all", `${gem.why}; fail over to ${target.label}`);
       }
     } else if (redeem) {
       model = claudeModel;
@@ -491,7 +492,9 @@ export function decide(u, now, { gemini = null, codex = null, models = DEFAULT_M
   } else if (gem.drained === true && !held) {
     failover = peerFailover("antigravity", "claudeAgent", claudeImmediate, "all", `${gem.why}; fail over to ${claudeImmediate.label}`);
   } else if (cdx.drained === true && !held) {
-    failover = peerFailover("codex", "claudeAgent", claudeImmediate, "all", `${cdx.why}; fail over to ${claudeImmediate.label}`);
+    failover = gem.available === true
+      ? peerFailover("codex", "antigravity", models.gemini, "tokyo-beans-only", `${cdx.why}; fail over to ${models.gemini.label} on TOKYO-BEANS/* repos`)
+      : peerFailover("codex", "claudeAgent", claudeImmediate, "all", `${cdx.why}; fail over to ${claudeImmediate.label}`);
   }
 
   return { fit, model, why, redeem, wait, pace, warn, held, target, failover, fable, byFit, claude, gemini: gem, codex: cdx, models };
@@ -542,7 +545,7 @@ export function line(u, d, now, timeZone, geminiUsage = null, codexUsage = null)
     const extra = d.failover?.from === "antigravity"
       ? ` Gemini is spent: fail over to ${labelOf(M, "opus")}.`
       : d.failover?.from === "codex"
-        ? ` Codex is spent: fail over to ${labelOf(M, "opus")}.`
+        ? ` Codex is spent: fail over to ${labelOf(M, d.failover.to === "antigravity" ? "gemini" : "opus")}.`
         : "";
     if (d.gemini?.available === true && d.codex?.available === true) {
       if (d.fable?.available) {
@@ -571,7 +574,7 @@ export function line(u, d, now, timeZone, geminiUsage = null, codexUsage = null)
     const extra = d.fit !== "neon" && d.failover?.from === "antigravity"
       ? ` Gemini is spent: fail over to ${labelOf(M, d.model)}.`
       : d.fit !== "astra" && d.failover?.from === "codex"
-        ? ` Codex is spent: fail over to ${labelOf(M, d.model)}.`
+        ? ` Codex is spent: fail over to ${labelOf(M, d.failover.to === "antigravity" ? "gemini" : d.model)}.`
         : "";
     act = `Use ${labelOf(M, d.model)}: ${d.why}.${extra}`;
   }
