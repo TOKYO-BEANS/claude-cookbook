@@ -343,11 +343,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/codex.md": {
-      "compressed_sha": "e9392a450e3eb62d",
-      "bytes": 5120,
-      "est_tokens": 1280,
+      "compressed_sha": "aaffe5e9cde07941",
+      "bytes": 5343,
+      "est_tokens": 1336,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/compaction.md": {
       "compressed_sha": "5259eb5fbb313fbe",
@@ -483,11 +483,11 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/intake.md": {
-      "compressed_sha": "c066aff5226ad26f",
-      "bytes": 7984,
-      "est_tokens": 1996,
+      "compressed_sha": "f84d7df5d3829f7c",
+      "bytes": 7991,
+      "est_tokens": 1998,
       "audited": true,
-      "updated_at": "2026-12-16"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/jj.md": {
       "compressed_sha": "e884f2afa8446f65",
@@ -532,18 +532,18 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/model-budget-setup.md": {
-      "compressed_sha": "d3babc37a1becb19",
-      "bytes": 6589,
-      "est_tokens": 1648,
+      "compressed_sha": "cade6c01d47eacbf",
+      "bytes": 7646,
+      "est_tokens": 1912,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/model-budget.md": {
-      "compressed_sha": "14182a0741fbcfbf",
-      "bytes": 8023,
-      "est_tokens": 2006,
+      "compressed_sha": "f3f0a798e4695305",
+      "bytes": 8192,
+      "est_tokens": 2048,
       "audited": true,
-      "updated_at": "2026-12-15"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/owner-questions.md": {
       "compressed_sha": "6eb41d3d8e7a76a9",
@@ -945,11 +945,11 @@
       "updated_at": "2026-12-10"
     },
     "skills/cookbook/recipes/work-queue.md": {
-      "compressed_sha": "29edbd620c4aee8a",
-      "bytes": 8013,
-      "est_tokens": 2004,
+      "compressed_sha": "6525cb8566df8118",
+      "bytes": 8017,
+      "est_tokens": 2005,
       "audited": true,
-      "updated_at": "2026-12-16"
+      "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/workflows.md": {
       "compressed_sha": "78e4b302dd301218",

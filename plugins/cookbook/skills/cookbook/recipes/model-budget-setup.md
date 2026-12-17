@@ -1,6 +1,6 @@
 # The model budget: T3 Code settings, proofs, dead ends
 
-Part of [model-budget](model-budget.md). Checked 15 Dec 2026.
+Part of [model-budget](model-budget.md). Checked 17 Dec 2026.
 
 ## T3 Code's own settings
 
@@ -23,6 +23,7 @@ Part of [model-budget](model-budget.md). Checked 15 Dec 2026.
   - `~/.t3/caches/codex.json`: `usageLimits.windows` (`primary`/`session` 5h, `secondary`/`weekly` 7d) & `models[]` (`gpt-6.3-astra` flagship resolution).
   - All three caches are unsigned, read via `readOwnFile` (plain file, `O_NOFOLLOW`, owner uid, sole group), validated on every field, & NEVER written into signed cache files. Usage figures require `<1h` freshness; `claudeAgent.json` figures are used ONLY when no signed reading `<1h` old exists & none can be read — advice can trail T3 Code by 50 min (Fable 90% signed vs 97% there), kept because signing answers a security finding. Newest-sibling family labels are derived strictly from regex-validated slugs (NEVER raw JSON `name` strings).
 - **Banked resets:** T3 Code's list, read while file shows it, never saved: [model-budget-resets](model-budget-resets.md).
+- **In-place cross-provider handoff on stopped/`! Limited` threads (proved 17 Dec 2026):** once a turn ends (`status: "failed"`, `failure.class: "usage_limit"`, no active turn), `t3 thread configure --provider <id> --model <slug> --option <k>=<v> <threadId>` + `t3 thread send <threadId> <msg>` switches provider in-place, preserves worktree/branch/claims, & triggers T3's native `provider_handoff` (`full_thread_summary`). Automated by `scripts/limited-failover/limited-failover.mjs` (0 AI quota; reads `statev2.sqlite` read-only + cached `model-budget.mjs`; Codex -> Gemini high 1st else Claude high; Gemini -> Codex else Claude; Claude -> peer on non-Claude-only `TOKYO-BEANS/*`; runs `codex-start-check.mjs` before non-Claude switches; never switches outside/untrusted/Stack-Atlas/security-audit/`texts/` threads to peers or `--no-codex`/vetting to Codex; anti-loop: per-run ledger, excluded limited providers until `resetAt`, max 2 failovers/4h/thread, TOCTOU re-check; logs 1-step undo to `~/.local/share/claude-cookbook/limited-failover/log.jsonl`).
 - **Self-switching same-provider thread:** `t3_thread_configure` then `t3_thread_send` w/ `queue` -> queued turn ran on Opus 5.5 unattended.
 
 ## Dead ends
