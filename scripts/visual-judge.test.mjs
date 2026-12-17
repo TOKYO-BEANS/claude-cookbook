@@ -2820,7 +2820,7 @@ describe("visual-judge.mjs opt-in locked-down OpenAI Codex (gpt-*-astra) backend
         spawn(_cmd, _args, opts) {
           isolated = opts.env.CODEX_HOME;
           assert.equal(isolated, resolve(opts.cwd, "../codex-home"));
-          assert.notEqual(opts.env.HOME, home);
+          assert.equal(opts.env.HOME, resolve(opts.cwd, ".."));
           assert.equal(statSync(isolated).mode & 0o777, 0o700);
           assert.deepEqual(readdirSync(isolated).sort(), expected);
           for (const name of expected) assert.equal(readlinkSync(join(isolated, name)), join(source, name));
