@@ -12,6 +12,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 import { defaultDest } from "./archive.mjs";
+import { isSettleCall, queuedMessage, settleOutcome } from "../../../../hooks/owner-questions-lib.mjs";
 
 const DAY = 86_400_000;
 /** Review spotlight threshold (chars) for Weekly lessons — NOT a hard reply limit. */
@@ -131,7 +132,7 @@ function isClosingToolCall(tc) {
   return candidates.some((v) => typeof v === "string" && CLOSING_TOOL_RE.test(v.trim()));
 }
 
-/** Signals of one session's records: { provider, project, session, start, errors, owner, replies, directives, unsettledAntigravity }. */
+/** Signals of one session's records: { provider, project, session, start, errors, owner, replies, directives, unsettledAntigravity, cancelledSettles }. */
 export function sessionSignals(records, { provider = "", project = "", session = "" } = {}) {
   const tools = new Map();
   let pendingTools = [];
@@ -146,6 +147,16 @@ export function sessionSignals(records, { provider = "", project = "", session =
   let agEndedWithReply = false;
   let agLastReplyPreview = "";
   const out = { provider, project, session, start: null, errors: [], owner: [], replies: [], directives: [] };
+  // Claude turns whose settle a later message cancelled (same rule as the owner-questions Stop hook).
+  const cancelledSettles = [];
+  let seq = 0;
+  let turnAt = { settleAt: 0, messageAt: 0, askAt: 0 };
+  let turnMessage = "";
+  const closeClaudeTurn = () => {
+    if (settleOutcome(turnAt).cancelled) cancelledSettles.push({ message: clip(oneLine(turnMessage), 120) });
+    turnAt = { settleAt: 0, messageAt: 0, askAt: 0 };
+    turnMessage = "";
+  };
   const handleCodexItem = (item) => {
     if (!item || typeof item !== "object") return;
     if (item.type === "function_call" || item.type === "custom_tool_call" || item.type === "local_shell_call") {
@@ -251,11 +262,27 @@ export function sessionSignals(records, { provider = "", project = "", session =
       out.owner.push(clip(typed, 400));
       continue;
     }
+    if (r.type === "attachment") {
+      const msg = queuedMessage(r);
+      if (msg !== null) {
+        turnAt.messageAt = ++seq;
+        turnMessage = msg;
+        const typed = stripAttachmentPrefix(oneLine(msg));
+        if (typed && !HARNESS_PREFIX.test(typed)) out.owner.push(clip(typed, 400));
+      }
+      continue;
+    }
     const content = r.message?.content;
     if (r.type === "assistant") {
       if (!inferredProvider) inferredProvider = "claude";
       if (Array.isArray(content)) {
-        for (const b of content) if (b?.type === "tool_use") tools.set(b.id, b.name);
+        for (const b of content) {
+          if (b?.type !== "tool_use") continue;
+          tools.set(b.id, b.name);
+          if (r.isSidechain) continue;
+          if (isSettleCall({ name: b.name, input: b.input ?? {} }, undefined)) turnAt.settleAt = ++seq;
+          if (b.name === "AskUserQuestion") turnAt.askAt = ++seq;
+        }
       }
       if (!r.isSidechain && !r.isMeta && !r.isApiErrorMessage && r.message?.model !== "<synthetic>") {
         const msgId = typeof r.message?.id === "string" ? r.message.id.trim() : "";
@@ -284,11 +311,13 @@ export function sessionSignals(records, { provider = "", project = "", session =
       }
       continue;
     }
+    closeClaudeTurn();
     const typed = stripAttachmentPrefix(oneLine(textOf(content)));
     // Harness text, slash-command wrappers and system notes are not the owner's words.
     if (!typed || HARNESS_PREFIX.test(typed)) continue;
     out.owner.push(clip(typed, 400));
   }
+  closeClaudeTurn();
   for (const key of assistantOrder) {
     const turn = assistantTurns.get(key);
     if (turn.hasTool || !turn.texts.length) continue;
@@ -309,6 +338,7 @@ export function sessionSignals(records, { provider = "", project = "", session =
   if (inferredProvider === "antigravity" && !out.isSubagent && agEndedWithReply && !agTurnClosed) {
     out.unsettledAntigravity = { preview: agLastReplyPreview };
   }
+  if (inferredProvider === "claude" && cancelledSettles.length) out.cancelledSettles = cancelledSettles;
   return out;
 }
 
@@ -452,6 +482,15 @@ export function buildDigest(sessions, { days, now = Date.now(), longReplyChars =
       ...unsettledAg.map((s) => `- **${String(s.start ?? "").slice(0, 10) || "unknown-date"}** \`${s.project} ${String(s.session ?? "").slice(0, 8)}\` — ${s.unsettledAntigravity.preview}`),
     ]
     : ["No unsettled Antigravity sessions recorded."];
+  const cancelled = sessions
+    .filter((s) => s.provider === "claude" && s.cancelledSettles?.length)
+    .sort((a, b) => String(a.start ?? "").localeCompare(String(b.start ?? "")) || String(a.session ?? "").localeCompare(String(b.session ?? "")));
+  const cancelledSection = cancelled.length
+    ? [
+      `${cancelled.length} Claude session${cancelled.length === 1 ? "" : "s"} settled, then got a message in the same turn and did not settle again, so the chat stayed unsettled (the owner-questions Stop hook stops this from 17 Dec 2026; a hit here means it slipped through):`,
+      ...cancelled.map((s) => `- **${String(s.start ?? "").slice(0, 10) || "unknown-date"}** \`${s.project} ${String(s.session ?? "").slice(0, 8)}\` — ${s.cancelledSettles.length}x, last message: ${s.cancelledSettles.at(-1).message}`),
+    ]
+    : ["No cancelled settles recorded."];
   const lines = [
     `# Agent log digest: ${days} days to ${new Date(now).toISOString().slice(0, 10)}`, "",
     `${sessionSummary}, ${sessions.reduce((n, s) => n + s.errors.length, 0)} tool errors, ${sessions.reduce((n, s) => n + s.owner.length, 0)} owner messages.`, "",
@@ -463,6 +502,8 @@ export function buildDigest(sessions, { days, now = Date.now(), longReplyChars =
     ...directiveSection,
     "", "## Unsettled Antigravity sessions", "",
     ...unsettledAgSection,
+    "", "## Settles cancelled by a later message (Claude)", "",
+    ...cancelledSection,
     "", "## What the owner typed, by session", "",
   ];
   for (const s of [...sessions].filter((x) => x.owner.length).sort((a, b) => String(a.start).localeCompare(String(b.start)))) {

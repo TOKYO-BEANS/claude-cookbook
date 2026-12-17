@@ -613,3 +613,11 @@ test("hooks.json runs the intake hook at a message and before a chat is started"
   assert.equal(pre.length, 1);
   for (const tool of ["mcp__t3-code__t3_thread_launch", "mcp__t3-code__create_threads"]) assert.match(tool, new RegExp(`^(${pre[0].matcher})$`));
 });
+
+test("the Inbox note says to catch up newest first and runs the three launch gates up front (17 Dec 2026)", () => {
+  assert.match(INTAKE_NOTE, /Catch up newest first before reading any doc: `node "[^"]+recent-state\.mjs" --repo <name>`/);
+  assert.match(INTAKE_NOTE, /--all --since <when>/);
+  const gates = INTAKE_NOTE.slice(INTAKE_NOTE.indexOf("Three checks gate the launch"));
+  const order = [/board\.mjs" look/, /t3_thread_list` with allProjects, settled false, includeSubagents false/, /intake\.mjs" lint/].map((r) => gates.search(r));
+  assert.ok(order.every((i) => i > 0) && order[0] < order[1] && order[1] < order[2], `gate order ${order}`);
+});

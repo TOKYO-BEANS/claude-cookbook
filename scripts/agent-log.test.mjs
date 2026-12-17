@@ -617,6 +617,27 @@ test("digest parses archived Claude, Antigravity, and Codex sessions with provid
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test("sessionSignals flags a Claude settle cancelled by a later message and keeps that message as the owner's words", () => {
+  const settle = (threadId) => ({ type: "assistant", message: { id: `m${Math.random()}`, content: [{ type: "tool_use", id: `t${Math.random()}`, name: "mcp__t3-code__t3_thread_organize", input: { action: "settle", ...(threadId ? { threadId } : {}) } }] } });
+  const prompt = (text) => ({ type: "user", timestamp: "2026-12-17T11:30:00Z", message: { role: "user", content: text } });
+  const queued = (text, commandMode = "prompt") => ({ type: "attachment", attachment: { type: "queued_command", prompt: text, commandMode } });
+  const reply = (text) => ({ type: "assistant", message: { id: `m${Math.random()}`, content: [{ type: "text", text }] } });
+  const hit = sessionSignals([prompt("check the DNS"), settle(), queued("and on the other host?"), reply("Answer."), prompt("it is not settled?"), settle(), reply("Fixed.")], { provider: "claude", project: "inbox", session: "abcd1234-x" });
+  assert.deepEqual(hit.cancelledSettles, [{ message: "and on the other host?" }]);
+  assert.ok(hit.owner.includes("and on the other host?"), "a mid-turn message is the owner's words");
+  const clean = [
+    sessionSignals([prompt("a"), settle(), queued("x"), reply("b"), settle()], { provider: "claude", project: "p", session: "resettled" }),
+    sessionSignals([prompt("a"), settle(), queued("<task-notification>", "task-notification"), reply("b")], { provider: "claude", project: "p", session: "notified" }),
+    sessionSignals([prompt("a"), settle("mcp:other"), queued("x"), reply("b")], { provider: "claude", project: "p", session: "otherthread" }),
+  ];
+  for (const s of clean) assert.equal(s.cancelledSettles, undefined, s.session);
+  const md = buildDigest([hit, ...clean], { days: 7, now: Date.parse("2026-12-17T12:00:00Z") });
+  assert.match(md, /## Settles cancelled by a later message \(Claude\)/);
+  assert.match(md, /1 Claude session settled, then got a message/);
+  assert.match(md, /`inbox abcd1234` — 1x, last message: and on the other host\?/);
+  assert.match(buildDigest(clean, { days: 7 }), /No cancelled settles recorded\./);
+});
+
 test("matchStandingDirectives and standingDirectives detect all standing-rule cues without false positives", () => {
   assert.equal(STANDING_DIRECTIVE_PATTERNS.length, 6);
   assert.deepEqual(matchStandingDirectives("Please make sure this always runs and remember never to skip it"), ["make sure", "always", "remember", "never"]);

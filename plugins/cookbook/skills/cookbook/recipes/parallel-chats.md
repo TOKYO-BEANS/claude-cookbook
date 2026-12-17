@@ -54,6 +54,7 @@ Owner correction (4 December 2026):
 - In multi-chat repos, each entry is a new file `handoff/YYYY-MM-DD-short-name.md`, NEVER a new top of `HANDOFF.md` (why: prevents 2 PRs editing same lines).
 - Here `HANDOFF.md` is closed and `npm test` fails when changed; PRs w/ entries there must move them to a file.
 - Read handoff: newest files in `handoff/`, then search `HANDOFF.md` for older entries.
+- Catch up newest first (handoff, open chats, live probe, commits) & source line for money/date facts: [catch-up](catch-up.md).
 - Plugin has no version number, so no PR sets one: [the plugin's version is its commit](plugin-version.md).
 
 ## Owner decisions & job results

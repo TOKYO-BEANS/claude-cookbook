@@ -3,6 +3,7 @@
 // is stopped once until the thread is settled.
 import test from "node:test";
 import assert from "node:assert/strict";
+import fc from "fast-check";
 import { spawnSync } from "node:child_process";
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import {
   readTranscript,
   run,
   sessionMode,
+  settleOutcome,
 } from "../plugins/cookbook/hooks/owner-questions-lib.mjs";
 import { askJev } from "../plugins/cookbook/hooks/owner-questions-jev.mjs";
 import { askBroker, pipeName, startBroker } from "../plugins/cookbook/hooks/owner-questions-broker.mjs";
@@ -478,4 +480,60 @@ test("owner-questions broker caches ok verdicts by text and skips Jev on invaria
   });
   assert.equal(dialogAsked, null);
   assert.equal(classifyCalls, 0, "dialog turn that already called AskUserQuestion skipped Jev");
+});
+
+// ---------- a settle cancelled by a message that came after it ----------
+// T3 keeps a thread active when a message arrives after the settle call. Claude Code writes such a
+// mid-turn message as a queued_command attachment, so the turn's settle no longer counts.
+const QUEUED = (text, commandMode = "prompt") => ({ type: "attachment", attachment: { type: "queued_command", prompt: text, commandMode } });
+const replay = readFileSync(new URL("./fixtures/owner-questions/settle-cancelled-replay.jsonl", import.meta.url), "utf8");
+const replayEntries = replay.trim().split("\n").map((l) => JSON.parse(l));
+
+test("replay of the 17 Dec 2026 Inbox turn: settle, then an owner message, so the settle is cancelled", () => {
+  const t = readTranscript(replay, { threadId: THREAD });
+  assert.equal(t.settled, false);
+  assert.deepEqual(t.settleCancelled, { message: "and on the other host?" });
+});
+
+test("the replayed turn is stopped once, whatever Jev says, with the re-settle instruction", async () => {
+  const { out, logs } = await hook({ text: "Plain answer to the follow-up.", entries: replayEntries });
+  assert.equal(out.decision, "block");
+  assert.match(out.reason, /then a new message arrived \("and on the other host\?"\)/);
+  assert.match(out.reason, /call t3_thread_organize with action settle again as your last tool call/);
+  assert.equal(logs[0].settleCancelled, true);
+  const empty = await hook({ text: "", entries: replayEntries });
+  assert.equal(empty.out.decision, "block", "an empty closing does not skip the check");
+  const again = await hook({ text: "x", entries: replayEntries, active: true });
+  assert.equal(again.out, null, "the second stop passes: it never loops");
+});
+
+test("a settle after the late message, a dialog, or the marker clears it; notifications and earlier messages do not cancel", async () => {
+  const base = [T3_TOOLS, prompt("go"), SETTLE(), result(), QUEUED("one more thing")];
+  const pass = async (entries) => (await hook({ text: "Answered.", entries })).out;
+  assert.equal(await pass([...base, say("a"), SETTLE(), result(), say("Answered.")]), null, "settled again");
+  assert.equal(await pass([...base, ASK(), result(), say("Answered.")]), null, "asked with the dialog");
+  assert.equal(await pass([T3_TOOLS, prompt("go"), SETTLE(), result(), QUEUED("<task-notification>", "task-notification"), say("Answered.")]), null, "a task notification is no message");
+  assert.equal(await pass([T3_TOOLS, prompt("go"), QUEUED("early"), say("a"), SETTLE(), result(), say("Answered.")]), null, "a message before the settle");
+  assert.equal(await pass([T3_TOOLS, prompt("go"), SETTLE(), result(), say("x"), prompt("next turn"), say("Answered.")]), null, "a new turn is not a cancelled settle");
+  const other = await pass([T3_TOOLS, prompt("go"), call("mcp__t3-code__t3_thread_organize", { action: "settle", threadId: "mcp:other" }), result(), QUEUED("x"), say("Answered.")]);
+  assert.equal(other, null, "settling another thread is not this thread's settle");
+  const img = readTranscript(jsonl([T3_TOOLS, prompt("go"), SETTLE(), { type: "attachment", attachment: { type: "queued_command", prompt: [{ type: "image" }], commandMode: "prompt" } }]), { threadId: THREAD });
+  assert.ok(img.settleCancelled, "a message with only an image still cancels");
+});
+
+test("property: the transcript reader agrees with the settle rule for any order of turn events", () => {
+  const kinds = ["settle", "message", "ask", "notify", "bash"];
+  const build = { settle: SETTLE, message: () => QUEUED("m"), ask: ASK, notify: () => QUEUED("n", "task-notification"), bash: () => call("Bash") };
+  fc.assert(
+    fc.property(fc.array(fc.constantFrom(...kinds), { maxLength: 12 }), (events) => {
+      const t = readTranscript(jsonl([T3_TOOLS, prompt("old"), SETTLE(), QUEUED("old"), prompt("go"), ...events.map((k) => build[k]())]), { threadId: THREAD });
+      const last = (k) => events.lastIndexOf(k) + 1;
+      const expected = settleOutcome({ settleAt: last("settle"), messageAt: last("message"), askAt: last("ask") });
+      const lateMsg = last("settle") > 0 && last("message") > last("settle");
+      assert.equal(t.settled, last("settle") > 0 && !lateMsg);
+      assert.equal(Boolean(t.settleCancelled), lateMsg && !(last("ask") > last("message")));
+      assert.deepEqual({ settled: t.settled, cancelled: Boolean(t.settleCancelled) }, expected);
+    }),
+    { seed: 20261217, numRuns: 300 },
+  );
 });

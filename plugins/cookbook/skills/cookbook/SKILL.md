@@ -89,7 +89,7 @@ description: Task-to-tool recipes and stack tool list. Use starting any non-triv
 | Open owner questions & settling chats | Cookbook `owner-questions` Stop hook (**TypeSafe / Jev**) | hook phrase list, say aloud | [owner-questions](recipes/owner-questions.md) |
 | Owner replies: clear, context-sized | global `CLAUDE.md` & weekly length check | — | [owner-replies](recipes/owner-replies.md) |
 | Parallel chats: other chat's Q or held area/files | `owner-answers` hooks & `board.mjs`; **T3 Code** threads | manual checks pre-ask/edit | [parallel-chats](recipes/parallel-chats.md), [board](recipes/board.md) |
-| Memory; lessons | repo handoff (`HANDOFF.md` / `handoff/`); auto-memory (owner prefs) | — | [parallel-chats](recipes/parallel-chats.md), [learning-loop](recipes/learning-loop.md) |
+| Memory; lessons | repo handoff (`HANDOFF.md` / `handoff/`); auto-memory (owner prefs) | — | [parallel-chats](recipes/parallel-chats.md), [catch-up](recipes/catch-up.md), [learning-loop](recipes/learning-loop.md) |
 | Scheduled plain script | systemd user timer | — | [scheduled-runs](recipes/scheduled-runs.md) |
 | Scheduled agent run | **T3 Code** scheduled task | — | [scheduled-runs](recipes/scheduled-runs.md) |
 | Scripted Claude Code (`claude -p`) | scripted-runs rules | — | [scripted-runs](recipes/scripted-runs.md) |

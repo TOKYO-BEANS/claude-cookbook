@@ -35,6 +35,30 @@ const isPrompt = (o) => {
   return typeof c === "string" || (Array.isArray(c) && c.some((x) => x?.type === "text"));
 };
 
+// A message the owner (or another chat) sent while the turn was running: Claude Code writes it as a
+// queued_command attachment, not as a user prompt, and the turn goes on. Background-task
+// notifications use the same attachment with commandMode "task-notification"; they are not messages.
+export function queuedMessage(o) {
+  if (o?.type !== "attachment" || o.isSidechain) return null;
+  const a = o.attachment ?? {};
+  if (a.type !== "queued_command" || a.commandMode === "task-notification") return null;
+  const p = a.prompt;
+  const text = typeof p === "string" ? p : Array.isArray(p) ? p.filter((x) => x?.type === "text").map((x) => x.text).join(" ") : "";
+  return text.trim() || "(a message with only an attachment)";
+}
+
+export const isSettleCall = (c, threadId) => c?.name === ORGANIZE && c.input?.action === "settle" && ownThread(c.input, threadId);
+
+// T3 settles a thread when the turn ends, unless a message arrived after the settle call: that
+// message leaves the thread active (17 Dec 2026, an Inbox chat: settle, then a one-line owner
+// follow-up, answered, no second settle, so the chat stayed unsettled). Positions are the order of
+// events in one turn; 0 means "not in this turn". A dialog (AskUserQuestion) after the message means
+// the chat now waits on the owner on purpose, so it is not a cancelled settle.
+export function settleOutcome({ settleAt = 0, messageAt = 0, askAt = 0 }) {
+  const cancelled = settleAt > 0 && messageAt > settleAt;
+  return { settled: settleAt > 0 && !cancelled, cancelled: cancelled && !(askAt > messageAt) };
+}
+
 // Reads a JSONL transcript. Only lines that can matter are parsed.
 export function readTranscript(text, { threadId } = {}) {
   const lines = String(text ?? "").split("\n");
@@ -42,6 +66,9 @@ export function readTranscript(text, { threadId } = {}) {
   let scripted = false;
   let marked = false;
   let turnCalls = [];
+  let seq = 0;
+  let at = { settleAt: 0, messageAt: 0, askAt: 0 };
+  let lateMessage = "";
   for (const line of lines) {
     if (!line) continue;
     const maybe = line.includes('"attachment"') || line.includes('"tool_use"') || line.includes('"user"');
@@ -56,17 +83,27 @@ export function readTranscript(text, { threadId } = {}) {
       const a = o.attachment ?? {};
       if (a.type === "deferred_tools_delta" && Array.isArray(a.addedNames) && a.addedNames.includes(ORGANIZE)) t3Tools = true;
       if (a.type === "budget_usd") scripted = true;
+      const msg = queuedMessage(o);
+      if (msg !== null) {
+        at.messageAt = ++seq;
+        lateMessage = msg;
+      }
       continue;
     }
     if (o.isSidechain) continue;
     if (isPrompt(o)) {
       turnCalls = [];
+      at = { settleAt: 0, messageAt: 0, askAt: 0 };
+      lateMessage = "";
       continue;
     }
     if (o.type !== "assistant" || !Array.isArray(o.message?.content)) continue;
     for (const c of o.message.content) {
       if (c?.type !== "tool_use") continue;
-      turnCalls.push({ name: c.name, input: c.input ?? {} });
+      const tc = { name: c.name, input: c.input ?? {} };
+      turnCalls.push(tc);
+      if (isSettleCall(tc, threadId)) at.settleAt = ++seq;
+      if (c.name === ASK) at.askAt = ++seq;
       if (String(c.name).startsWith("mcp__t3-code__")) t3Tools = true; // tools loaded up front
       if (c.name === UPDATE && ownThread(c.input, threadId)) {
         if (c.input?.action === "rename") marked = String(c.input.title ?? "").startsWith(MARKER.trim());
@@ -75,8 +112,8 @@ export function readTranscript(text, { threadId } = {}) {
     }
   }
   const asked = turnCalls.some((c) => c.name === ASK);
-  const settled = turnCalls.some((c) => c.name === ORGANIZE && c.input.action === "settle" && ownThread(c.input, threadId));
-  return { t3Tools, scripted, marked, turnCalls, asked, settled };
+  const { settled, cancelled } = settleOutcome(at);
+  return { t3Tools, scripted, marked, turnCalls, asked, settled, settleCancelled: cancelled ? { message: lateMessage } : null };
 }
 
 // "full": a T3 thread (dialog, marker, settle). "dialog": a terminal or desktop session.
@@ -109,13 +146,22 @@ const SETTLE =
 const CHOICE = `Owner-question check: this thread is marked as waiting on the owner (its title starts with "${MARKER.trim()}"), but your closing message puts a choice or a yes to them in prose. The marker only stands for an action the owner must do first; a choice goes in the dialog. Ask each choice with AskUserQuestion now, one question per item, each with a "Not now" option, and act on the answers. If the only thing left with the owner is that action, end with one line naming it.`;
 const UNMARK = `Owner-question check: this thread is still marked as waiting on the owner (its title starts with "${MARKER.trim()}"), but your closing message leaves nothing with them. If the question is answered: unpin the thread (t3_thread_organize, action unpin) and give it back its title (t3_thread_update, action rename to the earlier title, or regenerate_title). If it still waits on an action by the owner, begin your closing message with that action.`;
 
+const clipLine = (s, n) => {
+  const t = String(s ?? "").replace(/\s+/g, " ").trim();
+  return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+};
+export const resettleText = (message) =>
+  `Owner-question check: this turn settled the thread, then a new message arrived ("${clipLine(message, 80)}"). T3 keeps a thread active when a message comes after the settle call, so this chat will stay unsettled. Answer the message, then call t3_thread_organize with action settle again as your last tool call. If your answer leaves something with the owner, ask it with AskUserQuestion instead of settling; if it starts work that keeps running, say in one line what will wake this chat.`;
+
 export function decide({ mode, turn, verdict }) {
   const problems = [];
+  const resettle = mode === "full" && Boolean(turn.settleCancelled) && !turn.marked;
   if (verdict.owner && !turn.asked && !turn.marked) problems.push("owner");
-  if (mode === "full" && verdict.done && !turn.settled && !(verdict.owner && turn.marked)) problems.push("settle");
+  if (resettle) problems.push("resettle");
+  else if (mode === "full" && verdict.done && !turn.settled && !(verdict.owner && turn.marked)) problems.push("settle");
   if (mode === "full" && turn.marked && !verdict.owner) problems.push("unmark");
   if (mode === "full" && verdict.owner && verdict.choice && turn.marked && !turn.asked) problems.push("choice");
-  const text = { owner: mode === "full" ? OWNER_FULL : OWNER_DIALOG, settle: SETTLE, unmark: UNMARK, choice: CHOICE };
+  const text = { owner: mode === "full" ? OWNER_FULL : OWNER_DIALOG, settle: SETTLE, unmark: UNMARK, choice: CHOICE, resettle: resettleText(turn.settleCancelled?.message) };
   return { problems, reason: problems.map((p) => text[p]).join("\n\n") };
 }
 
@@ -164,7 +210,8 @@ export async function run({ input, env, readFile, classify, log, now = () => Dat
     // Skip the Jev call whenever decide() is mathematically invariant (no problem can fire).
     const noOwnerCheck = transcript.asked && !transcript.marked;
     const noDoneCheck = mode !== "full" || transcript.settled;
-    if ((noOwnerCheck && noDoneCheck) || (!transcript.marked && text.trim() === "")) return null;
+    const resettle = mode === "full" && Boolean(transcript.settleCancelled) && !transcript.marked;
+    if (!resettle && ((noOwnerCheck && noDoneCheck) || (!transcript.marked && text.trim() === ""))) return null;
     const verdict = verdictFrom(await classify(text), text);
     const { problems, reason } = decide({ mode, turn: transcript, verdict });
     log({
@@ -179,6 +226,7 @@ export async function run({ input, env, readFile, classify, log, now = () => Dat
       asked: transcript.asked,
       marked: transcript.marked,
       settled: transcript.settled,
+      settleCancelled: Boolean(transcript.settleCancelled),
       problems,
       ms: now() - started,
     });
