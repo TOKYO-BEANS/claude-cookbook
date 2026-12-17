@@ -604,7 +604,8 @@ export function quotaNoticeLimits({ threads = [], runsByThread = new Map(), late
 }
 
 // Continuations whose send failed after the switch took: retry while nothing else ran on the thread.
-export function planPendingSends({ threads = [], runsByThread = new Map(), state = emptyState(), nowMs = Date.now(), onlyThreadId = null }) {
+// Dropped (and left to the sweep) when the owner pinned or snoozed the thread since, or its new pool runs low.
+export function planPendingSends({ threads = [], runsByThread = new Map(), state = emptyState(), nowMs = Date.now(), onlyThreadId = null, pools = {} }) {
   const actions = [];
   const skipped = [];
   const byId = new Map(threads.map((t) => [t.threadId ?? t.id, t]));
@@ -617,8 +618,12 @@ export function planPendingSends({ threads = [], runsByThread = new Map(), state
     const latest = rs[rs.length - 1] ?? null;
     const stale = typeof ps.atMs !== "number" || nowMs - ps.atMs >= PENDING_SEND_MAX_AGE_MS || (ps.attempts ?? 0) >= MAX_PENDING_SEND_ATTEMPTS;
     const moved = (latest?.runId ?? latest?.id ?? null) !== (ps.runId ?? null) || normalizeProvider(t.providerInstanceId ?? t.modelSelection?.instanceId) !== ps.toProvider;
-    if (stale || moved || t.deletedAt || t.archivedAt || t.settledAt) {
-      skipped.push({ threadId: tid, code: "pending_send_dropped", why: stale ? "continuation retries used up" : "thread moved on since the failed send" , drop: true });
+    const snoozedMs = parseIsoMs(t.snoozedUntil);
+    const held = !!t.pinnedAt || (snoozedMs !== null && snoozedMs > nowMs);
+    const targetLow = pools?.[ps.toProvider]?.near === true;
+    if (stale || moved || held || targetLow || t.deletedAt || t.archivedAt || t.settledAt) {
+      const why = stale ? "continuation retries used up" : held ? "thread pinned or snoozed since; never messaged" : targetLow ? `${ps.toProvider} is nearly spent now; the sweep moves the thread instead` : "thread moved on since the failed send";
+      skipped.push({ threadId: tid, code: "pending_send_dropped", why, drop: true });
       continue;
     }
     if (t.activeRunId || (latest && BUSY_RUN_STATUSES.has(latest.status)) || (t.pendingRequestCount ?? 0) > 0) continue;
@@ -629,14 +634,20 @@ export function planPendingSends({ threads = [], runsByThread = new Map(), state
 
 // One watcher tick, pure: retries of failed sends, the reactive plan for failed turns, then the proactive drain sweep.
 export function planTick({ snapshot, repoByCheckout = new Map(), budget, state = emptyState(), nowMs = Date.now(), onlyThreadId = null, minAgeMs = MIN_FAILED_AGE_MS, maxPerTick = MAX_FAILOVERS_PER_TICK, sweepProviders = null }) {
-  const pending = planPendingSends({ ...snapshot, state, nowMs, onlyThreadId });
-  const pendingIds = new Set(pending.actions.map((a) => a.threadId));
-  const plan = planFailovers({ ...snapshot, threads: (snapshot.threads ?? []).filter((t) => !pendingIds.has(t.threadId ?? t.id)), repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
+  // Every thread's failed runs feed pool evidence, pending-send threads included.
+  const plan0 = planFailovers({ ...snapshot, repoByCheckout, budget, state, nowMs, onlyThreadId, minAgeMs, maxPerTick });
   const noticed = quotaNoticeLimits({ ...snapshot, latestRunStats: snapshot.latestRunStats ?? new Map(), nowMs });
-  const observed = { ...plan.observedProviderLimits };
+  const observed = { ...plan0.observedProviderLimits };
   for (const [p, info] of Object.entries(noticed)) if (!observed[p] || info.untilMs > (observed[p].untilMs ?? 0)) observed[p] = info;
   const providerLimits = { ...(isObj(state?.providerLimits) ? state.providerLimits : {}), ...observed };
   const pools = poolPressure(budget, providerLimits, nowMs);
+  const pending = planPendingSends({ ...snapshot, state, nowMs, onlyThreadId, pools });
+  const pendingIds = new Set(pending.actions.map((a) => a.threadId));
+  // A thread waiting on its retried send gets no second switch from the reactive planner.
+  const plan = {
+    actions: plan0.actions.filter((a) => !pendingIds.has(a.threadId)),
+    skipped: plan0.skipped.filter((a) => !pendingIds.has(a.threadId)),
+  };
   const sweep = planDrainSweep({
     ...snapshot,
     latestRunStats: snapshot.latestRunStats ?? new Map(),

@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { DEFAULT_MODELS } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 import * as core from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/core.mjs";
-import { applyInPlaceFailover } from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.mjs";
+import { applyInPlaceFailover, readT3Snapshot } from "../plugins/cookbook/skills/cookbook/scripts/limited-failover/limited-failover.mjs";
 import { budgetFor } from "./limited-failover-replay.mjs";
 import {
   FAILOVER_WINDOW_MS,
@@ -590,6 +590,80 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
     assert.equal(calls, 3);
     const later = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + core.FAILOVER_WINDOW_MS + 60_000, apply });
     assert.equal(later.actions[0]?.status, "error", "tries again once the window has passed");
+  });
+
+  const pendingState = (over = {}) => ({ ...emptyState(), threads: { [TID]: { events: [], pendingSend: { runId: "r1", prompt: "continue", atMs: T0 - 30_000, attempts: 1, toProvider: "claudeAgent", target: DEFAULT_MODELS.opus, ...over } } } });
+  const onClaudeThread = (over = {}) => thread({ providerInstanceId: "claudeAgent", modelSelection: { instanceId: "claudeAgent", model: DEFAULT_MODELS.opus.model, options: [{ id: "effort", value: "high" }] }, ...over });
+
+  test("a pending send is dropped, never sent, when the thread was pinned or snoozed since, or its new pool runs low", () => {
+    const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS);
+    const runs = [completedRun("r1", T0 - 60_000)];
+    const ok = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs }), budget, state: pendingState(), nowMs: T0 });
+    assert.equal(ok.actions[0]?.kind, "send");
+    for (const th of [onClaudeThread({ pinnedAt: iso(T0 - 1000) }), onClaudeThread({ snoozedUntil: iso(T0 + 3_600_000) })]) {
+      const tick = core.planTick({ snapshot: snap({ th, runs }), budget, state: pendingState(), nowMs: T0 });
+      assert.equal(tick.actions.some((a) => a.kind === "send" || a.kind === "continue"), false, "never messaged");
+      assert.match(tick.skipped.find((s) => s.code === "pending_send_dropped").why, /pinned or snoozed/);
+    }
+    // Claude itself nearly spent now: the retry is dropped and the sweep moves the thread (configure-only: it had no new turn).
+    const low = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs }), repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: { ...budgetFor({}, DEFAULT_MODELS), claudeNear: true }, state: pendingState(), nowMs: T0 });
+    assert.match(low.skipped.find((s) => s.code === "pending_send_dropped").why, /nearly spent/);
+    assert.equal(low.actions.some((a) => a.kind === "send"), false);
+    assert.equal(low.actions[0]?.source, "sweep");
+    assert.notEqual(low.actions[0]?.target.providerInstanceId, "claudeAgent");
+  });
+
+  test("a pending thread's own failed quota run still marks its old pool spent", () => {
+    const failed = { runId: "r1", ordinal: 1, providerInstanceId: "antigravity", status: "failed", requestedAt: iso(T0 - 120_000), completedAt: iso(T0 - 60_000) };
+    const quota = [{ type: "error", status: "failed", title: "Usage limit reached", failure: { class: "usage_limit", code: "usageLimitExceeded" } }];
+    const tick = core.planTick({ snapshot: snap({ th: onClaudeThread(), runs: [failed], items: new Map([["r1", quota]]) }), budget: budgetFor({}, DEFAULT_MODELS), state: pendingState(), nowMs: T0, minAgeMs: 0 });
+    assert.equal(tick.pools.antigravity.drained, true);
+    assert.deepEqual(tick.actions.map((a) => a.kind), ["send"], "only the retried send; no second switch");
+  });
+
+  test("retried send that fails again counts an attempt; after 3 sends in all it is dropped", async (t) => {
+    const dir = tmpState(t);
+    const budget = budgetFor({ gemini: "drained", codex: "drained" }, DEFAULT_MODELS);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "state.json"), JSON.stringify(pendingState({ atMs: T0 })));
+    let sends = 0;
+    const apply = (arg) => (assert.equal(arg.skipConfigure, true), sends++, { ok: false, step: "send", error: "t3 thread send failed (exit 1): busy" });
+    const snapshot = snap({ th: onClaudeThread(), runs: [completedRun("r1", T0 - 60_000)] });
+    for (let i = 1; i <= 2; i++) {
+      const out = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + i * 30_000, apply });
+      assert.equal(out.actions[0].status, "error");
+      assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).threads[TID].pendingSend.attempts, 1 + i);
+    }
+    const out = await runMain({ snapshot, budget, stateDir: dir, nowMs: T0 + 90_000, apply });
+    assert.equal(out.actions.length, 0);
+    assert.match(out.skipped.find((s) => s.code === "pending_send_dropped").why, /retries used up/);
+    assert.equal(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).threads[TID]?.pendingSend, undefined);
+    assert.equal(sends, 2);
+  });
+
+  test("readT3Snapshot reads recent turns on every pool (quota notice), older ones and first messages only on pressured pools", async (t) => {
+    const dir = tmpState(t);
+    const dbPath = join(dir, "statev2.sqlite");
+    const mk = (id, prov, endMs, text) => ({
+      thread: { threadId: id, projectId: "p1", title: id, providerInstanceId: prov, payload: { modelSelection: { instanceId: prov, model: "m", options: [] } } },
+      run: { runId: `${id}:r1`, threadId: id, ordinal: 1, providerInstanceId: prov, status: "completed", requestedAt: iso(endMs - 600_000), completedAt: iso(endMs) },
+      item: { runId: `${id}:r1`, payload: { type: "assistant_message", status: "completed", text } },
+      msg: { threadId: id, payload: { role: "user", text: `brief ${id}` } },
+    });
+    const rows = [
+      mk("mcp:fresh-notice", "codex", T0 - 60_000, "⚠ Individual quota reached for this model"),
+      mk("mcp:old-notice", "codex", T0 - core.PROVIDER_COOLDOWN_MS - 60_000, "⚠ Individual quota reached for this model"),
+      mk("mcp:pressured-old", "antigravity", T0 - 5 * 3_600_000, "done"),
+    ];
+    createFixtureDb(dbPath, { projects: [{ projectId: "p1", title: "P", workspaceRoot: "/srv/app" }], threads: rows.map((r) => r.thread), runs: rows.map((r) => r.run), items: rows.map((r) => r.item), messages: rows.map((r) => r.msg) });
+    const s = await readT3Snapshot(dbPath, { providersOfInterest: new Set(["antigravity"]), nowMs: T0 });
+    assert.equal(s.latestRunStats.get("mcp:fresh-notice")?.quotaNotice, true);
+    assert.equal(s.latestRunStats.has("mcp:old-notice"), false, "older than the cooldown on an unpressured pool: not read");
+    assert.equal(s.latestRunStats.get("mcp:pressured-old")?.quotaNotice, false);
+    assert.equal(s.firstMsgByThread.has("mcp:pressured-old"), true);
+    assert.equal(s.firstMsgByThread.has("mcp:fresh-notice"), false, "first messages only for pressured pools");
+    const tick = core.planTick({ snapshot: s, budget: budgetFor({}, DEFAULT_MODELS), nowMs: T0 });
+    assert.equal(tick.pools.codex.drained, true, "the fresh notice marks Codex spent");
   });
 
   test("switch took but the continuation send failed: logged with undo, then the send is retried without a second switch", async (t) => {

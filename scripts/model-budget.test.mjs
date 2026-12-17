@@ -1954,5 +1954,7 @@ test("Gemini/Codex nearly spent: 95% boundary on either window, reset time kept,
   }
   // Claude spent and Gemini only nearly spent: wait, never start on Gemini.
   const spent = decide(usage({ week: 99, fable: 100 }), NOW, { gemini: gemNear });
-  assert.notEqual(spent.model, "gemini");
+  assert.equal(spent.model, "wait");
+  assert.equal(spent.target, null);
+  assert.ok(spent.wait?.until > NOW, "waits with a known time");
 });
