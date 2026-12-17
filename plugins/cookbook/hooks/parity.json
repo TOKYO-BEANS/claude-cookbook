@@ -246,7 +246,7 @@
       ],
       "claude": {
         "level": "hook",
-        "how": "plugin hooks.json: PreToolUse refusal on claude-artifacts publish_version, publish_files, edit_version, create_from_type and Claude Docs batch create, when the page title or headings name owner material and the owner did not pick the dialog option \"Publish as artifact\" in this chat."
+        "how": "plugin hooks.json: PreToolUse refusal on claude-artifacts publish_version, publish_files, edit_version, create_from_type and Claude Docs batch create of every new page that is not visual work (by title, no core owner material in title or headings), unless the owner's latest answer to a dialog offering \"Publish as artifact\" picked it; edits pass unless they add core material headings."
       },
       "codex": {
         "level": "instruction",
@@ -258,7 +258,7 @@
         "how": "No claude.ai artifact or Claude Docs tool is wired into Gemini; Antigravity keeps its own plan and walkthrough artifacts in its brain folder, which other providers do not read. The rule in recipes/owner-replies.md and decision-records.md, read through GEMINI.md, says owner material goes into the owning repo.",
         "gap": "Port the gate into the Antigravity hooks file (`freshness-setup.mjs install`) as a check that owner plans and decisions land in a repo file, once a real T3 session of Gemini has shown its hook events run."
       },
-      "sha256": "4f62abc533b2bd0cb6dbeb158244f7974774c5917ad5c9744464e1a143d88f18"
+      "sha256": "743dabd483311946d07a285eebf1c31bf9ac0fce3b1c785a7ba32a770ceb2d61"
     }
   ]
 }

@@ -560,9 +560,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/owner-replies.md": {
-      "compressed_sha": "2e61f1b0c1296abd",
-      "bytes": 5775,
-      "est_tokens": 1444,
+      "compressed_sha": "681b8c6b792b2c18",
+      "bytes": 6107,
+      "est_tokens": 1527,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -861,9 +861,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/video.md": {
-      "compressed_sha": "59393906914e71ae",
-      "bytes": 2992,
-      "est_tokens": 748,
+      "compressed_sha": "88a4d622ca9d4fc4",
+      "bytes": 3027,
+      "est_tokens": 757,
       "audited": true,
       "updated_at": "2026-12-17"
     },

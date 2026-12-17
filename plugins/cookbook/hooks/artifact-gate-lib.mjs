@@ -18,9 +18,14 @@ const CORE_RE = /\b(?:road\s?maps?|plans?|audits?|decisions?|build[\s-]+(?:vs\.?
 // The one owner signal that lets owner material through: this exact dialog option, picked.
 export const OPTION = "Publish as artifact";
 
-// True when the owner picked OPTION in a question dialog of this chat (not a subagent's).
+const picked = (answer, want) => String(answer ?? "").split(/\s*,\s*/).some((x) => x.trim().toLowerCase() === want);
+
+// True when the owner's latest answer to a dialog that offered OPTION picked it (main chat only, not
+// a subagent's). A later answer to such a dialog that leaves OPTION out takes the approval back.
+// An answer record without its questions (older Claude Code) counts only when it picked OPTION.
 export function ownerApproved(jsonl) {
   const want = OPTION.toLowerCase();
+  let approved = false;
   for (const line of String(jsonl ?? "").split("\n")) {
     if (!line || !line.includes('"answers"')) continue;
     let o;
@@ -32,11 +37,12 @@ export function ownerApproved(jsonl) {
     if (o.type !== "user" || o.isSidechain) continue;
     const answers = o.toolUseResult?.answers;
     if (!answers || typeof answers !== "object") continue;
-    for (const a of Object.values(answers)) {
-      if (String(a).split(/\s*,\s*/).some((x) => x.trim().toLowerCase() === want)) return true;
-    }
+    const questions = Array.isArray(o.toolUseResult?.questions) ? o.toolUseResult.questions : [];
+    const offered = questions.filter((q) => (q?.options ?? []).some((opt) => String(opt?.label ?? "").trim().toLowerCase() === want));
+    if (offered.length) approved = offered.some((q) => picked(answers[q.question], want));
+    else if (Object.values(answers).some((a) => picked(a, want))) approved = true;
   }
-  return false;
+  return approved;
 }
 
 // Title and headings of an HTML or Markdown page.
@@ -72,7 +78,7 @@ export const REASON = [
   "Artifact gate (the Cookbook, recipes/owner-replies.md): no claude.ai artifact or Claude doc for a plan, roadmap, audit, report, decision or any other page that is not visual work.",
   'Owner, 17 Dec 2026: "first dont make it an artifact think it actually is in the rules other providers cant read it?" Gemini and Codex cannot open artifacts.',
   "Instead: write it as a doc or handoff entry in the owning repo, land it in a Spine Change, and give the owner the Change page link on spine.nofix.dev. Put each open decision in a question dialog that stands on its own.",
-  `Visual work (a design, preview or game, by its title) passes when neither its title nor its headings name owner material. If the owner wants this page as an artifact anyway, ask them in a question dialog with the option "${OPTION}"; their pick lets every page through for the rest of this chat.`,
+  `Visual work (a design, preview or game, by its title) passes when neither its title nor its headings name owner material. If the owner wants this page as an artifact anyway, ask them in a question dialog with the option "${OPTION}"; their pick lets pages through in this chat until a later answer to such a dialog leaves the option out. If the owner later says no more artifacts, ask that dialog again so the gate closes.`,
 ].join("\n");
 
 const deny = (reason) => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
@@ -83,7 +89,9 @@ export function decide({ tool, input, approved, readFile }) {
   if (approved) return null;
   const text = pageText(tool, input ?? {}, { readFile });
   if (text === null) return null;
-  const title = String(input?.title ?? input?.container?.create?.name ?? "");
+  // An edit to an artifact that already exists passes unless it brings in core owner material.
+  if (/edit_version$/.test(String(tool)) && !input?.title) return CORE_RE.test(text) ? deny(REASON) : null;
+  const title = String(input?.title ?? input?.artifact_title ?? input?.name ?? input?.container?.create?.name ?? "");
   if (VISUAL_RE.test(title) && !CORE_RE.test(text)) return null;
   return deny(REASON);
 }

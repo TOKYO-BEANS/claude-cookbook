@@ -44,6 +44,12 @@ test("only the owner's exact dialog pick approves; words in prompts never do", (
   assert.equal(ownerApproved([prompt("make the roadmap an artifact"), queued("put it in a Claude doc"), relayed("Publish as artifact")].join("\n")), false);
   assert.equal(ownerApproved(line({ type: "user", isSidechain: true, toolUseResult: { answers: { "Q?": "Publish as artifact" } } })), false);
   assert.equal(ownerApproved("not json\n" + answer("Publish as artifact")), true);
+  const ask = (a) => line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "answered" }] }, toolUseResult: { questions: [{ question: "Where?", options: [{ label: "Repo doc + Spine link" }, { label: "Publish as artifact" }] }], answers: { "Where?": a } } });
+  assert.equal(ownerApproved([ask("Publish as artifact")].join("\n")), true);
+  assert.equal(ownerApproved([ask("Publish as artifact"), ask("Repo doc + Spine link")].join("\n")), false);
+  assert.equal(ownerApproved([ask("Repo doc + Spine link"), ask("Publish as artifact")].join("\n")), true);
+  const other = line({ type: "user", toolUseResult: { questions: [{ question: "Colour?", options: [{ label: "Red" }] }], answers: { "Colour?": "Red" } } });
+  assert.equal(ownerApproved([ask("Publish as artifact"), other].join("\n")), true);
 });
 
 test("page text: titles and headings per tool", () => {
@@ -62,6 +68,11 @@ test("decide: decision material refused, visual work and owner asks pass", () =>
   assert.equal(decide({ tool: PUB, input: { title: "Landing page mockup", content: page("Landing page mockup", "Hero") }, approved: false }), null);
   assert.equal(decide({ tool: PUB, input: { title: "Snake game", content: page("Snake") }, approved: false }), null);
   assert.ok(denied(decide({ tool: PUB, input: { title: "Tip calculator", content: page("Tip calculator") }, approved: false })));
+  assert.equal(decide({ tool: "mcp__claude-artifacts__create_from_type", input: { name: "Checkout mockup" }, approved: false }), null);
+  assert.equal(decide({ tool: PUB, input: { artifact_title: "Snake game", content: page("Snake") }, approved: false }), null);
+  assert.equal(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", edits: [{ old_text: "a", new_text: "<p>blue</p>" }] }, approved: false }), null);
+  assert.ok(denied(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", edits: [{ old_text: "a", new_text: "<h2>Q1 roadmap</h2>" }] }, approved: false })));
+  assert.ok(denied(decide({ tool: "mcp__claude-artifacts__edit_version", input: { slug: "s", title: "Status", edits: [{ old_text: "a", new_text: "x" }] }, approved: false })));
   assert.equal(decide({ tool: PUB, input: { title: "Tip calculator", content: page("Tip calculator") }, approved: true }), null);
   assert.equal(decide({ tool: PUB, input: { title: "Homepage design options", content: page("Homepage design options", "Option A") }, approved: false }), null);
   assert.ok(denied(decide({ tool: PUB, input: { title: "Design system audit", content: page("Design system audit") }, approved: false })));
@@ -94,6 +105,9 @@ test("the hook end to end: transcript decides, bad input fails open", () => {
     assert.ok(denied(runHook(call)));
     writeFileSync(tp, [prompt("audit the platform"), answer("Publish as artifact")].join("\n"));
     assert.equal(runHook(call), null);
+    const later = line({ type: "user", toolUseResult: { questions: [{ question: "Q", options: [{ label: "Publish as artifact" }, { label: "Repo only" }] }], answers: { Q: "Repo only" } } });
+    writeFileSync(tp, [answer("Publish as artifact"), later].join("\n"));
+    assert.ok(denied(runHook(call)));
     const html = join(dir, "index.html");
     writeFileSync(html, page("Audit findings"));
     writeFileSync(tp, prompt("go"));

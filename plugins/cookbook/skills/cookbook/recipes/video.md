@@ -11,7 +11,7 @@ Use new empty dir `~/.local/share/<project>/evidence/<date>-<subject>/` (why: do
 3. Note timestamps worth seeing only (screen, UI gesture, chart); talking-head words need no picture.
 4. `python3 -I $S sheet <video> <dir>/sheets/<name>.jpg <start_s> <step_s>` -> 4x2 sheet (8 timestamped frames; 3 s step = 24 s). `Read` sheets -> exact second.
 5. `python3 -I $S frame <video> <dir>/frames/<name>.jpg <t_s>` -> full frame (1280 wide). Check set once in 1 ImageMagick `montage`; recut misses.
-6. Output: owner lessons -> owning repo doc or handoff entry in a Spine Change (frame evidence path, `&t=<seconds>s` link, meaning for us; why: Gemini & Codex cannot open artifacts, owner 17 Dec 2026, [owner-replies](owner-replies.md)). Artifact page only when owner asks for one. Local page facts -> target page (URL & date).
+6. Output: owner lessons -> owning repo doc or handoff entry in a Spine Change (frame evidence path, `&t=<seconds>s` link, meaning for us; why: Gemini & Codex cannot open artifacts, owner 17 Dec 2026, [owner-replies](owner-replies.md)). Artifact page only when owner picks "Publish as artifact" in a question dialog. Local page facts -> target page (URL & date).
 
 ## Rules
 
@@ -21,7 +21,7 @@ Use new empty dir `~/.local/share/<project>/evidence/<date>-<subject>/` (why: do
 - ONLY owner-made media in our repos (own screen recordings, UI bug repros) may go to Gemini 4 Neon for native video analysis via `delegate_task` ([gemini-teaming](gemini-teaming.md)).
 - Keep `download/` (~300 MB / 33 min @ 1080p) only until merge. Keep transcript, sheets & frames as evidence.
 - Sponsor segment is still a source; mark as one.
-- NEVER upload video anywhere (an owner-requested Artifact page gets chosen frames only).
+- NEVER upload video anywhere (an owner-approved Artifact page gets chosen frames only).
 
 ## Weighed, 27 November 2026
 
