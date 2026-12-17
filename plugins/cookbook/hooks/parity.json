@@ -25,7 +25,7 @@
         "level": "hook",
         "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
       },
-      "sha256": "c3e4c967e47a6dd84f81435805455dfd715d05465e6b64ae357b7dad23e7a794"
+      "sha256": "bae1fdb28ce5203294e64d28f6502a80169a753267b57205ddb6bf526a0307cc"
     },
     {
       "id": "codex-start-gate",

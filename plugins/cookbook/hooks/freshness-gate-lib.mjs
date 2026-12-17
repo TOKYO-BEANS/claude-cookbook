@@ -44,6 +44,7 @@ const WORDS = /(?:[^\s;&|()"'\\]|\\[\s\S]|"(?:[^"\\]|\\[\s\S])*"|'[^']*')+|[;&|(
 const JOINED_LINES = /\\\r?\n/g;
 const DOUBLE_QUOTED = /^"(?:[^"\\]|\\[\s\S])*"$/;
 const GIT_PATH = /[\\/]git(?:\.exe)?$/;
+const ENV_PATH = /[\\/]env$/;
 // git's own options whose value is the next word when written without "=".
 const VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"]);
 // What one pair of quotes around a whole word holds, else null.
@@ -64,6 +65,7 @@ const besideGit = (d) => (basename(d) === ".git" ? dirname(d) : d);
 const GIT_ENV = /^(GIT_DIR|GIT_WORK_TREE|GIT_COMMON_DIR)=(.*)$/s;
 const SEPARATOR = /^[;&|()\n]$/;
 const UNREADABLE = /[$`]/;
+const ENV_PLAIN = new Set(["-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "--"]);
 const MAX_FOLDERS = 48; // folders one command may name before it counts as unreadable
 
 // One pass over a command: does it commit, and which folders could it commit in?
@@ -76,12 +78,14 @@ const MAX_FOLDERS = 48; // folders one command may name before it counts as unre
 // (17 December 2026: four reviews in a row found another way to make a cleverer reader name the
 // wrong folder. This one does not try to follow the shell.)
 //
-// out.dirs: { d, root } in the order written; root: later relative folders may start from it
-// (cd, pushd, -C). --work-tree and GIT_WORK_TREE are measured but select no repository.
+// out.dirs: { d, root, shell } in the order written; root: later relative folders may start from
+// it (cd, pushd, env -C, git -C); shell: it moves the shell itself (not git -C). --work-tree and GIT_WORK_TREE are measured but select no repository.
 // A quoted word is read as a command of its own (bash -c "cd /r && git commit"), three levels
 // deep; deeper, a "commit" in it counts as a commit in a folder that cannot be read.
 function scan(command, depth, out) {
-  const words = str(command).replace(JOINED_LINES, "").match(WORDS) ?? [];
+  // A backtick is set apart as a word of its own, so a command inside backticks starts with its
+  // own first word (`git commit`), and a folder given in backticks is one that cannot be read.
+  const words = str(command).replace(JOINED_LINES, "").replace(/`/g, " ` ").match(WORDS) ?? [];
   // Where each "(" closes, found once, and a ceiling on the walks below: a crafted command must
   // cost no more than its length. Past the ceiling the command is taken as a commit in a folder
   // that cannot be read, which is the careful side.
@@ -112,7 +116,8 @@ function scan(command, depth, out) {
     // together: bash -c "git -C \"/r\" commit"): what is inside is read as well, with every quote
     // and backslash taken as a space. That can only add a commit or a folder, never hide one.
     if (inner === null && /["'\\]/.test(words[i]) && /\s/.test(words[i])) {
-      if (depth < 3) scan(words[i].replace(/["'\\]/g, " "), depth + 1, out);
+      // $'a\nb': \n and \t stand for a line's end and a tab, so they are taken out whole.
+      if (depth < 3) scan(words[i].replace(/\\[nrt]/g, "\n").replace(/["'\\]/g, " "), depth + 1, out);
       else if (/\bcommit\b/.test(words[i])) blindCommit();
     }
     const w = inner ?? words[i];
@@ -122,26 +127,35 @@ function scan(command, depth, out) {
     }
     if (w === "--repo-dir") {
       if (i + 1 < words.length && !SEPARATOR.test(words[i + 1])) out.dirs.push({ d: bare(words[i + 1]), root: false });
-      out.repoDir = true;
       continue;
     }
-    // cd, pushd and GNU env's -C: the folder is the first word after their own options
-    // (cd -P /r, cd -- /r). A lone "-" (cd -) names none.
-    if (w === "cd" || w === "pushd" || w === "env") {
+    // cd and pushd: the folder is the first word after their own options (cd -P /r, cd -- /r).
+    // A lone "-" (cd -) names none.
+    if (w === "cd" || w === "pushd") {
       let k = i + 1;
-      let chdir = w !== "env";
-      while (k < words.length && !SEPARATOR.test(words[k]) && words[k].startsWith("-") && words[k] !== "-") {
-        if (w === "env" && (words[k] === "-C" || words[k] === "--chdir")) chdir = true;
-        else if (w === "env" && words[k].startsWith("--chdir=")) out.dirs.push({ d: bare(words[k].slice("--chdir=".length)), root: true });
-        else if (w === "env") chdir = false;
-        k += 1;
+      while (k < words.length && !SEPARATOR.test(words[k]) && words[k].startsWith("-") && words[k] !== "-") k += 1;
+      if (k < words.length && !SEPARATOR.test(words[k]) && words[k] !== "-") out.dirs.push({ d: bare(words[k]), root: true, shell: true });
+      continue;
+    }
+    // GNU env: -C / --chdir names a folder; -u takes a value; the options known to take none are
+    // stepped over; any other option (-S and whatever a later env adds) could hold a folder, so
+    // the command then counts as one whose folder cannot be read.
+    if (w === "env" || ENV_PATH.test(w)) {
+      for (let k = i + 1; k < words.length && !SEPARATOR.test(words[k]) && words[k].startsWith("-") && words[k] !== "-"; k += 1) {
+        const o = words[k];
+        const value = k + 1 < words.length && !SEPARATOR.test(words[k + 1]) ? words[k + 1] : null;
+        if (o === "-C" || o === "--chdir") {
+          out.dirs.push({ d: value === null ? "$" : bare(value), root: true, shell: true });
+          k += 1;
+        } else if (o.startsWith("--chdir=")) out.dirs.push({ d: bare(o.slice("--chdir=".length)), root: true, shell: true });
+        else if (o.startsWith("-C")) out.dirs.push({ d: bare(o.slice(2)), root: true, shell: true });
+        else if (o === "-u" || o === "--unset") k += 1;
+        else if (!ENV_PLAIN.has(o) && !o.startsWith("--unset=")) out.dirs.push({ d: "$", root: false });
       }
-      if (chdir && k < words.length && !SEPARATOR.test(words[k]) && words[k] !== "-") out.dirs.push({ d: bare(words[k]), root: true });
       continue;
     }
     if (w.startsWith("--repo-dir=")) {
       out.dirs.push({ d: bare(w.slice("--repo-dir=".length)), root: false });
-      out.repoDir = true;
       continue;
     }
     const set = GIT_ENV.exec(w);
@@ -200,55 +214,80 @@ function scan(command, depth, out) {
   return out;
 }
 
-const fresh = () => ({ commit: false, here: false, repoDir: false, dirs: [] });
+const fresh = () => ({ commit: false, here: false, dirs: [] });
 export const commits = (command) => scan(command, 0, fresh()).commit;
 const SUBMIT = /spine(?:\.mjs)?["']?\s+bridge\s+submit(?:\s|$)/;
 const HOME_START = /^(?:~|\$HOME|\$\{HOME\})(?=$|\/)/;
 
-// A shell command that commits or submits: { submit, dirs, guessed, base }. null for any other.
-// dirs: every folder the command names, and `base` (the folder it is run from) unless every
-// commit selects its repository itself and a submit has its --repo-dir. A relative folder is
-// read from the folder the command is run from and from every folder a cd, pushd or -C named
-// before it: which of them holds cannot be told, so all are measured. "~" and $HOME at a
-// folder's start are the hook's user's home. A folder that cannot be read from the text (another
-// variable, a command's output), or more folders than MAX_FOLDERS, sets `guessed`: `base` is
-// measured, and decide() refuses the call when `base` is not one of our repositories, because
-// nothing could then be measured.
+// A shell command that commits or submits: { submit, dirs, guessed, base, tooMany }. null for
+// any other. dirs: every folder the command names, and `base` (the folder it is run from)
+// unless every commit selects its repository itself; a submit always measures `base`, whatever
+// --repo-dir stands in the command (which command a --repo-dir belongs to is not worked out). A
+// relative folder is read from the folder the command is run from and from every folder a cd,
+// pushd or -C named before it: which of them holds cannot be told, so all are measured. "~" and
+// $HOME at a folder's start are the hook's user's home. A folder that cannot be read from the
+// text (another variable, a command's output, a pattern) sets `guessed`: `base` is measured,
+// and decide() refuses the call when `base` is not one of our repositories, because nothing
+// could then be measured. More folders than MAX_FOLDERS sets `tooMany`: decide() refuses the
+// call, because measuring only some of them would let the rest through.
 export function shellTargets(command, cwd, home = homedir()) {
   const c = str(command);
   const found = scan(c, 0, fresh());
   const submit = SUBMIT.test(c);
   if (!found.commit && !submit) return null;
   const base = str(cwd);
+  const tooMany = { submit, dirs: base ? [base] : [], guessed: true, base, tooMany: true };
   const roots = [base || "/"];
   const read = new Set();
   let guessed = false;
-  for (const { d, root } of found.dirs) {
+  const named = [];
+  for (const { d, root, shell } of found.dirs) {
     if (!d) continue;
-    const named = d.replace(HOME_START, () => home);
-    if (/[$`~*?]/.test(named)) {
-      guessed = true;
-      continue;
-    }
-    const at = isAbsolute(named) ? [named] : roots.map((r) => resolve(r, named));
-    for (const a of at) read.add(a);
-    if (root) for (const a of at) if (!roots.includes(a)) roots.push(a);
-    if (read.size > MAX_FOLDERS || roots.length > MAX_FOLDERS) {
-      guessed = true;
-      break;
-    }
+    const n = d.replace(HOME_START, () => home);
+    if (/[$`~*?{}]/.test(n)) guessed = true;
+    else named.push({ n, root, shell: shell === true });
   }
-  const needsBase = guessed || found.here || (submit && !found.repoDir) || read.size === 0;
-  const dirs = [...read].slice(0, MAX_FOLDERS);
+  const start = base || "/";
+  const addRoot = (a) => {
+    read.add(a);
+    if (!roots.includes(a)) roots.push(a);
+  };
+  // The folders a relative one may start from. A cd is read both ways it can go: from where the
+  // cds before it lead (cd a && cd b), and from the folder the command is run from (the cd before
+  // it was in brackets, or failed). git -C moves no shell: a relative one is read from every
+  // folder so far.
+  let cur = start;
+  for (const { n, root, shell } of named) {
+    if (!root) continue;
+    if (isAbsolute(n)) {
+      addRoot(n);
+      if (shell) cur = n;
+    } else if (shell) {
+      const next = resolve(cur, n);
+      addRoot(next);
+      addRoot(resolve(start, n));
+      cur = next;
+    } else for (const r of [...roots]) addRoot(resolve(r, n));
+    if (roots.length > MAX_FOLDERS) return tooMany;
+  }
+  // Every other folder named, a relative one from each of those: a folder written before the cd
+  // or -C it depends on (GIT_DIR=sub/.git git -C /b commit) is read from it as well.
+  for (const { n, root } of named) {
+    if (root) continue;
+    for (const a of isAbsolute(n) ? [n] : roots.map((r) => resolve(r, n))) read.add(a);
+    if (read.size > MAX_FOLDERS) return tooMany;
+  }
+  const needsBase = guessed || found.here || submit || read.size === 0;
+  const dirs = [...read];
   if (needsBase && base && !dirs.includes(base)) dirs.push(base);
-  return { submit, dirs, guessed, base };
+  return { submit, dirs, guessed, base, tooMany: false };
 }
 
-// One hook call in one shape: { kind: "start" | "tool" | "", session, cwd, sub, paths, submit, guessed, base }.
+// One hook call in one shape: { kind: "start" | "tool" | "", session, cwd, sub, paths, submit, guessed, base, tooMany }.
 // `paths`: the files or folders the call would change; `sub`: a subagent of the chat; `guessed`:
 // the command named no folder that could be read, so `paths` is the chat's own folder.
 export function normalize(input, provider) {
-  const none = { kind: "", session: "", cwd: "", sub: false, paths: [], submit: false, guessed: false, base: "" };
+  const none = { kind: "", session: "", cwd: "", sub: false, paths: [], submit: false, guessed: false, base: "", tooMany: false };
   if (!isObject(input)) return none;
   if (provider === "gemini") {
     const root = str(input.rootConversationId);
@@ -263,7 +302,7 @@ export function normalize(input, provider) {
     if (name === "write_file" || name === "edit_file") return { ...base, kind: "tool", paths: [str(args.Path)].filter(Boolean).map((p) => (isAbsolute(p) ? p : resolve(cwd || "/", p))) };
     if (name === "run_command") {
       const t = shellTargets(str(args.CommandLine), str(args.Cwd) || cwd);
-      return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base } : base;
+      return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base, tooMany: t.tooMany } : base;
     }
     return base;
   }
@@ -282,7 +321,7 @@ export function normalize(input, provider) {
   }
   if (/^(Bash|PowerShell|exec_command|shell)$/.test(tool)) {
     const t = shellTargets(str(ti.command), cwd);
-    return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base } : base;
+    return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed, base: t.base, tooMany: t.tooMany } : base;
   }
   return base;
 }
@@ -290,12 +329,15 @@ export function normalize(input, provider) {
 const AGAIN_BEHIND = "Then repeat the call: it passes once the branch holds what landed.";
 const GUESSED = "The command names its folder in a way that cannot be read from its text (a variable, a command's output), so the chat's own folder was measured. If the commit is for another checkout, name it plainly: `git -C <absolute folder> commit ...`.";
 const BLIND = "Freshness check (the Cookbook, recipes/freshness.md): this command commits or submits in a folder that cannot be read from its text (a variable, a command's output), and the folder it is run from is not one of our repositories, so nothing could be measured. Name the folder plainly and repeat the call: `git -C <absolute folder> commit ...`, or `--repo-dir <absolute folder>` for a submit.";
+const TOO_MANY = `Freshness check (the Cookbook, recipes/freshness.md): this command commits or submits and names more folders than can be measured in one call (${MAX_FOLDERS}), so it is not run: measuring only some of them would let the rest through. Split it into smaller commands, each naming its checkout plainly: \`git -C <absolute folder> commit ...\`.`;
 const AGAIN_ONCE = "This stops once so that you read it: repeat the call and it passes for four hours in this repository.";
 
 // One call: { deny, context, state }. `locate(path)` names the checkout a path is in from files
 // alone: { name, top } (the repository's name and the checkout's top folder; freshness.mjs's
-// checkoutAt), or null. A repository's note holds for the checkout it was taken in (`top`): a
-// worktree beside the main checkout is measured on its own. `check(path, { catchUp, kind })` is
+// checkoutAt), or null. state.repos[name] = { toldAt, tops: { [top]: { checkedAt, okAt,
+// unknownAt } } }: a chat is told once per repository, and what was measured is kept per
+// checkout, so a worktree beside the main checkout is measured on its own and each keeps its
+// own pass. Where locate() gives no top, the three fields sit beside toldAt. `check(path, { catchUp, kind })` is
 // freshness.mjs's whole check. At most one of deny and context is text; both "" lets the call go
 // ahead in silence.
 export async function decide({ norm, now, state = {}, locate, check, delegate = false }) {
@@ -310,14 +352,22 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
   // A repository's note after a check: told (once), checked, and found up to date or not known.
   // `hold`: a check that could not be taken is not retried for RETRY_MS. Only a change holds: a
   // message has ten seconds for its check, a change has longer and may succeed where it did not.
-  // A note counts for a checkout only when it was taken in that checkout. With no top folder known
-  // on either side it does not count, except where locate() gives none at all (then by name).
-  const sameFolder = (seen, top) => (top ? seen.top === top : true);
+  // What was measured in one checkout of a repository; {} when nothing was.
+  const topsOf = (seen) => (isObject(seen.tops) ? seen.tops : {});
+  const measured = (seen, top) => (!top ? seen : Object.hasOwn(topsOf(seen), top) && isObject(topsOf(seen)[top]) ? topsOf(seen)[top] : {});
   const mark = (st, name, r, first, hold, top = "") => {
     const seen = seenOf(st, name);
-    const told = first ? now : seen.toldAt;
-    const note = { ...(typeof told === "number" ? { toldAt: told } : {}), ...(top ? { top } : {}), checkedAt: now, ...(r.verdict === "current" ? { okAt: now } : {}), ...(hold && r.verdict === "unknown" ? { unknownAt: now } : {}) };
-    return { ...st, cookbookAt: now, repos: { ...reposOf(st), [name]: note } };
+    const told = typeof (first ? now : seen.toldAt) === "number" ? { toldAt: first ? now : seen.toldAt } : {};
+    const fields = { checkedAt: now, ...(r.verdict === "current" ? { okAt: now } : {}), ...(hold && r.verdict === "unknown" ? { unknownAt: now } : {}) };
+    // The other checkouts' notes are kept, newest first, MAX_FOLDERS at most.
+    const others = Object.entries(topsOf(seen))
+      .filter(([k, v]) => k !== top && isObject(v))
+      .sort((a, b) => (Number(b[1].checkedAt) || 0) - (Number(a[1].checkedAt) || 0))
+      .slice(0, MAX_FOLDERS - 1);
+    const note = top ? { ...told, tops: Object.fromEntries([[top, fields], ...others]) } : { ...told, ...fields };
+    // A child is shown no note, so its check does not count as the chat having been told how old
+    // its Cookbook is.
+    return { ...st, ...(child ? {} : { cookbookAt: now }), repos: { ...reposOf(st), [name]: note } };
   };
 
   if (norm.kind === "start") {
@@ -331,13 +381,14 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
     }
     const seen = seenOf(state, at.name);
     const first = typeof seen.toldAt !== "number";
-    if (!first && sameFolder(seen, str(at.top)) && within(seen.checkedAt, now, PROMPT_MS)) return quiet;
+    if (!first && within(measured(seen, str(at.top)).checkedAt, now, PROMPT_MS)) return quiet;
     const r = await check(norm.cwd, { catchUp: first, kind: "start" });
     return { deny: "", context: first || dirty(r) ? r.text : "", state: mark(state, at.name, r, first, false, str(at.top)) };
   }
 
   // A commit or submit whose folder cannot be read, run from outside our repositories: nothing
   // can be measured, and letting it through unmeasured would be a way around the gate.
+  if (norm.tooMany) return { deny: TOO_MANY, context: "", state };
   if (norm.guessed && !locate(norm.base)) return { deny: BLIND, context: "", state };
   let next = state;
   let note = "";
@@ -352,7 +403,8 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
     done.add(key);
     const seen = seenOf(next, at.name);
     // A submit is always checked: it is the last moment a stale branch can be caught here.
-    if (!norm.submit && sameFolder(seen, top) && (within(seen.okAt, now, PASS_MS) || within(seen.unknownAt, now, RETRY_MS))) continue;
+    const was = measured(seen, top);
+    if (!norm.submit && (within(was.okAt, now, PASS_MS) || within(was.unknownAt, now, RETRY_MS))) continue;
     const first = !child && typeof seen.toldAt !== "number";
     const cookbookTold = child || within(next.cookbookAt, now, PASS_MS);
     const r = await check(path, { catchUp: first, kind: "tool" });

@@ -116,7 +116,7 @@ test("replay, 17 December 2026: 6 behind, Cookbook 2 landings old, no catch-up: 
       const told = { repos: { "sign-in-tools": { toldAt: NOW - 1000, checkedAt: NOW - 1000 } }, cookbookAt: NOW - 1000 };
       const edit = await call(firstEdit[provider](checkout), told);
       assert.equal(edit.deny, "", provider);
-      assert.equal(edit.state.repos["sign-in-tools"].okAt, NOW);
+      assert.equal(edit.state.repos["sign-in-tools"].tops[checkoutAt(checkout).top].okAt, NOW);
       assert.equal((await call(commit[provider](checkout), edit.state)).deny, "", provider);
     }
   } finally {
@@ -161,15 +161,15 @@ test("each provider's call is read into one shape", () => {
   const g = normalize({ hookEventName: "PreToolUse", conversationId: "child", rootConversationId: "root", cwd: "/w", toolCall: { name: "write_file", args: { Path: "a.md" } } }, "gemini");
   assert.deepEqual([g.session, g.sub, g.paths], ["root", true, ["/w/a.md"]]);
   assert.equal(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "read_file", args: { Path: "a.md" } } }, "gemini").kind, "");
-  assert.deepEqual(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "run_command", args: { CommandLine: "node /s/bin/spine.mjs bridge submit --repo-dir /r/x --wait" } } }, "gemini"), { kind: "tool", session: "c", cwd: "/w", sub: false, paths: ["/r/x"], submit: true, guessed: false, base: "/w" });
+  assert.deepEqual(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "run_command", args: { CommandLine: "node /s/bin/spine.mjs bridge submit --repo-dir /r/x --wait" } } }, "gemini"), { kind: "tool", session: "c", cwd: "/w", sub: false, paths: ["/r/x", "/w"], submit: true, guessed: false, base: "/w", tooMany: false });
 });
 
 test("a commit or a submit is found in a shell command, with the folder it names", () => {
-  assert.deepEqual(shellTargets("git commit -m x", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w" });
-  assert.deepEqual(shellTargets("cd /r/a && git add -A && git commit -qm x", "/w"), { submit: false, dirs: ["/r/a", "/w"], guessed: false, base: "/w" });
-  assert.deepEqual(shellTargets("git -C '/r/b c' -c user.name=x commit -m x", "/w"), { submit: false, dirs: ["/r/b c"], guessed: false, base: "/w" });
-  assert.deepEqual(shellTargets("git --no-pager commit", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w" });
-  assert.deepEqual(shellTargets("node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/x --repo-dir sub --wait", "/w"), { submit: true, dirs: ["/w/sub"], guessed: false, base: "/w" });
+  assert.deepEqual(shellTargets("git commit -m x", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets("cd /r/a && git add -A && git commit -qm x", "/w"), { submit: false, dirs: ["/r/a", "/w"], guessed: false, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets("git -C '/r/b c' -c user.name=x commit -m x", "/w"), { submit: false, dirs: ["/r/b c"], guessed: false, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets("git --no-pager commit", "/w"), { submit: false, dirs: ["/w"], guessed: false, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets("node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/x --repo-dir sub --wait", "/w"), { submit: true, dirs: ["/w/sub", "/w"], guessed: false, base: "/w", tooMany: false });
   for (const other of ["git log --grep commit", "git status", "git commit-graph write", "echo recommit", "spine bridge sync --push-mirror", ""]) assert.equal(shellTargets(other, "/w"), null, other);
   // The folder git itself is pointed at, however it is named.
   assert.deepEqual(shellTargets("git --git-dir=/r/c/.git commit", "/w").dirs, ["/r/c"]);
@@ -182,11 +182,11 @@ test("a commit or a submit is found in a shell command, with the folder it names
   assert.deepEqual(shellTargets("cd ${HOME}/r; git commit", "/w", "/H").dirs, ["/H/r", "/w"]);
   // A folder held in another variable cannot be read from the text. The commit is not let
   // through unmeasured: the chat's own folder is measured in its place, and the call says so.
-  assert.deepEqual(shellTargets('WT="/tmp/x"; cd "$WT" && git commit -m x', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w" });
-  assert.deepEqual(shellTargets('cd "$(mktemp -d)" && git commit', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w" });
+  assert.deepEqual(shellTargets('WT="/tmp/x"; cd "$WT" && git commit -m x', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets('cd "$(mktemp -d)" && git commit', "/w"), { submit: false, dirs: ["/w"], guessed: true, base: "/w", tooMany: false });
   // One unreadable folder among readable ones is enough: the chat's folder is measured beside them.
-  assert.deepEqual(shellTargets('cd /tmp && git -C "$R" commit', "/w"), { submit: false, dirs: ["/tmp", "/w"], guessed: true, base: "/w" });
-  assert.deepEqual(shellTargets("git -C /a commit && git -C $B commit", "/w"), { submit: false, dirs: ["/a", "/w"], guessed: true, base: "/w" });
+  assert.deepEqual(shellTargets('cd /tmp && git -C "$R" commit', "/w"), { submit: false, dirs: ["/tmp", "/w"], guessed: true, base: "/w", tooMany: false });
+  assert.deepEqual(shellTargets("git -C /a commit && git -C $B commit", "/w"), { submit: false, dirs: ["/a", "/w"], guessed: true, base: "/w", tooMany: false });
 });
 
 const current = (text = "report") => ({ verdict: "current", cookbookStale: false, text });
@@ -588,7 +588,7 @@ test("a merge of what landed that stopped on a conflict can be finished: edits a
       const edit = await run(firstEdit[provider](checkout), provider);
       assert.equal(edit.deny, "", `${provider}: the edit that resolves the conflict goes ahead`);
       assert.match(edit.context, /1 commit BEHIND[\s\S]*a merge of what landed is under way[\s\S]*commit --no-edit/, provider);
-      assert.equal(typeof edit.state.repos["sample-app"].okAt, "undefined", `${provider}: nothing is noted as up to date while the merge is open`);
+      assert.equal(typeof edit.state.repos["sample-app"].tops[checkoutAt(checkout).top].okAt, "undefined", `${provider}: nothing is noted as up to date while the merge is open`);
       const next = await run(firstEdit[provider](checkout), provider, edit.state);
       assert.deepEqual([next.deny, next.context], ["", ""], `${provider}: later edits pass without the note again`);
       assert.equal((await run(commit[provider](checkout), provider, edit.state)).deny, "", `${provider}: the commit that ends the merge goes ahead`);
@@ -707,7 +707,7 @@ test("property: whatever a command's words, a commit with no folder of its own a
 // Independent audit, 17 December 2026: an unquoted $(...) is split into words of its own, so the
 // walk over git's options stopped inside it and the commit behind it was not seen at all.
 test("a commit whose folder is a command's output, quoted or not, is seen and its folder counts as unreadable", () => {
-  const blind = { submit: false, dirs: ["/chat"], guessed: true, base: "/chat" };
+  const blind = { submit: false, dirs: ["/chat"], guessed: true, base: "/chat", tooMany: false };
   for (const command of [
     "git -C $(pwd) commit",
     'git -C "$(pwd)" commit',
@@ -723,7 +723,7 @@ test("a commit whose folder is a command's output, quoted or not, is seen and it
   // What can be read still is: a readable folder, and a message or setting that holds a variable.
   assert.deepEqual(shellTargets('git -C /a commit -m "$(date)"', "/chat").dirs, ["/a"]);
   assert.equal(shellTargets('git -c user.name="$N" commit -m x', "/chat").guessed, false);
-  assert.deepEqual(shellTargets("git -C $(pwd) status; git commit", "/chat"), { submit: false, dirs: ["/chat"], guessed: false, base: "/chat" });
+  assert.deepEqual(shellTargets("git -C $(pwd) status; git commit", "/chat"), { submit: false, dirs: ["/chat"], guessed: false, base: "/chat", tooMany: false });
   for (const other of ["git -C $(pwd) status", "git -C $(pwd) log; echo commit", "git log --grep commit"]) assert.equal(shellTargets(other, "/chat"), null, other);
 });
 
@@ -755,11 +755,35 @@ test("two checkouts of one repository are two folders: a pass for one is not a p
   assert.deepEqual(seen, ["/main", "/tree"]);
   assert.match(both.deny, /2 commits BEHIND/);
   // "Up to date" noted for the main checkout does not carry a later change in the worktree.
-  const noted = { repos: { x: { toldAt: NOW, checkedAt: NOW, okAt: NOW, top: "/main" } }, cookbookAt: NOW };
+  const noted = { repos: { x: { toldAt: NOW, tops: { "/main": { checkedAt: NOW, okAt: NOW } } } }, cookbookAt: NOW };
   seen.length = 0;
   assert.deepEqual((await decide({ norm: tool(["/main/a.md"]), now: NOW + 1000, state: noted, locate, check })).deny, "");
   assert.deepEqual(seen, [], "the same checkout within four hours is not measured again");
   assert.match((await decide({ norm: tool(["/tree/a.md"]), now: NOW + 1000, state: noted, locate, check })).deny, /2 commits BEHIND/);
+  // Each checkout keeps its own pass: one taken for /main, then one for /tree, and a later call
+  // to either, or to both at once, measures nothing again.
+  const allCurrent = async (path) => {
+    seen.push(path);
+    return current();
+  };
+  const afterMain = await decide({ norm: tool(["/main/a.md"], { sub: true }), now: NOW, state: {}, locate, check: allCurrent });
+  const afterTree = await decide({ norm: tool(["/tree/a.md"], { sub: true }), now: NOW + 1000, state: afterMain.state, locate, check: allCurrent });
+  assert.deepEqual(Object.keys(afterTree.state.repos.x.tops).sort(), ["/main", "/tree"]);
+  seen.length = 0;
+  for (const paths of [["/main/a.md"], ["/tree/a.md"], ["/tree", "/main"]]) {
+    const again = await decide({ norm: tool(paths, { sub: true }), now: NOW + 2000, state: afterTree.state, locate, check: allCurrent });
+    assert.deepEqual([again.deny, again.state], ["", afterTree.state], paths.join(" "));
+  }
+  assert.deepEqual(seen, [], "neither checkout is measured again within four hours");
+  // A check that could not be taken is held per checkout as well.
+  const offline = async (path) => {
+    seen.push(path);
+    return { verdict: "unknown", cookbookStale: false, text: "NOT KNOWN" };
+  };
+  const held = await decide({ norm: tool(["/tree", "/main"], { sub: true }), now: NOW, state: {}, locate, check: offline });
+  seen.length = 0;
+  await decide({ norm: tool(["/tree", "/main"], { sub: true }), now: NOW + 1000, state: held.state, locate, check: offline });
+  assert.deepEqual(seen, [], "not retried for ten minutes, in either checkout");
 });
 
 // Review of chg_a391b5f22702 (the fourth in a row to find a way to make the reader name the wrong
@@ -775,14 +799,20 @@ test("the shell is not followed: a commit that does not select its repository is
   for (const command of ["git -C /b commit", "git --git-dir /b/.git commit", "git --git-dir=/b/.git --work-tree=/b commit", "GIT_DIR=/b/.git git commit", "cd /b && git -C /b commit"]) assert.deepEqual(dirs(command), ["/b"], command);
   // A relative folder is read from every folder it could start in.
   assert.deepEqual(dirs("cd /abs && git -C sub commit"), ["/abs", "/chat/sub", "/abs/sub"]);
-  assert.deepEqual(dirs("cd a && cd b && git commit"), ["/chat/a", "/chat/b", "/chat/a/b", "/chat"]);
+  assert.deepEqual(dirs("cd a && cd b && git commit"), ["/chat/a", "/chat/a/b", "/chat/b", "/chat"], "where the cds lead, and each from the chat's folder");
+  assert.deepEqual(dirs("cd a && git -C /x status && cd b && git commit"), ["/chat/a", "/chat/a/b", "/chat/b", "/chat"], "git -C moves no shell");
+  assert.deepEqual(dirs("GIT_DIR=sub/.git git -C /b commit"), ["/b", "/chat/sub", "/b/sub"], "a folder written before the -C it depends on");
+  assert.deepEqual(dirs("git -C sub -C deeper commit"), ["/chat/sub", "/chat/deeper", "/chat/sub/deeper"]);
   assert.deepEqual(dirs("git -C /b -C ../a commit"), ["/b", "/a"]);
   // A submit without its --repo-dir is measured in the folder it is run from as well.
   assert.deepEqual(dirs("cd /a && node spine.mjs bridge submit --wait"), ["/a", "/chat"]);
-  assert.deepEqual(dirs("node spine.mjs bridge submit --repo-dir /a --wait"), ["/a"]);
+  // A submit is measured in the folder it is run from whatever --repo-dir stands in the command:
+  // which command a --repo-dir belongs to is not worked out.
+  assert.deepEqual(dirs("node spine.mjs bridge submit --repo-dir /a --wait"), ["/a", "/chat"]);
+  assert.deepEqual(dirs("other-tool --repo-dir /cur && node spine.mjs bridge submit --wait"), ["/cur", "/chat"]);
   // More folders than can be measured: unreadable, and the chat's folder is measured.
   const many = shellTargets(`${"cd a && ".repeat(200)}git commit`, "/chat");
-  assert.deepEqual([many.guessed, many.dirs.includes("/chat"), many.dirs.length <= 49], [true, true, true]);
+  assert.deepEqual([many.tooMany, many.guessed, many.dirs], [true, true, ["/chat"]]);
   // Quotes inside quotes (escaped, or glued parts): what is inside is read as well.
   assert.deepEqual(dirs('bash -c "git -C \\"/b\\" commit -m x"'), ["/b"]);
   assert.deepEqual(dirs('sh -c "cd \\"/a\\" && git commit"'), ["/a", "/chat"]);
@@ -820,8 +850,8 @@ test("a pass is for one checkout, from the first message on: main checkout up to
     for (const provider of PROVIDERS) {
       const start = provider === "gemini" ? { hookEventName: "SessionStart", conversationId: "s", cwd: main } : { hook_event_name: "UserPromptSubmit", session_id: "s", cwd: main };
       const first = await decide({ norm: normalize(start, provider), now: NOW, state: {}, locate: checkoutAt, check: verdict });
-      assert.equal(first.state.repos["sample-app"].top, inMain.top, `${provider}: the message's note says which checkout it is for`);
-      assert.equal(first.state.repos["sample-app"].okAt, NOW, provider);
+      assert.deepEqual(Object.keys(first.state.repos["sample-app"].tops), [inMain.top], `${provider}: the message's note says which checkout it is for`);
+      assert.equal(first.state.repos["sample-app"].tops[inMain.top].okAt, NOW, provider);
       const command = `git -C '${tree}' commit -m x`;
       const commit = provider === "gemini" ? { hookEventName: "PreToolUse", conversationId: "s", cwd: main, toolCall: { name: "run_command", args: { CommandLine: command } } } : { hook_event_name: "PreToolUse", session_id: "s", cwd: main, tool_name: provider === "codex" ? "shell" : "Bash", tool_input: { command } };
       const r = await decide({ norm: normalize(commit, provider), now: NOW + 60_000, state: first.state, locate: checkoutAt, check: verdict });
@@ -829,9 +859,11 @@ test("a pass is for one checkout, from the first message on: main checkout up to
       // A later message in the main checkout rewrites the note; the worktree is still refused after it.
       const later = await decide({ norm: normalize(start, provider), now: NOW + PROMPT_MS + 1, state: first.state, locate: checkoutAt, check: verdict });
       assert.match((await decide({ norm: normalize(commit, provider), now: NOW + PROMPT_MS + 2, state: later.state, locate: checkoutAt, check: verdict })).deny, /1 commit BEHIND/, provider);
-      // A note from older code, with no checkout in it, is not a pass for any checkout.
-      const old = { repos: { "sample-app": { toldAt: NOW, checkedAt: NOW, okAt: NOW } }, cookbookAt: NOW };
-      assert.match((await decide({ norm: normalize(commit, provider), now: NOW + 1000, state: old, locate: checkoutAt, check: verdict })).deny, /1 commit BEHIND/, provider);
+      // A note from older code (no checkout in it, or one checkout beside the fields) is not a pass.
+      for (const older of [{ toldAt: NOW, checkedAt: NOW, okAt: NOW }, { toldAt: NOW, top: inTree.top, checkedAt: NOW, okAt: NOW }]) {
+        const old = { repos: { "sample-app": older }, cookbookAt: NOW };
+        assert.match((await decide({ norm: normalize(commit, provider), now: NOW + 1000, state: old, locate: checkoutAt, check: verdict })).deny, /1 commit BEHIND/, provider);
+      }
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -863,9 +895,19 @@ test("words are split the way a shell splits them: joined lines, escaped spaces 
   // A message over several lines, or with quotes in it, is not read as commands that hide the commit.
   assert.deepEqual(at('git -C /b commit -m "line1\nline2"').dirs, ["/b"]);
   assert.deepEqual(at(`git -C /b commit -m "it's \\"done\\""`).dirs, ["/b"]);
-  for (const [name, command] of Object.entries({ quotes: `git ${'"a '.repeat(20001)}`, escapedQuotes: `git "${'\\"'.repeat(40000)}`, backslashes: `git ${"\\".repeat(40001)} commit`, mixed: `${'"\\" '.repeat(20000)}git commit`, lines: `${"git\n".repeat(20000)}commit` })) {
+  // Long crafted input: read to its end (the answer is the one a shell would give), in time.
+  const crafted = {
+    quotes: [`git ${'"a '.repeat(20001)}`, false], // the last quote never closes: nothing runs
+    escapedQuotes: [`git "${'\\"'.repeat(40000)}`, false],
+    backslashes: [`git ${"\\".repeat(40001)} commit`, false], // the last backslash glues " commit" to the word
+    mixed: [`${'"\\" '.repeat(20000)}git commit`, true], // 20000 closed quotes, then a real commit
+    lines: [`${"git\n".repeat(20000)}commit`, false], // "commit" is a command of its own
+    linesThenCommit: [`${"git status\n".repeat(20000)}git commit`, true],
+    joinedLines: [`git ${"\\\n".repeat(20000)}commit`, true],
+  };
+  for (const [name, [command, expected]] of Object.entries(crafted)) {
     const started = Date.now();
-    commits(command);
+    assert.equal(commits(command), expected, name);
     assert.ok(Date.now() - started < 5000, `${name}: ${Date.now() - started} ms`);
   }
 });
@@ -882,4 +924,54 @@ test("property: a commit written with its words joined over lines, or split by l
     }),
     { numRuns: 500 },
   );
+});
+
+// Review of chg_4b3f1096a117.
+test("env's own options are read, a command naming too many folders is refused, and nothing is measured in part", async () => {
+  const dirs = (command) => shellTargets(command, "/chat", "/H");
+  assert.deepEqual(dirs("env -u VAR -C /r git commit").dirs, ["/r", "/chat"], "-u takes a value; the -C behind it is seen");
+  assert.deepEqual(dirs("env -C/r git commit").dirs, ["/r", "/chat"]);
+  assert.deepEqual(dirs("env -i -u A --unset=B git -C /b commit").dirs, ["/b"]);
+  assert.equal(dirs('env -S "git -C /r commit"').guessed, true, "an option that may hold anything: unreadable");
+  assert.equal(dirs("env --some-later-option x git -C /b commit").guessed, true);
+  assert.equal(dirs("find . -exec git -C {} commit \\;").guessed, true, "{} is a folder that cannot be read");
+  // 49 folders, then a commit in a checkout that is behind: refused whole, wherever it is run from.
+  const command = `${Array.from({ length: 49 }, (_, i) => `cd /tmp/${i}`).join("; ")}; git -C /behind commit -m x`;
+  let checks = 0;
+  const check = async () => {
+    checks += 1;
+    return current();
+  };
+  for (const provider of PROVIDERS) {
+    for (const cwd of ["/repo", "/home/u"]) {
+      const input = provider === "gemini" ? { hookEventName: "PreToolUse", conversationId: "s", cwd, toolCall: { name: "run_command", args: { CommandLine: command } } } : { hook_event_name: "PreToolUse", session_id: "s", cwd, tool_name: provider === "codex" ? "shell" : "Bash", tool_input: { command } };
+      const norm = normalize(input, provider);
+      assert.equal(norm.tooMany, true, provider);
+      const r = await decide({ norm, now: NOW, state: { repos: { x: { toldAt: NOW, checkedAt: NOW, okAt: NOW } } }, locate: (p) => (p.startsWith("/repo") ? { name: "x" } : null), check });
+      assert.match(r.deny, /more folders than can be measured[\s\S]*Split it/, `${provider} from ${cwd}`);
+    }
+  }
+  assert.equal(checks, 0);
+  // 48 folders are still measured, each of them.
+  const within48 = dirs(`${Array.from({ length: 46 }, (_, i) => `cd /tmp/${i}`).join("; ")}; git -C /behind commit`);
+  assert.deepEqual([within48.tooMany, within48.dirs.includes("/behind"), within48.dirs.length], [false, true, 47]);
+});
+
+// Independent audit of the fifth Change, 17 December 2026.
+test("env by its path, a command in backticks, a $'...' string: the commit and its folder are still read; a child's check is not the chat being told", async () => {
+  const targets = (command) => shellTargets(command, "/chat", "/H");
+  assert.deepEqual(targets("/usr/bin/env -C /r git commit -m x").dirs, ["/r", "/chat"]);
+  assert.equal(targets('/usr/bin/env -S "git -C /r commit"').guessed, true);
+  assert.deepEqual(targets("`git commit -m x`").dirs, ["/chat"]);
+  assert.deepEqual(targets("x=`git -C /b commit -m x`").dirs, ["/b"]);
+  assert.deepEqual([targets("git -C `git rev-parse --show-toplevel` commit").dirs, targets("git -C `git rev-parse --show-toplevel` commit").guessed], [["/chat"], true]);
+  assert.deepEqual(targets("bash -c $'cd /r\\ngit commit'").dirs, ["/r", "/chat"]);
+  assert.equal(targets("echo `date`"), null);
+  assert.deepEqual(targets('git commit -m "use `x` here"').dirs, ["/chat"]);
+  // A child's check is silent, so the chat is still owed the note that its Cookbook is old.
+  const stale = async () => ({ verdict: "current", cookbookStale: true, text: "Cookbook: 2 landings old" });
+  const child = await decide({ norm: tool(["/r/a.md"], { sub: true }), now: NOW, state: { repos: { x: { toldAt: NOW } } }, locate: at("x"), check: stale });
+  assert.deepEqual([child.context, child.state.cookbookAt], ["", undefined]);
+  const parent = await decide({ norm: tool(["/r/b.md"]), now: NOW + PASS_MS + 1, state: child.state, locate: at("x"), check: stale });
+  assert.match(parent.context, /2 landings old/);
 });
