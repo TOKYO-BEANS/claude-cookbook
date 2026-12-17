@@ -329,6 +329,17 @@ export function shellTargets(command, cwd, home = homedir()) {
   return { submit, dirs, guessed, base, tooMany: false };
 }
 
+// Own conversation id for per-conversation state (e.g. steering cards), distinct for subagents
+// and delegates so a parent's injected card never suppresses a child's.
+export function ownSessionOf(input, provider) {
+  if (!isObject(input)) return "";
+  if (provider === "gemini") return str(input.conversationId) || str(input.rootConversationId);
+  const sid = str(input.session_id);
+  if (!sid) return "";
+  const aid = str(input.agent_id);
+  return aid ? `${sid}:${aid}` : sid;
+}
+
 // One hook call in one shape: { kind: "start" | "tool" | "", session, cwd, sub, paths, submit, guessed, base, tooMany }.
 // `paths`: the files or folders the call would change; `sub`: a subagent of the chat; `guessed`:
 // the command named no folder that could be read, so `paths` is the chat's own folder.
@@ -341,7 +352,8 @@ export function normalize(input, provider) {
     const cwd = str(input.cwd) || str(Array.isArray(input.workspacePaths) ? input.workspacePaths[0] : "");
     const base = { ...none, session: root || own, cwd, sub: Boolean(root) && root !== own };
     const event = str(input.hookEventName);
-    if (event === "SessionStart" || event === "PreInvocation") return { ...base, kind: "start" };
+    // PreInvocation fires before every model call in a turn; only invocation 0 (turn start) acts.
+    if (event === "SessionStart" || (event === "PreInvocation" && !(typeof input.invocationNum === "number" && input.invocationNum > 0))) return { ...base, kind: "start" };
     if (event !== "PreToolUse" || !isObject(input.toolCall)) return base;
     const name = str(input.toolCall.name);
     const args = isObject(input.toolCall.args) ? input.toolCall.args : {};

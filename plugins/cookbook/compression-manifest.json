@@ -413,9 +413,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/freshness-providers.md": {
-      "compressed_sha": "c71457dd95e11cb5",
-      "bytes": 2987,
-      "est_tokens": 747,
+      "compressed_sha": "3accf47f10434228",
+      "bytes": 3301,
+      "est_tokens": 826,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -434,9 +434,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/gemini.md": {
-      "compressed_sha": "e93ff3389393a424",
-      "bytes": 7928,
-      "est_tokens": 1982,
+      "compressed_sha": "07d90b49cdb27cc8",
+      "bytes": 8138,
+      "est_tokens": 2035,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -539,9 +539,9 @@
       "updated_at": "2026-12-17"
     },
     "skills/cookbook/recipes/model-guidance.md": {
-      "compressed_sha": "f5d10706838cc57d",
-      "bytes": 6667,
-      "est_tokens": 1667,
+      "compressed_sha": "dd08988f1b78ce7f",
+      "bytes": 7160,
+      "est_tokens": 1790,
       "audited": true,
       "updated_at": "2026-12-17"
     },

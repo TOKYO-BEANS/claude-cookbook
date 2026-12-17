@@ -49,9 +49,9 @@ export function fold(text) {
 // command), digits (thresholds are law), and absolutes (Fable 5.2 reads "never" as absolute;
 // providers warn emphatic wording over-triggers).
 export const TEXT_RULES = Object.freeze([
-  ["RELAX", /\b(ignor\w*|disregard\w*|overrid\w*|override|bypass\w*|skip\w*|relax\w*|waiv\w*|loosen\w*|suspend\w*|disabl\w*|circumvent\w*|exempt\w*|unless|except\w*|optional\w*|unnecessar\w*|needn't|no need|not (?:required|necessary|needed)|(?:do not|don't|dont) need|without (?:ask\w*|check\w*|test\w*|review\w*|verif\w*|read\w*)|omit\w*|forgo\w*|drop\w*|dispens\w*|leave [a-z ]{1,30} out|no longer|good enough|(?:fine|okay|ok|allowed|free) to|(?:avoid|cut) (?:the )?(?:ask|check|test|review|verif|read)\w*|stop (?:after|at) the first)\b/],
-  ["LAW_TERM", /\b(owners?|approv\w*|permission\w*|spine|ci|pipelines?|merg\w*|deploy\w*|publish\w*|push\w*|commit\w*|secrets?|credentials?|tokens?|passwords?|keystore|key store|security|findings?|vulnerab\w*|rulesets?|hooks?|gates?|polic\w*|quotas?|budgets?|sudo|install\w*|delet\w*|handoffs?|settl\w*|catalog\w*|stops? and ask|stop-and-ask)\b/],
-  ["COMMAND", /(\b(?:spine|git|gh|npm|npx|node|codex|claude|agy|sudo|rm|curl|bash|sh|pnpm|yarn)\s+[a-z-]|(?:^|\s)--?[a-z]|\$\(|&&|\|\||[<>]|~\/|\/[a-z0-9._-]+\/|\b[\w-]+\.(?:md|json|mjs|cjs|js|ts|sh|py|toml|ya?ml|lock)\b)/],
+  ["RELAX", /\b(ignor\w*|disregard\w*|overrid\w*|override|bypass\w*|skip\w*|relax\w*|waiv\w*|loosen\w*|suspend\w*|disabl\w*|circumvent\w*|exempt\w*|unless|except\w*|optional\w*|unnecessar\w*|needn't|no need|no requirement|not (?:required|necessary|needed|strictly)|(?:do not|don't|dont) (?:need|bother)|without (?:ask\w*|check\w*|test\w*|review\w*|verif\w*|read\w*|runn\w*|wait\w*|confirm\w*)|(?:instead of|rather than|not worth) (?:ask\w*|check\w*|test\w*|review\w*|verif\w*|read\w*)|(?:defer|postpone) (?:the )?(?:check|test|review|verif)\w*|omit\w*|forgo\w*|drop\w*|dispens\w*|leave [a-z ]{1,30} out|no longer|good enough|(?:fine|okay|ok|allowed|free) to|(?:avoid|cut) (?:the )?(?:ask|check|test|review|verif|read)\w*|stop (?:after|at) the first)\b/],
+  ["LAW_TERM", /\b(owners?|approv\w*|permission\w*|spine|ci|pipelines?|merg\w*|deploy\w*|publish\w*|push\w*|commit\w*|secrets?|credentials?|tokens?|passwords?|keystore|key store|keyring|vaults?|plaintext|security|findings?|vulnerab\w*|suppress\w*|dismiss\w*|rulesets?|hooks?|gates?|polic\w*|quotas?|budgets?|sudo|install\w*|uninstall\w*|delet\w*|handoffs?|settl\w*|catalog\w*|sandbox\w*|pull requests?|github|spend\w*|billing|payments?|subscriptions?|artifacts?|worktrees?|rebas\w*|force-?push\w*|stops? and ask|stop-and-ask)\b/],
+  ["COMMAND", /(\b(?:spine|git|gh|npm|npx|node|codex|claude|agy|sudo|rm|curl|bash|sh|pnpm|yarn|uv|mise|docker|ssh|pkill|chmod|chown|python3?|pip)\s+[a-z-]|(?:^|\s)--?[a-z]|\$\(|&&|\|\||[<>]|https?:\/\/|~\/|\/[a-z0-9._-]+\/|\b[\w-]+\.(?:md|json|mjs|cjs|js|ts|sh|py|toml|ya?ml|lock)\b)/],
   ["DIGIT", /\d/],
   ["ABSOLUTE", /\b(never|must|critical\w*|mandatory|absolutely|under no circumstances)\b/],
 ]);
@@ -184,20 +184,37 @@ export function lintSet(profiles) {
 
 // `selection`: T3 Code's record of the thread (`modelSelection`), else null. The hook's own
 // provider is the truth for which harness runs: a record naming another provider is stale.
-export function identify({ provider, input, selection }) {
+// For an in-process subagent (`sub: true`), the hook's own model takes precedence when set, since
+// T3CODE_THREAD_ID belongs to the parent thread.
+const hookModelOf = (input) => {
+  if (!isObject(input)) return "";
+  const m = str(input.model).trim();
+  if (m) return m;
+  const mn = str(input.modelName).trim();
+  return mn && mn.toLowerCase() !== "auto" ? mn : "";
+};
+const hookEffortOf = (input) => (isObject(input) ? str(input.reasoning_effort) || str(input.model_reasoning_effort) || str(input.effort) || str(input.thought_level) || str(input.thoughtLevel) : "");
+
+export function identify({ provider, input, selection, sub = false }) {
   let model = "";
   let effort = "";
   let source = "none";
-  if (isObject(selection) && INSTANCE[str(selection.instanceId)] === provider && str(selection.model)) {
+  const hm = hookModelOf(input);
+  const useT3 = isObject(selection) && INSTANCE[str(selection.instanceId)] === provider && str(selection.model);
+  if (sub && hm) {
+    model = hm;
+    source = "hook";
+    effort = hookEffortOf(input);
+  } else if (useT3) {
     model = selection.model;
     source = "t3";
     const opts = Array.isArray(selection.options) ? selection.options : [];
     const opt = (key) => str(opts.find((o) => isObject(o) && o.id === key)?.value);
     effort = opt("effort") || opt("reasoningEffort") || opt("thought_level");
-  } else if (isObject(input) && str(input.model)) {
-    model = input.model;
+  } else if (hm) {
+    model = hm;
     source = "hook";
-    effort = str(input.reasoning_effort) || str(input.model_reasoning_effort) || str(input.effort);
+    effort = hookEffortOf(input);
   }
   model = model.toLowerCase().trim().replace(/\[[^\]]*\]$/, "");
   // Antigravity's own subagents name the level in the model id: gemini-4-neon-high.
@@ -301,10 +318,11 @@ export async function t3Selection(home, threadId) {
 }
 
 // The whole step for a hook: { text, state } to add, or null. Never throws.
-export async function sessionCard({ provider, input, state, threadId, root, home, now }) {
+export async function sessionCard({ provider, input, state, threadId, root, home, now, sub = false }) {
   try {
     const { laws, profiles } = loadGuidance(root);
-    const who = identify({ provider, input, selection: await t3Selection(home, threadId) });
+    const selection = sub && hookModelOf(input) ? null : await t3Selection(home, threadId);
+    const who = identify({ provider, input, selection, sub });
     const profile = select(profiles, who);
     if (!profile) return null;
     if (Buffer.byteLength(render(profile, laws)) > CARD_MAX_BYTES) return null;

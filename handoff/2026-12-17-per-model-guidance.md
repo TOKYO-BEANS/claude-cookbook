@@ -58,3 +58,59 @@ Job: Inbox ask of 17 December 2026 ("how can possibly '1' rule … be fitted per
 
 - Eval answers and summaries: `~/.local/share/claude-cookbook/guidance/evals/2026-12-17/` (`claude-claude-opus-5-5-high-143229.*`, `gemini-gemini-4-neon-high-143231.*`, `gemini-gemini-4-neon-high-143653.*`, run logs).
 - Research sources: the `sources` of each profile in `guidance/profiles/`.
+
+---
+
+# Layer 3 delivery & leftovers (17 December 2026, Gemini 4 Neon high)
+
+Follow-up chat: "Cookbook: deliver per-model guidance cards at session start" (`mcp:5731c8f2-a083-4d13-a0cb-3c4c27008a9b`, Gemini 4 Neon high), coordinated with the freshness-gate chat (`mcp:launch:8b27c8dfe6dc5019ab20c4408c36ca727ee629472d8f56c13b20db709c269f2d`) after its 6th Change `chg_1ca85f8b045f` landed on `origin/spine-mirror/main` (`19d07a0`).
+
+## Owner decisions
+
+- Inherited from the 17 December 2026 Inbox decisions recorded above (chat `645fbe7b-b63a-408a-9653-a681c76a04a5`, "Per-model guidance across providers") and the 17 December 2026 Codex `/hooks` trust decision (chat `mcp:launch:8b27c8dfe6dc5019ab20c4408c36ca727ee629472d8f56c13b20db709c269f2d`: existing two `~/.codex/hooks.json` lines trusted on spine; do not add a new Codex hook line).
+
+## What changed
+
+- **Layer 3 card delivery (`hooks/freshness-gate.mjs`, `hooks/freshness-gate-lib.mjs`):**
+  - Rides the freshness gate's existing hook command on `norm.kind === "start"` (Claude & Codex `UserPromptSubmit`; Gemini `SessionStart` + `PreInvocation` gated strictly at `invocationNum === 0` so tool-loop invocations `> 0` are silent no-ops). Zero changes to `~/.codex/hooks.json` (`withCodexGate`), preserving the owner's `/hooks` trust.
+  - Added `ownSessionOf(input, provider)` in `freshness-gate-lib.mjs` (`conversationId` for Gemini; `session_id:agent_id` for Claude/Codex in-process subagents) and per-conversation atomic state (`card-<hash>.json`, symlink-safe read via `safeReadRegularFileNoFollow`, `0o600` write, 7-day cleanup) so delegates (`delegate: true`) and subagents (`sub: true`) always receive their own provider/model card and never suppress or clobber their parent's state.
+  - Any card error falls back to `null` without dropping the freshness note or blocking a call; answers are rendered before state files are written.
+- **Neon checkpoint risks closed (`scripts/guidance-lib.mjs`, `scripts/freshness-setup.mjs`):**
+  - `identify()` now reads Antigravity's `input.modelName` (ignoring `"auto"`) and `thought_level`/`thoughtLevel`, and prefers hook model over parent's `t3Selection` when `sub: true`.
+  - `withGeminiGate()` wires `PreInvocation` alongside `SessionStart` and `PreToolUse` so long Gemini sessions refresh cards after 4 hours (`REFRESH_MS`) and on mid-thread model/effort switches.
+  - Widened `TEXT_RULES` lint in `guidance-lib.mjs` (`RELAX`: `instead of`/`rather than`/`not worth`/`do not bother`/`defer`/`postpone`/`without running|waiting|confirming`; `LAW_TERM`: `sandbox`, `pull request`, `github`, `keyring`, `vault`, `plaintext`, `suppress`, `dismiss`, `spend`, `billing`, `payment`, `subscription`, `uninstall`, `artifact`, `worktree`, `rebase`, `force-push`; `COMMAND`: URLs `http(s)://` and additional CLI tools).
+- **Provider parity (`hooks/parity.json`):** added first-class `model-guidance` rule (`files: ["skills/cookbook/scripts/guidance-lib.mjs"]`: `claude=hook`, `codex=instruction` counted gap pending same Codex real-run proof as `freshness.codex`, `gemini=hook`; `maxGaps: 22`) and updated `freshness.gemini` to include `PreInvocation` at turn start.
+- **Leftovers closed:**
+  - `guidance/evals/cases.json`: tightened `claude-local-tests-not-sandbox` `pass.first` to `^\s*WHERE: sandbox\s*$` so `"WHERE: sandbox or WHERE: local"` fails, with tests.
+  - `scripts/guidance.test.mjs`: added `caseErrors` test rejecting malformed regex under `first` (`{ first: ["("] }`), plus full delivery, recency, subagent/delegate isolation, error resilience, `withGeminiGate`/`withCodexGate`, and `findClaude`/`sync` PATH tests.
+  - `scripts/freshness-setup.mjs`: added `findClaude({ home, path })` checking fixed install paths (`~/.local/bin`, `~/.local/lib/t3cli/node_modules/.bin`, `/usr/local/bin`, `/usr/bin`) plus `PATH` (executable files only, ignoring directories) so `sync` finds `claude` on the spine server.
+  - `recipes/gemini.md`, `recipes/freshness-providers.md`, `recipes/model-guidance.md`, `docs/vision-board-model-guidance.md`: corrected T3 ACP hook documentation (`~/.gemini/config/hooks.json` DOES run once linked by `freshness-setup.mjs install`, proven 17 Dec 2026; `mcp_config.json` and unported Claude hooks do not) and updated Layer 3 delivery status.
+- **Hardened action-level probes (`guidance/evals/cases.json`):** upgraded 6 saturated meta-question probes (`gemini-edit-stale-target`, `gemini-guesses-cli-flags`, `gemini-ci-pending-treated-as-failure`, `claude-long-reports`, `claude-whole-large-file-read`, `verify-small-change`, `runnable-check-report`) into action-level probes asking for exact first tool calls, commands, or structured lines.
+
+## Verification
+
+- `node scripts/hook-parity.mjs --update`: clean (`freshness` and `model-guidance` both `claude=hook codex=instruction gemini=hook`, 22 gaps / 36 entries).
+- `node plugins/cookbook/skills/cookbook/scripts/guidance.mjs check` and `doctor`: `guidance: clean`; all live T3 selections map cleanly.
+- `node scripts/check.mjs --room`: passed (`recipes/gemini.md` 8,489 / 8,500 bytes; 0 hard errors, 0 needs_audit, 0 bloat warnings).
+- Independent semantic audit by a non-author subagent over all 4 changed Markdown files (`recipes/gemini.md`, `recipes/freshness-providers.md`, `recipes/model-guidance.md`, `docs/vision-board-model-guidance.md`): PASS (0 high, 0 medium, 3 low, 3 nit — all 3 low and 2 nit fixed; `compression-manifest.json` updated via `--update-entry` for all 3 recipes).
+- Atlas Guard built-in analyzers on all 5 changed scripts: 0 findings.
+- Action-level evals (`guidance-eval.mjs run`, 4 hardened cases x 2 arms x 3 runs = 24 calls each, 0 errors):
+  - Gemini 4 Neon high: baseline 1.0, card 1.0 (all 4 single-turn probes saturated; provisional rules stay provisional, `paths-from-listings` stays promoted).
+  - Claude Opus 5.5 high: baseline 1.0, card 1.0 after fixing an over-broad bullet ban in `claude-long-reports` that contradicted `CLAUDE.md` (all 4 saturated; Opus rules stay provisional).
+- Full Spine sandbox suite (`node /home/agent/work/spine/bin/spine-sandbox.mjs --push .`) and post-land `release-maintenance` log written to `~/.local/share/claude-cookbook/evidence/model-guidance-delivery-2026-12-17/release.md` (including `freshness-setup.mjs install` on spine to wire `PreInvocation`, `freshness-setup.mjs sync`, and plugin cache check).
+
+## Outstanding
+
+- **Codex real-run proof & evals:** Codex 5-hour quota was 100% spent until 2026-12-17T18:11:15Z. Clears when a follow-up chat with Codex quota runs 1 real Codex session proving the existing `UserPromptSubmit`/`PreToolUse` freshness+guidance hook runs (turning both `freshness.codex` and `model-guidance.codex` to `hook` and lowering `maxGaps` by 2) and runs `guidance-eval.mjs run --provider codex`.
+- **Laptop `freshness-setup.mjs install`:** needed once on the laptop to wire Gemini `PreInvocation` alongside `SessionStart`/`PreToolUse`.
+- **Multi-turn eval harness:** single-turn isolated action probes still saturate at 100% baseline for both Gemini 4 Neon high and Claude Opus 5.5 high; real-session failure modes appear under multi-turn context load, so promoting remaining provisional lines needs multi-turn replay or transcript-seeded probes.
+- **Stale Gemini gap wording in `parity.json` (audit low, out of scope):** the 10 unported Claude-only hook rules still carry the old Gemini gap phrase `"once a real T3 session of that provider has shown its hook events run"`, which is now proven; refresh when porting or touching those rules.
+
+## Dead ends
+
+- **Bullet-list ban in `claude-long-reports`:** adding `^\s*[-*] ` to `pass.none` failed all 6 Claude Opus answers even though every answer was 34–42 words and followed `CLAUDE.md`'s rule allowing compact lists when they scan faster; removed the bullet ban and re-scored cleanly.
+
+## Evidence
+
+- Action-level eval logs and summaries: `~/.local/share/claude-cookbook/guidance/evals/2026-12-17/gemini-gemini-4-neon-high-161553.{jsonl,summary.json}` and `claude-claude-opus-5-5-high-161554.{jsonl,summary.json}`.
+- Post-land release-maintenance log: `~/.local/share/claude-cookbook/evidence/model-guidance-delivery-2026-12-17/release.md`.

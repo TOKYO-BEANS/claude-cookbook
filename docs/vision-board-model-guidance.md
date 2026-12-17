@@ -12,7 +12,7 @@ Every agent session — Claude (Opus/Fable), Gemini (Neon), Codex (Astra) — ge
 | --- | --- | --- | --- |
 | 1 Law (shared truth) | hard rules, 7 stops, Spine workflow, `catalog.json`, exact commands, thresholds, handoff contract | global `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`, Cookbook `SKILL.md` & recipes; indexed by pointer in `guidance/laws.json` (title + verbatim anchor) | forked, paraphrased, or restated per model |
 | 2 Steering profile | how a model works: scope, reading, verification, persistence, reporting, tool use, instruction style, planning | `guidance/profiles/<id>.json` (5 tiers) | commands, paths, digits, law terms, relax verbs; law emphasis only via `reinforce` (law id -> title pulled from Layer 1) |
-| 3 Index & delivery | `layer`/`appliesTo`/`trigger` index of laws, recipes, profiles; first-prompt card injection; `find` on demand | `guidance.mjs index` (compiled live, never stored), `scripts/guidance-lib.mjs` (`sessionCard`), to ride the freshness gate's existing hook lines once wired | a new Codex hook line (resets owner `/hooks` trust); blocking a session |
+| 3 Index & delivery | `layer`/`appliesTo`/`trigger` index of laws, recipes, profiles; first-prompt card injection; `find` on demand | `guidance.mjs index` (compiled live, never stored), `scripts/guidance-lib.mjs` (`sessionCard`), wired onto `hooks/freshness-gate.mjs` existing hook command | a new Codex hook line (resets owner `/hooks` trust); blocking a session |
 
 ## Non-negotiable invariants
 
@@ -23,7 +23,7 @@ Every agent session — Claude (Opus/Fable), Gemini (Neon), Codex (Astra) — ge
 5. **Exactly one, never wrong provider:** selection total & deterministic; result provider == session provider; unknown model -> that provider's default; exactly 1 default per provider.
 6. **Eval-gated:** rendered rules are `promoted` (eval: cases, runs, baseline, candidate > baseline, at, model) or `provisional` (Tier-1 official source or own `case:` + due date <= 30 days after `addedAt`). `hypothesis`, `rejected`, & Tier-2-only rules never render; rejected ones logged in `guidance/evals/rejected.json`. Tier 3 (hype) has no field to live in.
 7. **Version-tagged:** each rule: `targetModel`, `why`, `source`, `addedAt`. Flagship moves (model-budget `DEFAULT_MODELS`) -> radar flags deletion-first re-test.
-8. **Silent, trusted delivery (target; not wired yet: until then `guidance.mjs card --thread` prints it):** card rides the freshness gate's hook lines (Claude & Codex `UserPromptSubmit`, Gemini `SessionStart`/`PreInvocation`); any error -> no card, call proceeds. Re-injected when `(provider, model, effort, card hash)` changes (mid-thread failover), & again after 4 h (why: compaction drops it).
+8. **Silent, trusted delivery:** card rides `hooks/freshness-gate.mjs` existing hook command (Claude & Codex `UserPromptSubmit`, Gemini `SessionStart` + `PreInvocation` at `invocationNum === 0`; no new Codex hook line); any error -> no card, call proceeds. Keyed per own conversation (`ownSessionOf`: `card-<hash>.json`) so delegates & subagents receive their own provider/model card w/o parent suppression. Re-injected when `(provider, model, effort, card hash)` changes (mid-thread failover), & again after 4 h (why: compaction drops it). Manual print: `guidance.mjs card --thread`.
 9. **Public-safe:** eval cases are sanitized shapes; scrub test rejects home paths, ids, emails, tokens.
 10. **Parity:** every hook file in `parity.json`; gaps counted, never silent.
 

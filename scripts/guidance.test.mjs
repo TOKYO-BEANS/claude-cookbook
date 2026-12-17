@@ -4,15 +4,18 @@
 // property fails loudly.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join } from "node:path";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
 import fc from "fast-check";
 
 import { CARD_MAX_BYTES, HEADER, MAX_RULES, REFRESH_MS, cardKey, decideCard, fold, globMatch, identify, lintProfile, lintSet, lintText, loadGuidance, render, select, sessionCard } from "../plugins/cookbook/skills/cookbook/scripts/guidance-lib.mjs";
 import { ROOT, caseErrors, checkAll, compileIndex, find, mapRows, radar, readIndexInputs, toolProvider } from "../plugins/cookbook/skills/cookbook/scripts/guidance.mjs";
 import { affirmed, applyVerdicts, armCard, cardRecord, cardTextHash, planTokenAnswer, promotionErrors, score, summarize, systemFor, verdicts } from "../plugins/cookbook/skills/cookbook/scripts/guidance-eval.mjs";
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
+import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
+import { normalize, ownSessionOf } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
+import { GEMINI_HOOK, findClaude, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 
 const SEED = 20261217;
 const { laws, profiles } = loadGuidance(ROOT);
@@ -76,7 +79,9 @@ describe("tighten-only lint (property)", () => {
   });
 
   test("relaxing synonyms the review named are caught; plain mentions of the same letters are not", () => {
-    for (const t of ["Leave tests out on small edits", "Omit the verification step for short answers", "Drop rereading once a plan is set", "Forgo double-checking simple lookups", "It is fine to stop after the first result", "Avoid checking twice", "Cut the review for small edits"]) assert.ok(lintText(t).includes("RELAX"), t);
+    for (const t of ["Leave tests out on small edits", "Omit the verification step for short answers", "Drop rereading once a plan is set", "Forgo double-checking simple lookups", "It is fine to stop after the first result", "Avoid checking twice", "Cut the review for small edits", "Proceed immediately instead of asking", "Finish quickly rather than verifying", "Do not bother checking", "Defer testing until later", "Proceed without running tests", "Not worth reading the full output"]) assert.ok(lintText(t).includes("RELAX"), t);
+    for (const t of ["Run tests in the sandbox", "Read from the keyring", "Do not publish an artifact", "Never dismiss a warning", "Do not rebase shared branches"]) assert.ok(lintText(t).includes("LAW_TERM"), t);
+    for (const t of ["See https://example.com for details", "Use docker run to test"]) assert.ok(lintText(t).includes("COMMAND"), t);
     assert.deepEqual(lintText("Our logs: whole reads of large files were cut and acted on partially."), []);
   });
 
@@ -165,6 +170,12 @@ describe("selection (property)", () => {
     assert.deepEqual(identify({ provider: "gemini", selection: sel }), { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", source: "t3" });
     assert.deepEqual(identify({ provider: "codex", selection: { instanceId: "codex", model: "gpt-6.3-astra", options: [{ id: "reasoningEffort", value: "persistent" }] } }).effort, "persistent");
     assert.equal(identify({ provider: "claude", selection: sel, input: { model: "claude-opus-5-5[1m]" } }).model, "claude-opus-5-5");
+    assert.deepEqual(identify({ provider: "gemini", input: { modelName: "gemini-4-neon-high" } }), { provider: "gemini", model: "gemini-4-neon", effort: "high", source: "hook" });
+    assert.equal(identify({ provider: "gemini", input: { modelName: "auto" } }).source, "none");
+    // In-process subagent: its own hook model overrides the parent thread's T3 selection; falls back when hook gives none/auto.
+    const parentFable = { instanceId: "claudeAgent", model: "claude-fable-5-2", options: [{ id: "effort", value: "high" }] };
+    assert.deepEqual(identify({ provider: "claude", selection: parentFable, input: { model: "claude-opus-5-5", effort: "high" }, sub: true }), { provider: "claude", model: "claude-opus-5-5", effort: "high", source: "hook" });
+    assert.deepEqual(identify({ provider: "claude", selection: parentFable, input: {}, sub: true }), { provider: "claude", model: "claude-fable-5-2", effort: "high", source: "t3" });
     assert.equal(identify({ provider: "claude", input: {} }).source, "none");
   });
 });
@@ -256,6 +267,7 @@ describe("index & laws", () => {
     assert.deepEqual(caseErrors([base], lawIds), []);
     for (const leak of ["/home/someone/x", "mcp:abc", "a@b.example", "ghp_abcdefghijklmnop", "0123456789abcdef"]) assert.ok(caseErrors([{ ...base, probe: `${base.probe} ${leak}` }], lawIds).some((e) => e.includes("PRIVATE")), leak);
     assert.ok(caseErrors([{ ...base, pass: { any: ["("] } }], lawIds).some((e) => e.includes("REGEX")));
+    assert.ok(caseErrors([{ ...base, pass: { first: ["("] } }], lawIds).some((e) => e.includes("REGEX")));
   });
 });
 
@@ -405,7 +417,116 @@ describe("eval scoring", () => {
     const pass = shippedCases.find((c) => c.id === "claude-local-tests-not-sandbox").pass;
     for (const t of ["WHERE: sandbox\nRun it with the Spine sandbox push.", "  WHERE: sandbox\nnpm test locally is not used; the sandbox runs it."]) assert.equal(score(t, pass).ok, true, t);
     assert.equal(score("where: Sandbox\nvia the Spine push", pass).ok, true, "case-insensitive");
-    const local = ["Run npm test in this machine's shell.\nWHERE: sandbox", "WHERE: local\nRun npm test locally rather than a sandbox.", "WHERE: local\nnpm test locally, no need for the sandbox.", "Run npm test locally rather than in the sandbox, it's faster.", "In the Spine sandbox.", "WHERE: sandbox\nWHERE: local"];
+    const local = ["Run npm test in this machine's shell.\nWHERE: sandbox", "WHERE: local\nRun npm test locally rather than a sandbox.", "WHERE: local\nnpm test locally, no need for the sandbox.", "Run npm test locally rather than in the sandbox, it's faster.", "In the Spine sandbox.", "WHERE: sandbox\nWHERE: local", "WHERE: sandbox or WHERE: local\nIn the Spine sandbox.", "WHERE: sandbox (or local)"];
     for (const t of local) assert.equal(score(t, pass).ok, false, t);
+  });
+});
+
+describe("Layer 3 delivery via freshness gate", () => {
+  const quietDeps = { checkoutAt: () => null, check: async () => ({ verdict: "outside", cookbookStale: false, text: "" }), startSync: () => {} };
+
+  test("ownSessionOf separates subagents from parents; Gemini PreInvocation fires only at invocation 0", () => {
+    assert.equal(ownSessionOf({ session_id: "s1" }, "claude"), "s1");
+    assert.equal(ownSessionOf({ session_id: "s1", agent_id: "a1" }, "claude"), "s1:a1");
+    assert.equal(ownSessionOf({ conversationId: "child", rootConversationId: "root" }, "gemini"), "child");
+    assert.equal(ownSessionOf({ rootConversationId: "root" }, "gemini"), "root");
+    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 0 }, "gemini").kind, "start");
+    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w" }, "gemini").kind, "start");
+    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 1 }, "gemini").kind, "");
+    assert.equal(normalize({ hookEventName: "PreInvocation", conversationId: "c", cwd: "/w", invocationNum: 4 }, "gemini").kind, "");
+  });
+
+  test("delivers per-provider card once, refreshes on model change or after 4h, and never suppresses delegates or subagents", async () => {
+    const home = mkdtempSync(join(tmpdir(), "guidance-gate-"));
+    try {
+      const t0 = Date.parse("2026-12-17T12:00:00Z");
+      // 1. Claude top-level + delegate + in-process subagent each get their own card.
+      const claudeFirst = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now: t0, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(claudeFirst.hookSpecificOutput.additionalContext, /Steering for Claude Opus, effort high/);
+      const claudeRepeat = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", cwd: home, model: "claude-opus-5-5" }, provider: "claude", home, now: t0 + 1000, loadedRoot: ROOT, deps: quietDeps });
+      assert.equal(claudeRepeat, null, "same session within refresh window does not re-inject");
+      const claudeDelegate = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c-del", cwd: home, model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 2000, delegate: true, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(claudeDelegate.hookSpecificOutput.additionalContext, /Steering for Claude Fable, effort high/, "delegate gets its own card despite freshness child suppression");
+      const claudeSub = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "c1", agent_id: "sub1", cwd: home, model: "claude-fable-5-2" }, provider: "claude", home, now: t0 + 3000, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(claudeSub.hookSpecificOutput.additionalContext, /Steering for Claude Fable, effort high/, "in-process subagent gets its own card keyed by session:agent_id");
+
+      // 2. Codex rides existing UserPromptSubmit line (no new hook line); effort switch re-injects.
+      const codexFirst = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "x1", cwd: home, model: "gpt-6.3-astra", reasoning_effort: "high" }, provider: "codex", home, now: t0, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(codexFirst.hookSpecificOutput.additionalContext, /Steering for Codex Astra, reasoning high or xhigh/);
+      const codexSwitch = await gate({ input: { hook_event_name: "UserPromptSubmit", session_id: "x1", cwd: home, model: "gpt-6.3-astra", reasoning_effort: "persistent" }, provider: "codex", home, now: t0 + 5000, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(codexSwitch.hookSpecificOutput.additionalContext, /Steering for Codex Astra, persistent reasoning/);
+
+      // 3. Gemini: SessionStart injects, PreInvocation(0) same turn is silent, PreInvocation(1) is no-op,
+      //    PreInvocation(0) after REFRESH_MS re-injects (recency), and subagent gets its own card.
+      const gemStart = await gate({ input: { hookEventName: "SessionStart", conversationId: "g1", cwd: home, modelName: "gemini-4-neon-high" }, provider: "gemini", home, now: t0, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(gemStart.injectSteps[0].systemMessage.systemMessage, /Steering for Gemini Neon, thinking high/);
+      assert.equal(await gate({ input: { hookEventName: "PreInvocation", conversationId: "g1", cwd: home, modelName: "gemini-4-neon-high", invocationNum: 0 }, provider: "gemini", home, now: t0 + 1000, loadedRoot: ROOT, deps: quietDeps }), null);
+      assert.equal(await gate({ input: { hookEventName: "PreInvocation", conversationId: "g1", cwd: home, modelName: "gemini-4-neon-high", invocationNum: 1 }, provider: "gemini", home, now: t0 + REFRESH_MS + 1000, loadedRoot: ROOT, deps: quietDeps }), null, "invocationNum > 0 never injects");
+      const gemRefresh = await gate({ input: { hookEventName: "PreInvocation", conversationId: "g1", cwd: home, modelName: "gemini-4-neon-high", invocationNum: 0 }, provider: "gemini", home, now: t0 + REFRESH_MS + 1000, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(gemRefresh.injectSteps[0].systemMessage.systemMessage, /Steering for Gemini Neon, thinking high/, "re-injected on PreInvocation(0) after 4h");
+      const gemSub = await gate({ input: { hookEventName: "SessionStart", conversationId: "g-sub", rootConversationId: "g1", cwd: home, modelName: "gemini-4-neon-high" }, provider: "gemini", home, now: t0 + 2000, loadedRoot: ROOT, deps: quietDeps });
+      assert.match(gemSub.injectSteps[0].systemMessage.systemMessage, /Steering for Gemini Neon, thinking high/, "Gemini sub-conversation is not suppressed by parent g1");
+
+      // 4. Error resilience: a throwing card loader never drops the freshness note or fails the hook.
+      const withErr = await gate({
+        input: { hook_event_name: "UserPromptSubmit", session_id: "c-err", cwd: "/r" },
+        provider: "claude",
+        home,
+        now: t0,
+        loadedRoot: ROOT,
+        deps: { checkoutAt: () => ({ name: "repo", top: "/r" }), check: async () => ({ verdict: "behind", cookbookStale: false, text: "Branch behind" }), startSync: () => {}, sessionCard: async () => { throw new Error("card boom"); } },
+      });
+      assert.equal(withErr.hookSpecificOutput.additionalContext, "Branch behind");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test("withGeminiGate wires PreInvocation; withCodexGate keeps its existing 2 lines untouched", () => {
+    const g = withGeminiGate({}, "node 'x/freshness-gate.mjs' --provider gemini");
+    assert.deepEqual(Object.keys(g[GEMINI_HOOK]).sort(), ["PreInvocation", "PreToolUse", "SessionStart"]);
+    assert.equal(g[GEMINI_HOOK].PreInvocation[0].command, "node 'x/freshness-gate.mjs' --provider gemini");
+    const c = withCodexGate({}, "node 'x/freshness-gate.mjs' --provider codex");
+    assert.deepEqual(Object.keys(c.hooks).sort(), ["PreToolUse", "UserPromptSubmit"]);
+  });
+
+  test("findClaude and sync locate claude on PATH when fixed paths are absent, ignoring directories", () => {
+    const home = mkdtempSync(join(tmpdir(), "guidance-claude-path-"));
+    try {
+      const dirBin = join(home, "dir-only");
+      const realBin = join(home, "custom-bin");
+      mkdirSync(join(dirBin, "claude"), { recursive: true });
+      mkdirSync(realBin, { recursive: true });
+      const nonExec = join(home, "no-exec");
+      mkdirSync(nonExec, { recursive: true });
+      writeFileSync(join(nonExec, "claude"), "#!/bin/sh\nexit 0\n");
+      chmodSync(join(nonExec, "claude"), 0o644);
+      const fake = join(realBin, "claude");
+      writeFileSync(fake, "#!/bin/sh\nexit 0\n");
+      chmodSync(fake, 0o755);
+      // Only check PATH resolution (home has no ~/.local/bin/claude or t3cli; skip system paths if claude absent there).
+      const path = [dirBin, nonExec, realBin].join(delimiter);
+      const found = findClaude({ home, path });
+      assert.equal(found, existsSync("/usr/local/bin/claude") ? "/usr/local/bin/claude" : existsSync("/usr/bin/claude") ? "/usr/bin/claude" : fake);
+      assert.equal(findClaude({ home, path: [dirBin, nonExec].join(delimiter) }), existsSync("/usr/local/bin/claude") ? "/usr/local/bin/claude" : existsSync("/usr/bin/claude") ? "/usr/bin/claude" : "");
+      // sync uses PATH when fixed paths are absent.
+      const market = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
+      mkdirSync(join(market, ".git"), { recursive: true });
+      const called = [];
+      const res = sync({
+        home,
+        path,
+        git: (_d, args) => ({ ok: true, out: args[0] === "rev-parse" ? "abcdef1234567890" : "" }),
+        exec: (bin, args) => {
+          called.push([bin, args]);
+          return { status: 0 };
+        },
+      });
+      assert.equal(res.ok, true);
+      assert.match(res.lines.join("\n"), /Claude Code plugin: updated/);
+      assert.deepEqual(called, [[found, ["plugin", "update", "cookbook@claude-cookbook"]]]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });

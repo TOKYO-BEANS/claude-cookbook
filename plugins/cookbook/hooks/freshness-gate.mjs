@@ -32,9 +32,9 @@ const quietly = (step) => {
 const startSync = (root) => spawn(process.execPath, [join(root, "skills", "cookbook", "scripts", "freshness-setup.mjs"), "sync"], { detached: true, stdio: "ignore" }).unref();
 
 // One hook call: what the provider's hook prints (an object), or null for nothing.
-// `deps` replaces the measuring and the background sync in tests: { check, checkoutAt, startSync }.
-export async function gate({ input, provider = "claude", home = homedir(), now = Date.now(), delegate = false, loadedRoot = resolve(dirname(SELF), ".."), deps = null }) {
-  const { START_BUDGET_MS, TOOL_BUDGET_MS, decide, normalize, render } = await import("./freshness-gate-lib.mjs");
+// `deps` replaces the measuring, card lookup and background sync in tests: { check, checkoutAt, startSync, sessionCard }.
+export async function gate({ input, provider = "claude", home = homedir(), now = Date.now(), delegate = false, threadId = "", loadedRoot = resolve(dirname(SELF), ".."), deps = null }) {
+  const { START_BUDGET_MS, TOOL_BUDGET_MS, decide, normalize, ownSessionOf, render } = await import("./freshness-gate-lib.mjs");
   const { safeReadRegularFileNoFollow, writeFileAtomic } = await import("../skills/cookbook/scripts/lib/atomic-io.mjs");
   const d = deps ?? { ...(await import("../skills/cookbook/scripts/freshness.mjs")), startSync };
   const norm = normalize(input, provider);
@@ -70,8 +70,38 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
       return c;
     },
   });
+  // Per-model steering card (recipes/model-guidance.md): rides the same start events for every
+  // conversation (delegates and subagents included), tracked per own conversation id so a parent's
+  // card never suppresses a child's. Any failure leaves the session and freshness note untouched.
+  let card = null;
+  let cardFile = "";
+  let cardState = {};
+  let hadCard = false;
+  if (norm.kind === "start") {
+    const ownSession = ownSessionOf(input, provider);
+    if (ownSession) {
+      cardFile = join(dir, `card-${createHash("sha256").update(`${provider}\n${ownSession}`).digest("hex").slice(0, 24)}.json`);
+      try {
+        const gotCard = safeReadRegularFileNoFollow(cardFile, MAX_STATE_BYTES);
+        const savedCard = gotCard.ok && gotCard.exists ? JSON.parse(gotCard.buffer.toString("utf8")) : null;
+        if (savedCard !== null && typeof savedCard === "object" && !Array.isArray(savedCard)) {
+          cardState = savedCard;
+          hadCard = true;
+        }
+      } catch {
+        cardState = {};
+      }
+      try {
+        const pickCard = d.sessionCard ?? (await import("../skills/cookbook/scripts/guidance-lib.mjs")).sessionCard;
+        card = await pickCard({ provider, input, state: cardState, threadId, root: loadedRoot, home, now, sub: norm.sub });
+      } catch {
+        card = null;
+      }
+    }
+  }
+  const context = [card?.text, r.context].filter(Boolean).join("\n\n");
   // The answer first. Everything after this line only keeps notes: none of it may lose a refusal.
-  const out = render(provider, provider === "gemini" ? String(input?.hookEventName ?? "") : String(input?.hook_event_name ?? ""), r);
+  const out = render(provider, provider === "gemini" ? String(input?.hookEventName ?? "") : String(input?.hook_event_name ?? ""), { deny: r.deny, context });
   if (oldCookbook) {
     quietly(() => {
       const stamp = join(dirname(dir), "sync-started");
@@ -89,21 +119,29 @@ export async function gate({ input, provider = "claude", home = homedir(), now =
       d.startSync(loadedRoot);
     });
   }
-  if (r.state !== state) {
+  const wroteState = r.state !== state;
+  const wroteCard = Boolean(card && card.state !== cardState && cardFile);
+  if (wroteState) {
     quietly(() => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileAtomic(file, `${JSON.stringify(r.state)}\n`, 0o600);
     });
-    if (!had) {
-      quietly(() => {
-        for (const name of readdirSync(dir)) {
-          if (!/^[0-9a-f]{24}\.json$/.test(name)) continue;
-          quietly(() => {
-            if (now - statSync(join(dir, name)).mtimeMs > KEEP_MS) unlinkSync(join(dir, name));
-          });
-        }
-      });
-    }
+  }
+  if (wroteCard) {
+    quietly(() => {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileAtomic(cardFile, `${JSON.stringify(card.state)}\n`, 0o600);
+    });
+  }
+  if ((wroteState && !had) || (wroteCard && !hadCard)) {
+    quietly(() => {
+      for (const name of readdirSync(dir)) {
+        if (!/^(?:card-)?[0-9a-f]{24}\.json$/.test(name)) continue;
+        quietly(() => {
+          if (now - statSync(join(dir, name)).mtimeMs > KEEP_MS) unlinkSync(join(dir, name));
+        });
+      }
+    });
   }
   return out;
 }
@@ -127,7 +165,8 @@ if (invoked()) {
     const named = process.argv[process.argv.indexOf("--provider") + 1];
     const provider = process.argv.includes("--provider") && PROVIDERS.includes(named) ? named : "claude";
     const input = JSON.parse(readFileSync(0, "utf8"));
-    out = await gate({ input, provider, delegate: String(process.env.T3CODE_THREAD_ID ?? "").startsWith("thread:delegated-task:") });
+    const threadId = String(process.env.T3CODE_THREAD_ID ?? "");
+    out = await gate({ input, provider, threadId, delegate: threadId.startsWith("thread:delegated-task:") });
   } catch {
     out = null;
   }

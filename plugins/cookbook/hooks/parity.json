@@ -1,6 +1,6 @@
 {
   "about": "Provider parity of the plugin's hooks (recipes/provider-parity.md, scripts/hook-parity.mjs). Every hook file belongs to one rule; each rule says how it holds for claude, codex and gemini. Levels: hook (the provider's own hook), check (a script, test or Spine gate that runs whoever did the work), instruction (a written rule only: a gap), absent (nothing: a gap). A gap names what would close it; only the owner turns one into an accepted state (ownerApproved: date and words). After changing a hook file look at its three entries again, then `node scripts/hook-parity.mjs --update`.",
-  "maxGaps": 21,
+  "maxGaps": 22,
   "rules": [
     {
       "id": "freshness",
@@ -23,9 +23,9 @@
       },
       "gemini": {
         "level": "hook",
-        "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
+        "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart and PreInvocation (turn start, invocationNum === 0) note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
       },
-      "sha256": "15c424013ebe3a3d7c2c67e939868ab6526a76cf6125fadc5fa1dd0a84259a9a"
+      "sha256": "f765ef785c56212c062a82ef916700dd55089f3de0b86cf44d2a8790a3861de7"
     },
     {
       "id": "codex-start-gate",
@@ -259,6 +259,27 @@
         "gap": "Port the gate into the Antigravity hooks file (`freshness-setup.mjs install`) as a check that owner plans and decisions land in a repo file, once a real T3 session of Gemini has shown its hook events run."
       },
       "sha256": "f09efe46b93506a586ba96df6d1b78b7f39ef1af84c35b00e7c446734714ea5d"
+    },
+    {
+      "id": "model-guidance",
+      "rule": "Each session (including delegates and subagents) receives its own thin per-model steering card at session start, on model/card change, and every 4 hours, without adding any new Codex hook line (recipes/model-guidance.md).",
+      "files": [
+        "skills/cookbook/scripts/guidance-lib.mjs"
+      ],
+      "claude": {
+        "level": "hook",
+        "how": "Rides hooks/freshness-gate.mjs on UserPromptSubmit (plugin hooks.json); one logic (`guidance-lib.mjs` `sessionCard`), tracked per own conversation id (`card-<hash>.json`)."
+      },
+      "codex": {
+        "level": "instruction",
+        "how": "Wired on the existing freshness UserPromptSubmit hook line in ~/.codex/hooks.json (no new Codex hook line, preserving owner /hooks trust), but counted as a gap until one real Codex session proves the freshness hook runs; until then `guidance.mjs card --thread` prints it.",
+        "gap": "One real Codex session shows the freshness/guidance UserPromptSubmit hook running on a PC where `freshness-setup.mjs status` exits 0 (same Codex proof as freshness.codex); then this entry becomes `hook`."
+      },
+      "gemini": {
+        "level": "hook",
+        "how": "Rides hooks/freshness-gate.mjs on SessionStart and PreInvocation (turn start, invocationNum === 0) in ~/.gemini/config/hooks.json (linked into T3 Antigravity by `freshness-setup.mjs install`), tracked per own conversationId so subagents receive their own card and long sessions refresh after 4 hours."
+      },
+      "sha256": "fa47054e7c8833decdd64b055fb7daf9101db28768e0e601f72a02b1fd9ba209"
     }
   ]
 }

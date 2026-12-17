@@ -12,9 +12,9 @@
 //
 // `install` keeps every hook that is not this gate's and writes nothing when nothing changes.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
 import { marketplace } from "./freshness.mjs";
@@ -52,12 +52,15 @@ export function withCodexGate(current, command) {
 }
 
 // Antigravity's hooks file with the gate in it, under one name of its own.
+// PreInvocation (gated to invocationNum === 0 inside the hook) re-checks freshness and refreshes
+// the per-model steering card on later turns (compaction or model switch).
 export function withGeminiGate(current, command) {
   const handler = { type: "command", command, timeout: 60 };
   return {
     ...(isObject(current) ? current : {}),
     [GEMINI_HOOK]: {
       SessionStart: [handler],
+      PreInvocation: [handler],
       PreToolUse: [{ matcher: "write_file|edit_file|run_command", hooks: [handler] }],
     },
   };
@@ -246,10 +249,34 @@ function runGit(cwd, args, timeout = 60_000) {
   return { ok: r.status === 0, out: String(r.stdout ?? "").trim() };
 }
 
+// Locate the `claude` CLI: check standard user/system install paths first (hooks run with a short
+// PATH), then fall back to PATH so server installs (e.g. ~/.local/lib/t3cli/node_modules/.bin) work.
+export function findClaude({ home = homedir(), path = process.env.PATH ?? "" } = {}) {
+  const seen = new Set();
+  const candidates = [
+    join(home, ".local", "bin", "claude"),
+    join(home, ".local", "lib", "t3cli", "node_modules", ".bin", "claude"),
+    "/usr/local/bin/claude",
+    "/usr/bin/claude",
+    ...String(path).split(delimiter).filter(Boolean).map((d) => join(d, "claude")),
+  ];
+  for (const p of candidates) {
+    if (seen.has(p)) continue;
+    seen.add(p);
+    try {
+      const st = statSync(p);
+      if (st.isFile() && (st.mode & 0o111) !== 0) return p;
+    } catch {
+      // try next candidate
+    }
+  }
+  return "";
+}
+
 // Fast-forward the marketplace clone to the landed head and update Claude Code's plugin
 // (recipes/plugin-version.md). Never `claude plugin marketplace update`: it resets the clone to
 // GitHub's frozen main. { ok, lines }.
-export function sync({ home = homedir(), git = runGit, claude } = {}) {
+export function sync({ home = homedir(), path = process.env.PATH ?? "", git = runGit, claude, exec = spawnSync } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return { ok: false, lines: [`Cookbook clone: none at ${dir}; nothing to sync.`] };
   const before = git(dir, ["rev-parse", "HEAD"]).out;
@@ -258,9 +285,9 @@ export function sync({ home = homedir(), git = runGit, claude } = {}) {
   const after = git(dir, ["rev-parse", "HEAD"]).out;
   const lines = [before === after ? `Cookbook clone: already at the landed head ${after.slice(0, 12)}.` : `Cookbook clone: ${before.slice(0, 12)} -> ${after.slice(0, 12)} (Codex and Gemini read it from now on).`];
   const run = claude ?? ((args) => {
-    const bin = [join(home, ".local", "bin", "claude"), "/usr/local/bin/claude", "/usr/bin/claude"].find((p) => existsSync(p));
+    const bin = findClaude({ home, path });
     if (!bin) return { ok: false, missing: true };
-    const r = spawnSync(bin, args, { encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"] });
+    const r = exec(bin, args, { encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: r.status === 0 };
   });
   const updated = run(["plugin", "update", "cookbook@claude-cookbook"]);
