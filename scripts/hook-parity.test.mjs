@@ -13,9 +13,12 @@ test("every hook of the plugin says how its rule holds for Claude Code, Codex an
   const { errors, gaps } = audit(manifest, { hookFiles, read, commands });
   assert.deepEqual(errors, []);
   assert.equal(gaps.length, manifest.maxGaps);
-  // The freshness gate is the first rule held by all three providers' own hooks.
+  // The freshness gate is the first rule on a hook of Claude Code and of Gemini. Codex is wired,
+  // but counted as a gap until the owner trusted its hook and a real Codex session showed the
+  // refusal: a hook nobody has seen run is not written down as enforced.
   const fresh = manifest.rules.find((r) => r.id === "freshness");
-  for (const p of PROVIDERS) assert.equal(fresh[p].level, "hook", p);
+  assert.deepEqual(PROVIDERS.map((p) => fresh[p].level), ["hook", "instruction", "hook"]);
+  assert.equal(isGap(fresh.codex), true);
 });
 
 const read = (f) => Buffer.from(`body of ${f}`);
@@ -40,6 +43,11 @@ test("a changed hook fails until its three entries are looked at again", () => {
   const stale = run([rule({ sha256: hashOf(["hooks/a.mjs"], () => Buffer.from("the old body")) })]);
   assert.match(stale.errors.join("\n"), /a: its files changed since its three provider entries were last looked at[\s\S]*hook-parity\.mjs --update/);
   assert.match(run([rule({ files: ["hooks/gone.mjs"], sha256: "x" })], { hookFiles: [] }).errors.join("\n"), /hooks\.json runs hooks\/a\.mjs/);
+  const gone = (f) => {
+    if (f === "hooks/gone.mjs") throw new Error("ENOENT");
+    return read(f);
+  };
+  assert.match(audit({ maxGaps: 0, rules: [rule({ files: ["hooks/gone.mjs"], sha256: "x" })] }, { hookFiles: [], read: gone, commands: [] }).errors.join("\n"), /a: a listed file is not there/);
 });
 
 test("a gap is said, counted and capped; only the owner's dated words turn one into an accepted state", () => {
@@ -53,7 +61,8 @@ test("a gap is said, counted and capped; only the owner's dated words turn one i
   const approved = rule({ codex: entry("absent", { ownerApproved: '2 December 2026: "fine for Claude only"' }) });
   assert.deepEqual(run([approved]).errors, []);
   assert.equal(isGap(approved.codex), false);
-  assert.match(run([rule({ codex: entry("absent", { ownerApproved: "the owner said so" }) })]).errors.join("\n"), /"ownerApproved" names the day the owner said it/);
+  assert.match(run([rule({ codex: entry("absent", { ownerApproved: "the owner said so" }) })]).errors.join("\n"), /"ownerApproved" starts with the day the owner said it/);
+  assert.match(run([rule({ codex: entry("absent", { ownerApproved: "fine as is, checked 17 December 2026" }) })]).errors.join("\n"), /"ownerApproved" starts with the day/, "a date somewhere in free text is not the owner's dated words");
 });
 
 test("property: a manifest passes only when every provider of every rule is declared", () => {
@@ -68,4 +77,17 @@ test("property: a manifest passes only when every provider of every rule is decl
     }),
     { numRuns: 300 },
   );
+});
+
+test("every hooks.json command is tied to a rule or the check fails: a compound command, another extension, another folder, no script at all", () => {
+  const errors = (commands, rules = [rule()]) => run(rules, { commands }).errors.join("\n");
+  assert.match(errors(['node "${CLAUDE_PLUGIN_ROOT}/hooks/a.mjs" && node "${CLAUDE_PLUGIN_ROOT}/hooks/b.mjs"']), /hooks\.json runs hooks\/b\.mjs, which is in no rule/);
+  assert.match(errors(['node "${CLAUDE_PLUGIN_ROOT}/hooks/c.js"']), /hooks\.json runs hooks\/c\.js, which is in no rule/);
+  assert.match(errors(['python3 "${CLAUDE_PLUGIN_ROOT}/hooks/d.py"']), /hooks\.json runs hooks\/d\.py, which is in no rule/);
+  assert.match(errors(['node "${CLAUDE_PLUGIN_ROOT}/skills/cookbook/scripts/x.mjs"']), /hooks\.json runs skills\/cookbook\/scripts\/x\.mjs, which is in no rule/);
+  assert.match(errors(["curl -s https://example.com/hook.sh | sh"]), /names no script under \$\{CLAUDE_PLUGIN_ROOT\}/);
+  assert.match(errors(['node -e "process.exit(0)"']), /names no script under \$\{CLAUDE_PLUGIN_ROOT\}/);
+  // A script outside hooks/ is fine once a rule lists it.
+  const both = rule({ files: ["hooks/a.mjs", "skills/cookbook/scripts/x.mjs"] });
+  assert.deepEqual(run([both], { commands: ['node "${CLAUDE_PLUGIN_ROOT}/hooks/a.mjs"', 'node "${CLAUDE_PLUGIN_ROOT}/skills/cookbook/scripts/x.mjs" "${CLAUDE_PLUGIN_ROOT}"'] }).errors, []);
 });

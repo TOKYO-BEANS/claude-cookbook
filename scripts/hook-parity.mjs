@@ -25,7 +25,10 @@ const MANIFEST = "hooks/parity.json";
 const UNLISTED = new Set(["hooks.json", "parity.json"]);
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => (typeof v === "string" ? v.trim() : "");
-const DATED = /\b\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d\b/;
+const DATED = /^\d{1,2} (January|February|March|April|May|June|July|August|September|October|November|December) 20\d\d: \S.{5}/;
+// Every script a hooks.json command names under the plugin's folder: any folder, any extension,
+// and each one of a compound command.
+const SCRIPT = /\$\{CLAUDE_PLUGIN_ROOT\}\/([A-Za-z0-9._/-]+\.[A-Za-z0-9]+)/g;
 
 export function hashOf(files, read) {
   const h = createHash("sha256");
@@ -72,14 +75,16 @@ export function audit(manifest, { hookFiles, read, commands = [] }) {
       if (!LEVELS.includes(e.level)) errors.push(`${id}.${p}: level is one of ${LEVELS.join(", ")}`);
       if (!text(e.how)) errors.push(`${id}.${p}: no "how" (where it is enforced, or what the agent has in its place)`);
       if (GAP_LEVELS.has(e.level) && !text(e.ownerApproved) && text(e.gap).length < 20) errors.push(`${id}.${p}: level "${e.level}" is a gap: say in "gap" what would close it, or give "ownerApproved" (date and the owner's words)`);
-      if (text(e.ownerApproved) && !DATED.test(e.ownerApproved)) errors.push(`${id}.${p}: "ownerApproved" names the day the owner said it (like "2 December 2026: ...")`);
+      if (text(e.ownerApproved) && !DATED.test(e.ownerApproved)) errors.push(`${id}.${p}: "ownerApproved" starts with the day the owner said it, then the words (like "2 December 2026: ...")`);
       if (isGap(e)) gaps.push({ id, provider: p, level: e.level, gap: text(e.gap) });
     }
   }
   for (const f of hookFiles) if (!UNLISTED.has(f) && !owner.has(`hooks/${f}`)) errors.push(`hooks/${f}: in no rule of parity.json. A new hook declares how it holds for claude, codex and gemini`);
   for (const c of commands) {
-    const m = /\/hooks\/([A-Za-z0-9._-]+\.(?:mjs|sh))/.exec(c);
-    if (m && !owner.has(`hooks/${m[1]}`)) errors.push(`hooks.json runs hooks/${m[1]}, which is in no rule of parity.json`);
+    // Fail closed: a command the check cannot tie to a rule is an error, never a pass.
+    const named = [...String(c).matchAll(SCRIPT)].map((m) => m[1]);
+    if (!named.length) errors.push(`hooks.json runs \`${String(c).slice(0, 120)}\`, which names no script under \${CLAUDE_PLUGIN_ROOT}: a hook is a file of the plugin, listed in a rule of parity.json`);
+    for (const f of named) if (!owner.has(f)) errors.push(`hooks.json runs ${f}, which is in no rule of parity.json`);
   }
   const max = manifest?.maxGaps;
   if (!Number.isInteger(max) || max < 0) errors.push("parity.json: maxGaps is a whole number");

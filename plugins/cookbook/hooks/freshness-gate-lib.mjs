@@ -8,7 +8,8 @@
 // A chat is told at its first message what its branch and its Cookbook are behind and what
 // changed lately; its first change in a repository (a file edit, `git commit`, a Spine submit) is
 // refused while the branch is behind. A failure of the gate itself never stops a call.
-import { isAbsolute, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, isAbsolute, resolve } from "node:path";
 
 export const PASS_MS = 4 * 3_600_000; // a repository found up to date is not checked again this long
 export const PROMPT_MS = 30 * 60_000; // at the owner's messages a chat looks again this often
@@ -31,49 +32,92 @@ export function patchFiles(patch) {
   return out;
 }
 
-// A command's words, a quoted one kept whole and each of ; & | ( ) a word of its own. Read word
-// by word, in one pass: a single pattern for "git, any options, commit" can be made to take
-// exponential time by a crafted command.
-const WORDS = /"[^"]*"|'[^']*'|[^\s;&|()]+|[;&|()]/g;
-const LONG_OPTION = /^--[\w-]+/;
-export function commits(command) {
+// A command's words, each of ; & | ( ) a word of its own and a quoted part kept inside its word.
+// Read word by word, in one pass: a single pattern for "git, any options, commit" can be made to
+// take exponential time by a crafted command. The three kinds of piece start with different
+// characters, so a word can be read in one way only.
+const WORDS = /(?:[^\s;&|()"']|"[^"]*"|'[^']*')+|[;&|()]/g;
+const GIT_PATH = /[\\/]git(?:\.exe)?$/;
+// git's own options whose value is the next word when written without "=".
+const VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix", "--config-env"]);
+const quoted = (w) => (w.length >= 2 && (w[0] === '"' || w[0] === "'") && w.at(-1) === w[0] && !w.slice(1, -1).includes(w[0]) ? w.slice(1, -1) : null);
+const bare = (w) => str(w).replace(/^(["'])([^"']*)\1$/, "$2").replace(/["']/g, "");
+// The checkout a --git-dir names: the folder its ".git" is in.
+const besideGit = (d) => (basename(d) === ".git" ? dirname(d) : d);
+
+// One pass over a command: does it commit, and which folders does it name (`cd`, `git -C`,
+// `--git-dir`, `--work-tree`, `--repo-dir`)? A quoted word is read as a command of its own
+// (`bash -c "cd /r && git commit"`), three levels deep at most.
+function scan(command, depth, out) {
   const words = str(command).match(WORDS) ?? [];
   for (let i = 0; i < words.length; i += 1) {
-    if (words[i] !== "git") continue;
+    // A quoted word with a space in it is a command of its own; one without is a plain word
+    // in quotes (`"/usr/bin/git" commit`).
+    const inner = quoted(words[i]);
+    if (inner !== null && /\s/.test(inner)) {
+      if (depth < 3) scan(inner, depth + 1, out);
+      continue;
+    }
+    const w = inner ?? words[i];
+    if (w === "cd" || w === "--repo-dir") {
+      if (i + 1 < words.length) out.dirs.push(bare(words[i + 1]));
+      continue;
+    }
+    if (w.startsWith("--repo-dir=")) {
+      out.dirs.push(bare(w.slice("--repo-dir=".length)));
+      continue;
+    }
+    if (w !== "git" && !GIT_PATH.test(w)) continue;
     let j = i + 1;
     while (j < words.length) {
-      if (words[j] === "-C" || words[j] === "-c") j += 2;
-      else if (LONG_OPTION.test(words[j])) j += 1;
+      const o = words[j];
+      if (o === "-C" || o === "--work-tree" || o === "--git-dir") {
+        if (j + 1 < words.length) out.dirs.push(o === "--git-dir" ? besideGit(bare(words[j + 1])) : bare(words[j + 1]));
+        j += 2;
+      } else if (o.startsWith("--git-dir=")) {
+        out.dirs.push(besideGit(bare(o.slice("--git-dir=".length))));
+        j += 1;
+      } else if (o.startsWith("--work-tree=")) {
+        out.dirs.push(bare(o.slice("--work-tree=".length)));
+        j += 1;
+      } else if (VALUE_OPTIONS.has(o)) j += 2;
+      else if (o.startsWith("-")) j += 1;
       else break;
     }
-    if (words[j] === "commit") return true;
+    if (j < words.length && bare(words[j]) === "commit") out.commit = true;
   }
-  return false;
+  return out;
 }
+
+export const commits = (command) => scan(command, 0, { commit: false, dirs: [] }).commit;
 const SUBMIT = /spine(?:\.mjs)?["']?\s+bridge\s+submit(?:\s|$)/;
-const DIRS = /(?:^|[\s;&|(])(?:cd|git\s+-C|--repo-dir)[\s=]+("[^"]*"|'[^']*'|[^\s;&|)]+)/g;
+const HOME_START = /^(?:~|\$HOME|\$\{HOME\})(?=$|\/)/;
 
-// A shell command that commits or submits: { submit, dirs } with the folders it names (`cd`,
-// `git -C`, `--repo-dir`), else the chat's own folder. null for any other command, and for one
-// whose folders cannot be read from its text (a variable): its repository is not known, and
-// guessing the chat's folder would stop a commit over another repository's branch.
-export function shellTargets(command, cwd) {
+// A shell command that commits or submits: { submit, dirs, guessed } with the folders it names,
+// else the chat's own folder. null for any other command. "~" and $HOME at a folder's start are
+// the hook's user's home. When a commit or submit names only folders that cannot be read from its
+// text (another variable, a command's output), the chat's own folder is measured in their place
+// and `guessed` says so: letting the call through unmeasured would be a way around the gate. One
+// unreadable folder among readable ones is enough: the chat's folder is measured beside them.
+export function shellTargets(command, cwd, home = homedir()) {
   const c = str(command);
-  const commit = commits(c);
+  const found = scan(c, 0, { commit: false, dirs: [] });
   const submit = SUBMIT.test(c);
-  if (!commit && !submit) return null;
-  const named = [...c.matchAll(DIRS)].map((m) => m[1].replace(/^(["'])(.*)\1$/, "$2"));
-  const plain = named.filter((d) => d && !/[$`~*?]/.test(d));
-  if (named.length && !plain.length) return null;
+  if (!found.commit && !submit) return null;
+  const named = found.dirs.filter(Boolean).map((d) => d.replace(HOME_START, () => home));
+  const plain = named.filter((d) => !/[$`~*?]/.test(d));
   const base = str(cwd);
-  const dirs = plain.length ? plain.map((d) => (isAbsolute(d) ? d : resolve(base || "/", d))) : [base];
-  return { submit, dirs: dirs.filter(Boolean) };
+  const guessed = plain.length < named.length;
+  const read = plain.map((d) => (isAbsolute(d) ? d : resolve(base || "/", d)));
+  const dirs = read.length && !guessed ? read : [...read, base];
+  return { submit, dirs: dirs.filter(Boolean), guessed };
 }
 
-// One hook call in one shape: { kind: "start" | "tool" | "", session, cwd, sub, paths, submit }.
-// `paths`: the files or folders the call would change; `sub`: a subagent of the chat.
+// One hook call in one shape: { kind: "start" | "tool" | "", session, cwd, sub, paths, submit, guessed }.
+// `paths`: the files or folders the call would change; `sub`: a subagent of the chat; `guessed`:
+// the command named no folder that could be read, so `paths` is the chat's own folder.
 export function normalize(input, provider) {
-  const none = { kind: "", session: "", cwd: "", sub: false, paths: [], submit: false };
+  const none = { kind: "", session: "", cwd: "", sub: false, paths: [], submit: false, guessed: false };
   if (!isObject(input)) return none;
   if (provider === "gemini") {
     const root = str(input.rootConversationId);
@@ -88,7 +132,7 @@ export function normalize(input, provider) {
     if (name === "write_file" || name === "edit_file") return { ...base, kind: "tool", paths: [str(args.Path)].filter(Boolean).map((p) => (isAbsolute(p) ? p : resolve(cwd || "/", p))) };
     if (name === "run_command") {
       const t = shellTargets(str(args.CommandLine), str(args.Cwd) || cwd);
-      return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit } : base;
+      return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed } : base;
     }
     return base;
   }
@@ -107,12 +151,13 @@ export function normalize(input, provider) {
   }
   if (/^(Bash|PowerShell|exec_command|shell)$/.test(tool)) {
     const t = shellTargets(str(ti.command), cwd);
-    return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit } : base;
+    return t ? { ...base, kind: "tool", paths: t.dirs, submit: t.submit, guessed: t.guessed } : base;
   }
   return base;
 }
 
 const AGAIN_BEHIND = "Then repeat the call: it passes once the branch holds what landed.";
+const GUESSED = "The command names its folder in a way that cannot be read from its text (a variable, a command's output), so the chat's own folder was measured. If the commit is for another checkout, name it plainly: `git -C <absolute folder> commit ...`.";
 const AGAIN_ONCE = "This stops once so that you read it: repeat the call and it passes for four hours in this repository.";
 
 // One call: { deny, context, state }. `locate(path)` names the repository a path is in ({ name }
@@ -126,7 +171,7 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
   const child = norm.sub || delegate;
   const reposOf = (st) => (isObject(st.repos) ? st.repos : {});
   const seenOf = (st, name) => (Object.hasOwn(reposOf(st), name) && isObject(reposOf(st)[name]) ? reposOf(st)[name] : {});
-  const dirty = (r) => r.verdict === "behind" || r.verdict === "unknown" || r.cookbookStale === true;
+  const dirty = (r) => r.verdict === "behind" || r.verdict === "merging" || r.verdict === "unknown" || r.cookbookStale === true;
   // A repository's note after a check: told (once), checked, and found up to date or not known.
   // `hold`: a check that could not be taken is not retried for RETRY_MS. Only a change holds: a
   // message has ten seconds for its check, a change has longer and may succeed where it did not.
@@ -166,7 +211,16 @@ export async function decide({ norm, now, state = {}, locate, check, delegate = 
     const cookbookTold = child || within(next.cookbookAt, now, PASS_MS);
     const r = await check(path, { catchUp: first, kind: "tool" });
     next = mark(next, at.name, r, first, true);
-    if (r.verdict === "behind") return { deny: `${r.text}\n${AGAIN_BEHIND}`, context: "", state: next };
+    if (r.verdict === "behind") return { deny: `${r.text}\n${norm.guessed ? `${GUESSED}\n` : ""}${AGAIN_BEHIND}`, context: "", state: next };
+    // A merge of what landed, stopped on a conflict: the edits that resolve it and the commit that
+    // ends it go ahead (refusing them would leave no way to do what the gate asks). Nothing is
+    // noted as up to date, so every call measures again until the merge commit is made, and a
+    // submit is refused like any other from a branch that is behind.
+    if (r.verdict === "merging") {
+      if (norm.submit) return { deny: `${r.text}\n${norm.guessed ? `${GUESSED}\n` : ""}${AGAIN_BEHIND}`, context: "", state: next };
+      if (first) return { deny: "", context: r.text, state: next };
+      continue;
+    }
     if (r.verdict === "current" && first) return { deny: `${r.text}\n${AGAIN_ONCE}`, context: "", state: next };
     if (!child && (r.verdict === "unknown" || (r.cookbookStale === true && !cookbookTold))) return { deny: "", context: r.text, state: next };
   }

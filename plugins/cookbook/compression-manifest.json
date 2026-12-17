@@ -412,10 +412,17 @@
       "audited": true,
       "updated_at": "2026-12-17"
     },
+    "skills/cookbook/recipes/freshness-providers.md": {
+      "compressed_sha": "c71457dd95e11cb5",
+      "bytes": 2987,
+      "est_tokens": 747,
+      "audited": true,
+      "updated_at": "2026-12-17"
+    },
     "skills/cookbook/recipes/freshness.md": {
-      "compressed_sha": "41e95efed8fa6c7d",
-      "bytes": 6335,
-      "est_tokens": 1584,
+      "compressed_sha": "d8360b2c2aaab347",
+      "bytes": 6153,
+      "est_tokens": 1539,
       "audited": true,
       "updated_at": "2026-12-17"
     },
@@ -637,9 +644,9 @@
       "updated_at": "2026-12-15"
     },
     "skills/cookbook/recipes/provider-parity.md": {
-      "compressed_sha": "336880062ad8039b",
-      "bytes": 3078,
-      "est_tokens": 770,
+      "compressed_sha": "b76df72d706a319e",
+      "bytes": 3470,
+      "est_tokens": 868,
       "audited": true,
       "updated_at": "2026-12-17"
     },

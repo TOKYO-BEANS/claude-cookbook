@@ -6,12 +6,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fc from "fast-check";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PASS_MS, PROMPT_MS, PROVIDERS, RETRY_MS, START_BUDGET_MS, TOOL_BUDGET_MS, commits, decide, normalize, patchFiles, render, shellTargets } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
 import { bounded, check, checkoutAt, verdictOf } from "../plugins/cookbook/skills/cookbook/scripts/freshness.mjs";
-import { GEMINI_HOOK, codexTrust, gateCommand, install, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
+import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
+import { GEMINI_HOOK, codexGateKeys, codexTrust, gateCommand, install, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 import { gitFolders, headCommit } from "../plugins/cookbook/skills/cookbook/scripts/lib/git-folders.mjs";
 
 const NOW = Date.parse("2026-12-17T12:00:00Z");
@@ -81,6 +83,7 @@ test("replay, 17 December 2026: 6 behind, Cookbook 2 landings old, no catch-up: 
       assert.equal(told.deny, "", provider);
       assert.match(told.context, /Branch of sign-in-tools: 6 commits BEHIND origin\/spine-mirror\/main/, provider);
       assert.match(told.context, /merge, never rebase.*git -C '.*work-tree' fetch origin && git -C '.*work-tree' merge origin\/spine-mirror\/main/, provider);
+      assert.match(told.context, /uncommitted work.*--autostash/, provider);
       assert.match(told.context, /handoff\/2026-12-17-google-logins\.md: Both logins read-only/, `${provider}: the catch-up report is in the note`);
       assert.match(told.context, /Cookbook clone .*2 landings behind/, provider);
       assert.match(told.context, /freshness-setup\.mjs' sync/, provider);
@@ -158,18 +161,32 @@ test("each provider's call is read into one shape", () => {
   const g = normalize({ hookEventName: "PreToolUse", conversationId: "child", rootConversationId: "root", cwd: "/w", toolCall: { name: "write_file", args: { Path: "a.md" } } }, "gemini");
   assert.deepEqual([g.session, g.sub, g.paths], ["root", true, ["/w/a.md"]]);
   assert.equal(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "read_file", args: { Path: "a.md" } } }, "gemini").kind, "");
-  assert.deepEqual(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "run_command", args: { CommandLine: "node /s/bin/spine.mjs bridge submit --repo-dir /r/x --wait" } } }, "gemini"), { kind: "tool", session: "c", cwd: "/w", sub: false, paths: ["/r/x"], submit: true });
+  assert.deepEqual(normalize({ hookEventName: "PreToolUse", conversationId: "c", cwd: "/w", toolCall: { name: "run_command", args: { CommandLine: "node /s/bin/spine.mjs bridge submit --repo-dir /r/x --wait" } } }, "gemini"), { kind: "tool", session: "c", cwd: "/w", sub: false, paths: ["/r/x"], submit: true, guessed: false });
 });
 
 test("a commit or a submit is found in a shell command, with the folder it names", () => {
-  assert.deepEqual(shellTargets("git commit -m x", "/w"), { submit: false, dirs: ["/w"] });
-  assert.deepEqual(shellTargets("cd /r/a && git add -A && git commit -qm x", "/w"), { submit: false, dirs: ["/r/a"] });
-  assert.deepEqual(shellTargets("git -C '/r/b c' -c user.name=x commit -m x", "/w"), { submit: false, dirs: ["/r/b c"] });
-  assert.deepEqual(shellTargets("git --no-pager commit", "/w"), { submit: false, dirs: ["/w"] });
-  assert.deepEqual(shellTargets("node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/x --repo-dir sub --wait", "/w"), { submit: true, dirs: ["/w/sub"] });
+  assert.deepEqual(shellTargets("git commit -m x", "/w"), { submit: false, dirs: ["/w"], guessed: false });
+  assert.deepEqual(shellTargets("cd /r/a && git add -A && git commit -qm x", "/w"), { submit: false, dirs: ["/r/a"], guessed: false });
+  assert.deepEqual(shellTargets("git -C '/r/b c' -c user.name=x commit -m x", "/w"), { submit: false, dirs: ["/r/b c"], guessed: false });
+  assert.deepEqual(shellTargets("git --no-pager commit", "/w"), { submit: false, dirs: ["/w"], guessed: false });
+  assert.deepEqual(shellTargets("node /home/agent/work/spine/bin/spine.mjs bridge submit --repo TOKYO-BEANS/x --repo-dir sub --wait", "/w"), { submit: true, dirs: ["/w/sub"], guessed: false });
   for (const other of ["git log --grep commit", "git status", "git commit-graph write", "echo recommit", "spine bridge sync --push-mirror", ""]) assert.equal(shellTargets(other, "/w"), null, other);
-  // A folder held in a variable is not known: the chat's own folder is never guessed for it.
-  assert.equal(shellTargets('WT="/tmp/x"; cd "$WT" && git commit -m x', "/w"), null);
+  // The folder git itself is pointed at, however it is named.
+  assert.deepEqual(shellTargets("git --git-dir=/r/c/.git commit", "/w").dirs, ["/r/c"]);
+  assert.deepEqual(shellTargets("git --git-dir /r/c/.git --work-tree /r/d commit", "/w").dirs, ["/r/c", "/r/d"]);
+  assert.deepEqual(shellTargets("bash -c \"cd /r/e && git commit -m x\"", "/w").dirs, ["/r/e"]);
+  // "~" and $HOME have one meaning for the hook's user: they are read, not dropped.
+  assert.deepEqual(shellTargets("git -C ~/work/repo commit", "/w", "/H").dirs, ["/H/work/repo"]);
+  assert.deepEqual(shellTargets("cd ~/repo && git commit", "/w", "/H").dirs, ["/H/repo"]);
+  assert.deepEqual(shellTargets('cd "$HOME/repo" && git commit', "/w", "/H").dirs, ["/H/repo"]);
+  assert.deepEqual(shellTargets("cd ${HOME}/r; git commit", "/w", "/H").dirs, ["/H/r"]);
+  // A folder held in another variable cannot be read from the text. The commit is not let
+  // through unmeasured: the chat's own folder is measured in its place, and the call says so.
+  assert.deepEqual(shellTargets('WT="/tmp/x"; cd "$WT" && git commit -m x', "/w"), { submit: false, dirs: ["/w"], guessed: true });
+  assert.deepEqual(shellTargets('cd "$(mktemp -d)" && git commit', "/w"), { submit: false, dirs: ["/w"], guessed: true });
+  // One unreadable folder among readable ones is enough: the chat's folder is measured beside them.
+  assert.deepEqual(shellTargets('cd /tmp && git -C "$R" commit', "/w"), { submit: false, dirs: ["/tmp", "/w"], guessed: true });
+  assert.deepEqual(shellTargets("git -C /a commit && git -C $B commit", "/w"), { submit: false, dirs: ["/a", "/w"], guessed: true });
 });
 
 const current = (text = "report") => ({ verdict: "current", cookbookStale: false, text });
@@ -347,29 +364,9 @@ test("the plugin's hooks.json runs the gate at a chat's messages and before its 
   for (const name of ["Edit", "Write", "NotebookEdit", "Bash", "PowerShell"]) assert.match(name, new RegExp(`^(${pre[0].matcher})$`), name);
 });
 
-test("Codex trust is read, never written: none until both of the gate's hooks have a trust entry", () => {
-  const home = mkdtempSync(join(tmpdir(), "freshness-trust-"));
-  try {
-    assert.equal(codexTrust({ home }), "none", "no config at all");
-    mkdirSync(join(home, ".codex"), { recursive: true });
-    const file = join(home, ".codex", "hooks.json");
-    const config = join(home, ".codex", "config.toml");
-    writeFileSync(config, `model = "x"\n\n[hooks.state."${file}:pre_tool_use:0:0"]\ntrusted_hash = "sha256:aa"\n`);
-    assert.equal(codexTrust({ home }), "none", "one of the two is not enough");
-    const one = readFileSync(config, "utf8");
-    writeFileSync(config, `${one}\n[hooks.state."${file}:user_prompt_submit:0:0"]\ntrusted_hash = "sha256:bb"\n`);
-    const before = readFileSync(config, "utf8");
-    assert.equal(codexTrust({ home }), "recorded");
-    install({ home, node: "/usr/bin/node" });
-    assert.equal(readFileSync(config, "utf8"), before, "the installer never touches Codex's config, where the trust lives");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
 test("a commit is found word by word, and a crafted command costs no more than its length", () => {
-  for (const yes of ["git commit", "git commit -m x", "cd /r && git commit", "git -C /r commit -m x", "git -C \"/a b\" -c user.name=x --no-pager commit", "(git commit)", "x; git commit; y", "git --git-dir=/r/.git commit"]) assert.equal(commits(yes), true, yes);
-  for (const no of ["git log --grep commit", "git status", "git commit-graph write", "echo recommit", "/usr/bin/gitx commit", "echo git; commit", "git -C commit", ""]) assert.equal(commits(no), false, no);
+  for (const yes of ["git commit", "git commit -m x", "cd /r && git commit", "git -C /r commit -m x", "git -C \"/a b\" -c user.name=x --no-pager commit", "(git commit)", "x; git commit; y", "git --git-dir=/r/.git commit", "/usr/bin/git commit", "env git commit", "command git commit", "GIT_DIR=/r/.git git commit", "bash -c \"git commit -m x\"", "sh -c 'cd /r && git commit -m \"x\"'", "git -P commit", "git -p commit", "git --git-dir /x/.git commit", "git --work-tree /x commit", "git --namespace n commit", "git --exec-path /e commit", "git --config-env a=B commit", "\"/usr/bin/git\" commit", "'git' commit -m x", "git \"commit\""]) assert.equal(commits(yes), true, yes);
+  for (const no of ["git log --grep commit", "git status", "git commit-graph write", "echo recommit", "/usr/bin/gitx commit", "echo git; commit", "git -C commit", "git show commit", ""]) assert.equal(commits(no), false, no);
   // The shape the scanner named for the old single pattern: it doubled the work with every repeat.
   const crafted = `git${" -C \" -C \"".repeat(20_000)} x`;
   const started = process.hrtime.bigint();
@@ -379,4 +376,244 @@ test("a commit is found word by word, and a crafted command costs no more than i
 
 test("property: finding a commit never throws and takes one pass, whatever the command", () => {
   fc.assert(fc.property(fc.array(fc.constantFrom("git", "-C", "-c", "commit", "--x=1", "\"", "'", " ", ";", "&&", "(", ")", "a b", "\n"), { maxLength: 400 }), (parts) => typeof commits(parts.join(" ")) === "boolean"));
+});
+
+const GATE = new URL("../plugins/cookbook/hooks/freshness-gate.mjs", import.meta.url).pathname;
+const behindCheck = async () => ({ verdict: "behind", cookbookStale: true, text: "Branch of x: 6 commits BEHIND origin/spine-mirror/main", cb: { clone: { behind: 2 } } });
+
+test("a refusal is printed even when the gate cannot keep its own notes or start the sync", async () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-gate-"));
+  try {
+    // The folder the notes go in cannot be made: a file stands where it should be (as with a
+    // full disk or a read-only home, every write below the answer fails).
+    mkdirSync(join(home, ".local", "share", "claude-cookbook"), { recursive: true });
+    writeFileSync(join(home, ".local", "share", "claude-cookbook", "freshness"), "in the way");
+    let synced = 0;
+    const deps = { checkoutAt: () => ({ name: "x" }), check: behindCheck, startSync: () => (synced += 1) };
+    for (const provider of PROVIDERS) {
+      for (const input of [firstEdit[provider]("/r"), commit[provider]("/r")]) {
+        const out = await gate({ input, provider, home, now: NOW, deps });
+        assert.equal(provider === "gemini" ? out.decision : out.hookSpecificOutput.permissionDecision, "deny", provider);
+        assert.match(provider === "gemini" ? out.reason : out.hookSpecificOutput.permissionDecisionReason, /6 commits BEHIND/, provider);
+      }
+    }
+    assert.equal(synced, 0, "no sync is started when its stamp cannot be written");
+    rmSync(join(home, ".local", "share", "claude-cookbook", "freshness"));
+    const thrown = await gate({ input: firstEdit.claude("/r"), provider: "claude", home, now: NOW, deps: { ...deps, startSync: () => { throw new Error("spawn failed"); } } });
+    assert.equal(thrown.hookSpecificOutput.permissionDecision, "deny", "a sync that cannot start loses nothing");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the gate's stamp and notes are written beside and renamed over: a link at their name is never followed", async () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-links-"));
+  try {
+    const base = join(home, ".local", "share", "claude-cookbook", "freshness");
+    mkdirSync(join(base, "state"), { recursive: true });
+    const victim = join(home, "victim.txt");
+    writeFileSync(victim, "keep me");
+    const stamp = join(base, "sync-started");
+    const notes = join(base, "state", `${createHash("sha256").update("claude\ns1").digest("hex").slice(0, 24)}.json`);
+    symlinkSync(victim, stamp);
+    symlinkSync(victim, notes);
+    let synced = 0;
+    const deps = { checkoutAt: () => ({ name: "x" }), check: behindCheck, startSync: () => (synced += 1) };
+    const out = await gate({ input: firstEdit.claude("/r"), provider: "claude", home, now: Date.now() + 3_600_000, deps });
+    assert.equal(out.hookSpecificOutput.permissionDecision, "deny");
+    assert.equal(readFileSync(victim, "utf8"), "keep me", "the file the links pointed at is untouched");
+    assert.equal(typeof JSON.parse(readFileSync(notes, "utf8")).repos.x.checkedAt, "number");
+    assert.equal(lstatSync(stamp).isSymbolicLink(), false, "the link was replaced by the stamp");
+    assert.equal(lstatSync(notes).isSymbolicLink(), false, "the link was replaced by the notes");
+    assert.equal(synced, 1);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("the hook as a program: bad input, empty input and an unknown provider end in exit 0 with nothing said", () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-program-"));
+  try {
+    const read = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s", cwd: home, tool_name: "Read", tool_input: { file_path: join(home, "a") } });
+    const edit = JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s", cwd: home, tool_name: "Edit", tool_input: { file_path: join(home, "a.md") } });
+    for (const [args, stdin] of [[[], "{not json"], [[], ""], [["--provider", "codex"], "[]"], [["--provider", "nobody"], read], [["--provider"], read], [["--provider", "gemini"], "null"], [[], edit]]) {
+      const r = spawnSync(process.execPath, [GATE, ...args], { input: stdin, encoding: "utf8", env: { ...process.env, HOME: home }, timeout: 30_000 });
+      assert.equal(r.status, 0, `${args.join(" ")} ${stdin.slice(0, 20)}: ${r.stderr}`);
+      assert.equal(r.stdout, "", `${args.join(" ")} ${stdin.slice(0, 20)}`);
+    }
+    assert.equal(existsSync(join(home, ".local")), false, "a call that measures nothing writes nothing");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("git files are read without following a link, without waiting on a pipe, and never whole", () => {
+  const dir = mkdtempSync(join(tmpdir(), "freshness-gitfiles-"));
+  try {
+    git(dir, "init", "-q", "-b", "main");
+    const sha = land(dir, "a.md", "a\n");
+    const head = join(dir, ".git", "HEAD");
+    assert.deepEqual(headCommit(gitFolders(dir)), { sha, branch: "main" });
+    // Names git allows beyond letters and digits are read too; names it refuses are not made into paths.
+    for (const name of ["fix+retry", "user@topic", "feat/über"]) {
+      mkdirSync(join(dir, ".git", "refs", "heads", name, ".."), { recursive: true });
+      writeFileSync(join(dir, ".git", "refs", "heads", name), `${sha}\n`);
+      writeFileSync(head, `ref: refs/heads/${name}\n`);
+      assert.deepEqual(headCommit(gitFolders(dir)), { sha, branch: name }, name);
+    }
+    for (const name of ["a..b", "-x", "x.lock", "a/../b", "a b", "a//b", ".hidden", "x@{1}", "a\\b"]) {
+      writeFileSync(head, `ref: refs/heads/${name}\n`);
+      assert.equal(headCommit(gitFolders(dir)), null, name);
+    }
+    // The config, where the origin is read: a link to an endless file makes the checkout "not one
+    // of ours" (no origin read), it does not hang or fill the reader.
+    const config = join(dir, ".git", "config");
+    writeFileSync(config, '[remote "origin"]\n\turl = https://github.com/TOKYO-BEANS/x.git\n');
+    writeFileSync(head, "ref: refs/heads/main\n");
+    assert.equal(checkoutAt(dir)?.name, "x");
+    rmSync(config);
+    symlinkSync("/dev/zero", config);
+    assert.equal(checkoutAt(dir), null);
+    // A link to an endless file in HEAD's place: refused, not read.
+    rmSync(head);
+    symlinkSync("/dev/zero", head);
+    assert.equal(headCommit(gitFolders(dir)), null);
+    // A pipe in HEAD's place: the read does not wait for a writer.
+    rmSync(head);
+    if (spawnSync("mkfifo", [head]).status === 0) {
+      const started = Date.now();
+      assert.equal(headCommit(gitFolders(dir)), null);
+      assert.ok(Date.now() - started < 2000, "no wait on a pipe");
+    }
+    // A loose ref that is a link, and a file far over the size a ref can have.
+    rmSync(head);
+    writeFileSync(head, "ref: refs/heads/main\n");
+    const ref = join(dir, ".git", "refs", "heads", "main");
+    rmSync(ref, { force: true });
+    symlinkSync("/dev/zero", ref);
+    assert.equal(headCommit(gitFolders(dir)), null, "neither the link nor a missing packed-refs gives a commit");
+    rmSync(ref);
+    writeFileSync(ref, `${sha}\n${"x".repeat(100_000)}`);
+    assert.equal(headCommit(gitFolders(dir)), null, "a ref file far too large is not read");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Codex trust is read, never written, and only the gate's own entries count", () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-trust-"));
+  try {
+    assert.equal(codexTrust({ home }), "none", "no Codex here at all");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    const file = join(home, ".codex", "hooks.json");
+    const config = join(home, ".codex", "config.toml");
+    const trust = (...keys) => writeFileSync(config, `model = "x"\n${keys.map((k) => `\n[hooks.state."${file}:${k}"]\ntrusted_hash = "sha256:aa"\n`).join("")}`);
+    trust("pre_tool_use:0:0", "user_prompt_submit:0:0");
+    assert.equal(codexGateKeys({ home }), null);
+    assert.equal(codexTrust({ home }), "none", "trust entries without the gate in hooks.json prove nothing");
+    // Another hook stands before the gate, so the gate's PreToolUse entry is group 1, not 0.
+    writeFileSync(file, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "^Bash$", hooks: [{ type: "command", command: "/x/other.sh" }] }] } }));
+    install({ home, node: "/usr/bin/node" });
+    const keys = [`${file}:pre_tool_use:1:0`, `${file}:user_prompt_submit:0:0`];
+    assert.deepEqual(codexGateKeys({ home }), keys);
+    assert.equal(codexTrust({ home }), "none", "the other hook's trust at group 0 is not the gate's");
+    trust("pre_tool_use:1:0");
+    assert.equal(codexTrust({ home }), "none", "one of the two is not enough");
+    trust("pre_tool_use:1:0", "user_prompt_submit:0:0");
+    const before = readFileSync(config, "utf8");
+    assert.equal(codexTrust({ home }), "recorded", "there, but Codex was not asked");
+    const rows = (second) => [{ key: keys[0], trustStatus: "trusted" }, { key: keys[1], trustStatus: second }, { key: `${file}:pre_tool_use:0:0`, trustStatus: "trusted" }];
+    assert.equal(codexTrust({ home, listed: rows("trusted") }), "trusted");
+    assert.equal(codexTrust({ home, listed: rows("modified") }), "none", "a hash that no longer fits the hook's line: Codex does not run it");
+    assert.equal(codexTrust({ home, listed: [] }), "none");
+    install({ home, node: "/usr/bin/node" });
+    assert.equal(readFileSync(config, "utf8"), before, "the installer never touches Codex's config, where the trust lives");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("a commit whose folder cannot be read is refused on the chat's own behind branch, and says how to name the folder", async () => {
+  const input = { hook_event_name: "PreToolUse", session_id: "s", cwd: "/r", tool_name: "Bash", tool_input: { command: 'cd "$WT" && git commit -m x' } };
+  const norm = normalize(input, "claude");
+  assert.deepEqual([norm.kind, norm.paths, norm.guessed], ["tool", ["/r"], true]);
+  const r = await decide({ norm, now: NOW, state: {}, locate: () => ({ name: "x" }), check: behindCheck });
+  assert.match(r.deny, /6 commits BEHIND[\s\S]*cannot be read from its text[\s\S]*git -C <absolute folder> commit/);
+  const plain = await decide({ norm: normalize({ ...input, tool_input: { command: "git commit -m x" } }, "claude"), now: NOW, state: {}, locate: () => ({ name: "x" }), check: behindCheck });
+  assert.doesNotMatch(plain.deny, /cannot be read from its text/);
+});
+
+// Reported by a parallel chat, 17 December 2026: the merge the gate asks for stopped on a conflict.
+// HEAD stays behind until the merge commit is made, so the gate refused the edits that resolve the
+// conflict and the commit that ends the merge: no way left to do what it asked.
+test("a merge of what landed that stopped on a conflict can be finished: edits and the merge commit pass, a submit does not", { timeout: 120_000 }, async () => {
+  const home = mkdtempSync(join(tmpdir(), "freshness-merge-"));
+  try {
+    const src = (name) => join(home, "src", name);
+    for (const name of ["sample-app", "claude-cookbook"]) {
+      mkdirSync(src(name), { recursive: true });
+      git(src(name), "init", "-q", "-b", "spine-mirror/main");
+    }
+    land(src("claude-cookbook"), "plugins/cookbook/skills/cookbook/SKILL.md", "map\n");
+    land(src("sample-app"), "app.mjs", "one\n");
+    const checkout = join(home, "work-tree");
+    cloneAs(src("sample-app"), checkout, "sample-app");
+    git(checkout, "switch", "-q", "-c", "t3/job");
+    writeFileSync(join(checkout, "app.mjs"), "mine\n");
+    git(checkout, "commit", "-qam", "mine");
+    const mine = git(checkout, "rev-parse", "HEAD");
+    const tip = land(src("sample-app"), "app.mjs", "theirs\n");
+    const submit = {
+      claude: (cwd) => ({ hook_event_name: "PreToolUse", session_id: "s1", cwd, tool_name: "Bash", tool_input: { command: `node /s/bin/spine.mjs bridge submit --repo-dir ${cwd} --wait` } }),
+      codex: (cwd) => ({ hook_event_name: "PreToolUse", session_id: "s1", cwd, tool_name: "Bash", tool_input: { command: "spine bridge submit --wait" } }),
+      gemini: (cwd) => ({ hookEventName: "PreToolUse", conversationId: "s1", cwd, toolCall: { name: "run_command", args: { CommandLine: "spine bridge submit --wait" } } }),
+    };
+    const run = (input, provider, state = {}) => decide({ norm: normalize(input, provider), now: NOW, state, locate: checkoutAt, check: (path, { catchUp }) => check({ path, home, now: NOW, provider, loadedRoot: "", catchUp, source: src, ttlMs: 0, chats: async () => [] }) });
+    const mergeHead = join(checkout, ".git", "MERGE_HEAD");
+
+    // Behind, and a MERGE_HEAD that is not a landed commit (the branch's own): still refused.
+    writeFileSync(mergeHead, `${mine}\n`);
+    assert.match((await run(firstEdit.claude(checkout), "claude")).deny, /1 commit BEHIND[\s\S]*Merge first/);
+    rmSync(mergeHead);
+    assert.match((await run(firstEdit.claude(checkout), "claude")).deny, /1 commit BEHIND[\s\S]*Merge first/);
+
+    // The merge the gate asks for, stopped on a conflict.
+    git(checkout, "fetch", "-q", src("sample-app"), "spine-mirror/main");
+    const merge = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "merge", "--no-edit", "FETCH_HEAD"], { cwd: checkout, encoding: "utf8" });
+    assert.notEqual(merge.status, 0, "the merge stops on the conflict");
+    assert.equal(readFileSync(mergeHead, "utf8").trim(), tip);
+    assert.equal(checkoutAt(checkout).merging[0], tip);
+
+    for (const provider of PROVIDERS) {
+      const edit = await run(firstEdit[provider](checkout), provider);
+      assert.equal(edit.deny, "", `${provider}: the edit that resolves the conflict goes ahead`);
+      assert.match(edit.context, /1 commit BEHIND[\s\S]*a merge of what landed is under way[\s\S]*commit --no-edit/, provider);
+      assert.equal(typeof edit.state.repos["sample-app"].okAt, "undefined", `${provider}: nothing is noted as up to date while the merge is open`);
+      const next = await run(firstEdit[provider](checkout), provider, edit.state);
+      assert.deepEqual([next.deny, next.context], ["", ""], `${provider}: later edits pass without the note again`);
+      assert.equal((await run(commit[provider](checkout), provider, edit.state)).deny, "", `${provider}: the commit that ends the merge goes ahead`);
+      assert.match((await run(submit[provider](checkout), provider, edit.state)).deny, /a merge of what landed is under way[\s\S]*Then repeat the call/, `${provider}: a submit is refused until the merge commit is made`);
+    }
+
+    // Something else lands while the conflict is being resolved: the merge may still be finished.
+    land(src("sample-app"), "other.md", "later\n");
+    const later = await run(firstEdit.claude(checkout), "claude");
+    assert.equal(later.deny, "");
+    assert.match(later.context, /2 commits BEHIND[\s\S]*a merge of what landed is under way/);
+
+    // Finished: the merge commit is made. The branch holds the first landing and is one behind
+    // again for the second: the gate asks for that merge like any other.
+    writeFileSync(join(checkout, "app.mjs"), "both\n");
+    git(checkout, "add", "-A");
+    git(checkout, "commit", "-q", "--no-edit");
+    assert.deepEqual(checkoutAt(checkout).merging, []);
+    assert.match((await run(firstEdit.claude(checkout), "claude")).deny, /1 commit BEHIND[\s\S]*Merge first/);
+    git(checkout, "fetch", "-q", src("sample-app"), "spine-mirror/main");
+    git(checkout, "merge", "-q", "--no-edit", "FETCH_HEAD");
+    assert.match((await run(firstEdit.claude(checkout), "claude")).deny, /up to date[\s\S]*This stops once/);
+    assert.equal(verdictOf({ name: "x" }, { behind: 2, merging: true }), "merging");
+    assert.equal(verdictOf({ name: "x" }, { behind: 2, merging: false }), "behind");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

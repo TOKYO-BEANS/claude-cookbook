@@ -11,12 +11,12 @@
 // read as a file, the landed head comes from this script's own mirror (recent-state.mjs), and the
 // commits between them are counted in that mirror with the checkout's object files lent to it.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { writeFileAtomic } from "./lib/atomic-io.mjs";
-import { gitFolders, headCommit } from "./lib/git-folders.mjs";
+import { gitFolders, gitText, headCommit, mergeHeads } from "./lib/git-folders.mjs";
 import { ensureMirror, gitInvocation, originOf, run as recentState } from "./recent-state.mjs";
 
 export const COOKBOOK = "claude-cookbook";
@@ -36,10 +36,10 @@ const quote = (v) => `'${str(v).replaceAll("'", "'\\''")}'`;
 export function checkoutAt(path) {
   const git = gitFolders(str(path));
   if (!git) return null;
-  const origin = originOf("", { readFile: () => readFileSync(join(git.shared, "config"), "utf8").slice(0, 200_000) });
+  const origin = originOf("", { readFile: () => gitText(join(git.shared, "config"), 1_000_000) });
   if (!origin) return null;
   const head = headCommit(git);
-  return { top: git.top, objects: join(git.shared, "objects"), name: origin.name, ssh: origin.ssh, head: head?.sha ?? "", branch: head?.branch ?? "" };
+  return { top: git.top, objects: join(git.shared, "objects"), name: origin.name, ssh: origin.ssh, head: head?.sha ?? "", branch: head?.branch ?? "", merging: mergeHeads(git) };
 }
 
 // Git in the script's own mirror only. `objects` lends it a checkout's object files (data, never
@@ -99,14 +99,20 @@ const counter = (git, dir, objects) => (from, to) => {
   return r.ok && r.out.trim() !== "" && Number.isInteger(n) && n >= 0 ? n : null;
 };
 
-// How far a checkout is behind what landed: { name, ref, tip, behind, ahead, stale } with null
-// for a count that could not be taken, or { name, error }.
+// How far a checkout is behind what landed: { name, ref, tip, behind, ahead, stale, merging } with
+// null for a count that could not be taken, or { name, error }. `merging`: the checkout is behind,
+// and a merge under way is bringing in a commit that landed (it stopped on a conflict). Until its
+// merge commit is made HEAD stays behind, so without this the gate would refuse the very edits
+// and the commit that finish the merge it asked for.
 export function measure({ checkout, home = homedir(), now = Date.now(), git = realGit, source, ttlMs }) {
   if (!SHA.test(checkout.head)) return { name: checkout.name, error: "the checkout's HEAD could not be read" };
   const m = landed({ name: checkout.name, ssh: checkout.ssh, home, now, git, source, ttlMs });
   if (m.error) return { name: checkout.name, error: m.error };
   const count = counter(git, m.dir, checkout.objects);
-  return { name: checkout.name, ref: m.ref, tip: m.tip, behind: count(checkout.head, m.tip), ahead: count(m.tip, checkout.head), stale: m.stale };
+  const behind = count(checkout.head, m.tip);
+  // A commit that landed: nothing in it that the landed head does not hold.
+  const merging = behind !== null && behind > 0 && (checkout.merging ?? []).some((sha) => count(m.tip, sha) === 0 && count(checkout.head, sha) > 0);
+  return { name: checkout.name, ref: m.ref, tip: m.tip, behind, ahead: count(m.tip, checkout.head), stale: m.stale, merging };
 }
 
 // The folder Codex and Gemini read the Cookbook from, and Claude Code installs it from.
@@ -139,10 +145,16 @@ export function branchLines(checkout, m) {
   if (m.error) return [`- Branch of ${m.name}: NOT KNOWN (${m.error}). That is not "up to date": in the checkout run \`git fetch origin && git rev-list --count HEAD..origin/spine-mirror/main\` and merge when it is not 0.`];
   const where = `origin/${m.ref} (${short(m.tip)})`;
   if (m.behind === null) return [`- Branch of ${m.name}: NOT KNOWN against ${where} (the commits could not be counted). That is not "up to date": in the checkout run \`git fetch origin && git rev-list --count HEAD..origin/${m.ref}\` and merge when it is not 0.`];
+  if (m.behind > 0 && m.merging) {
+    return [
+      `- Branch of ${m.name}: ${m.behind} commit${m.behind === 1 ? "" : "s"} BEHIND ${where}, and a merge of what landed is under way (it stopped on a conflict). Finish it: resolve the conflicts, then \`git -C ${quote(checkout.top)} commit --no-edit\`. File edits and that commit pass; a Spine submit is refused until the merge commit is made.`,
+    ];
+  }
   if (m.behind > 0) {
     return [
       `- Branch of ${m.name}: ${m.behind} commit${m.behind === 1 ? "" : "s"} BEHIND ${where}${m.stale ? ", and that head is the last one seen (the fetch failed), so it may be more" : ""}. Do not change, commit or submit anything yet: what this checkout shows is older than what landed.`,
       `  Merge first (merge, never rebase): \`git -C ${quote(checkout.top)} fetch origin && git -C ${quote(checkout.top)} merge origin/${m.ref}\`. Then read what those commits changed before going on.`,
+      "  If git refuses the merge because of uncommitted work (\"local changes would be overwritten\"): run the same merge with `--autostash`; it sets that work aside and puts it back after the merge.",
     ];
   }
   if (m.stale) return [`- Branch of ${m.name}: NOT KNOWN (the fetch failed; it holds the last landed head seen, ${short(m.tip)}). That is not "up to date": run \`git fetch origin\` in the checkout and check again.`];
@@ -170,12 +182,13 @@ export function cookbookLines(cb, { home = homedir(), provider = "claude" } = {}
   return lines;
 }
 
-// "behind": stop and merge. "current": proven up to date. "unknown": could not be proven.
-// "outside": the folder is in none of our repositories.
+// "behind": stop and merge. "merging": behind, with a merge of what landed under way: it may be
+// finished, nothing may be submitted. "current": proven up to date. "unknown": could not be
+// proven. "outside": the folder is in none of our repositories.
 export function verdictOf(checkout, m) {
   if (!checkout) return "outside";
   if (!m || m.error || m.behind === null) return "unknown";
-  if (m.behind > 0) return "behind";
+  if (m.behind > 0) return m.merging ? "merging" : "behind";
   return m.stale ? "unknown" : "current";
 }
 
@@ -234,9 +247,9 @@ if (invoked()) {
   } else {
     try {
       const r = await check({ path: folder, provider, catchUp: !args.includes("--no-catch-up") });
-      const last = { behind: "Result: BEHIND. Merge first, then run this check again.", unknown: "Result: NOT KNOWN. Do the manual check above before any change.", current: "Result: up to date.", outside: "Result: not a checkout of one of our repositories; nothing to merge." }[r.verdict];
+      const last = { behind: "Result: BEHIND. Merge first, then run this check again.", merging: "Result: BEHIND, MERGE UNDER WAY. Finish the merge, then run this check again.", unknown: "Result: NOT KNOWN. Do the manual check above before any change.", current: "Result: up to date.", outside: "Result: not a checkout of one of our repositories; nothing to merge." }[r.verdict];
       process.stdout.write(`${r.text ? `${r.text}\n` : ""}${last}\n`);
-      process.exitCode = { behind: 1, unknown: 3 }[r.verdict] ?? 0;
+      process.exitCode = { behind: 1, merging: 1, unknown: 3 }[r.verdict] ?? 0;
     } catch {
       process.stdout.write("Result: NOT KNOWN. The freshness check could not run; do the manual check (`git fetch origin && git rev-list --count HEAD..origin/spine-mirror/main`) before any change.\n");
       process.exitCode = 3;

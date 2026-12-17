@@ -1,6 +1,6 @@
 {
   "about": "Provider parity of the plugin's hooks (recipes/provider-parity.md, scripts/hook-parity.mjs). Every hook file belongs to one rule; each rule says how it holds for claude, codex and gemini. Levels: hook (the provider's own hook), check (a script, test or Spine gate that runs whoever did the work), instruction (a written rule only: a gap), absent (nothing: a gap). A gap names what would close it; only the owner turns one into an accepted state (ownerApproved: date and words). After changing a hook file look at its three entries again, then `node scripts/hook-parity.mjs --update`.",
-  "maxGaps": 18,
+  "maxGaps": 19,
   "rules": [
     {
       "id": "freshness",
@@ -17,14 +17,15 @@
         "how": "plugin hooks.json: UserPromptSubmit note, PreToolUse refusal on Edit, Write, NotebookEdit, Bash and PowerShell (git commit, Spine submit)."
       },
       "codex": {
-        "level": "hook",
-        "how": "~/.codex/hooks.json (written by `freshness-setup.mjs install`; Codex runs it only after the owner trusted it in /hooks, which `freshness-setup.mjs status` reports and an agent never writes): UserPromptSubmit note, PreToolUse refusal on Bash and apply_patch. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
+        "level": "instruction",
+        "how": "Wired, not yet proven: ~/.codex/hooks.json (written by `freshness-setup.mjs install`: UserPromptSubmit note, PreToolUse refusal on Bash and apply_patch) runs only once the hook is trusted in Codex, which `freshness-setup.mjs status` reports and an agent never records without the owner's yes for those exact entries (spine: the owner's yes of 17 December 2026; laptop: not installed yet). Until a real Codex session has shown the refusal: `codex-start-check.mjs` names `freshness.mjs check` as the next step on every yes, and Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR).",
+        "gap": "One real Codex session shows the refusal on a branch that is behind, on a PC where `freshness-setup.mjs status` says trusted and exits 0 (the owner's trust, per PC); then this entry becomes `hook`."
       },
       "gemini": {
         "level": "hook",
         "how": "~/.gemini/config/hooks.json (written by `freshness-setup.mjs install`): SessionStart note, PreToolUse refusal on write_file, edit_file and run_command. Behind it for every provider: Spine's `bridge submit` refuses a branch behind its base (BASE_NOT_ANCESTOR)."
       },
-      "sha256": "3da7d159dd9421ef3d6a6e0676f1515899599e7125a45ef6df7752796ac4bc9f"
+      "sha256": "9553557786799fed6d922d8bfc64c8511f2be2d22650fa18764a136a1901d48a"
     },
     {
       "id": "codex-start-gate",

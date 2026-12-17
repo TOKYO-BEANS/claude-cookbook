@@ -11,7 +11,7 @@
 //                                      Codex has the owner's trust for it; exit 1 if not
 //
 // `install` keeps every hook that is not this gate's and writes nothing when nothing changes.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -109,7 +109,12 @@ function t3GeminiLinks({ home, write }) {
     if (kind?.isSymbolicLink()) return row(readlinkSync(file) === target ? "wired" : "unreadable");
     if (kind) return row("unreadable"); // a file of its own there is never replaced
     if (!write) return row("missing");
-    symlinkSync(target, file);
+    try {
+      symlinkSync(target, file);
+    } catch {
+      // T3 Code made the file meanwhile, or links are not allowed here: said, and the other folders still get theirs
+      return row("unreadable");
+    }
     return row("wired", true);
   });
 }
@@ -137,18 +142,102 @@ function installFiles({ home, write, node }) {
 }
 
 // Codex runs a hook only after a person trusted it in /hooks; it keeps that as a
-// `hooks.state."<hooks file>:<event>:..."` table in ~/.codex/config.toml. Read only: the trust is
-// the owner's to give, never written from here. "recorded" does not prove the hash still fits
-// (Codex asks again when the hook's line changes); "none" proves the gate does not run in Codex.
-export function codexTrust({ home = homedir() } = {}) {
+// `hooks.state."<hooks file>:<event>:<group>:<hook>"` table in ~/.codex/config.toml, with the hash
+// of the hook's line. Read only: the trust is the owner's to give, never written from here.
+
+// The trust keys of the gate's own two entries, by where they stand in ~/.codex/hooks.json
+// (another hook may stand before them), or null when the gate is not in that file.
+export function codexGateKeys({ home = homedir() } = {}) {
+  const file = TARGETS.codex.file(home);
+  const now = readJson(file);
+  if (now.error || !isObject(now.value?.hooks)) return null;
+  const keys = [];
+  for (const [event, name] of [["PreToolUse", "pre_tool_use"], ["UserPromptSubmit", "user_prompt_submit"]]) {
+    const groups = Array.isArray(now.value.hooks[event]) ? now.value.hooks[event] : [];
+    let key = null;
+    groups.forEach((group, g) => {
+      (Array.isArray(group?.hooks) ? group.hooks : []).forEach((hook, h) => {
+        if (key === null && typeof hook?.command === "string" && hook.command.includes(GATE)) key = `${file}:${name}:${g}:${h}`;
+      });
+    });
+    if (key === null) return null;
+    keys.push(key);
+  }
+  return keys;
+}
+
+// "none": Codex does not run the gate (not wired, or no trust entry for the gate's own keys, or
+// Codex itself says an entry is not trusted, e.g. its hash no longer fits the hook's line).
+// "trusted": Codex itself lists both entries as trusted (`listed`: the rows of its hooks/list).
+// "recorded": the entries are there, but Codex could not be asked whether they still fit.
+export function codexTrust({ home = homedir(), listed = null } = {}) {
+  const keys = codexGateKeys({ home });
+  if (!keys) return "none";
   let text = "";
   try {
     text = readFileSync(join(home, ".codex", "config.toml"), "utf8");
   } catch {
     return "none";
   }
-  const file = TARGETS.codex.file(home);
-  return ["pre_tool_use", "user_prompt_submit"].every((event) => text.includes(`[hooks.state."${file}:${event}:`)) ? "recorded" : "none";
+  if (!keys.every((key) => text.includes(`[hooks.state."${key}"]`))) return "none";
+  if (!Array.isArray(listed)) return "recorded";
+  return keys.every((key) => listed.some((row) => row?.key === key && row?.trustStatus === "trusted")) ? "trusted" : "none";
+}
+
+// Codex's own list of hooks with each one's trust (`codex app-server`, method hooks/list): a
+// read, nothing is changed. null when Codex is not here or does not answer in time.
+export function askCodexHooks({ home = homedir(), bin = "codex", timeoutMs = 20_000 } = {}) {
+  return new Promise((done) => {
+    let child = null;
+    let settled = false;
+    const finish = (rows) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child?.kill();
+      } catch {
+        // already gone
+      }
+      done(rows);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      child = spawn(bin, ["app-server"], { stdio: ["pipe", "pipe", "ignore"] });
+    } catch {
+      finish(null);
+      return;
+    }
+    child.on("error", () => finish(null));
+    child.on("exit", () => finish(null));
+    child.stdin.on("error", () => finish(null));
+    const send = (message) => child.stdin.write(`${JSON.stringify(message)}\n`);
+    let buffer = "";
+    child.stdout.on("data", (chunk) => {
+      buffer += chunk;
+      if (buffer.length > 4_000_000) return finish(null);
+      let at = buffer.indexOf("\n");
+      while (at >= 0) {
+        const line = buffer.slice(0, at);
+        buffer = buffer.slice(at + 1);
+        at = buffer.indexOf("\n");
+        let message = null;
+        try {
+          message = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (message?.id === 1) {
+          send({ method: "initialized" });
+          send({ id: 2, method: "hooks/list", params: { cwds: [home] } });
+        } else if (message?.id === 2) {
+          const data = Array.isArray(message?.result?.data) ? message.result.data : null;
+          finish(data ? data.flatMap((entry) => (Array.isArray(entry?.hooks) ? entry.hooks : [])) : null);
+        }
+      }
+    });
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "cookbook-freshness-status", title: "Cookbook freshness status", version: "1.0.0" } } });
+  });
 }
 
 function runGit(cwd, args, timeout = 60_000) {
@@ -196,8 +285,12 @@ if (invoked()) {
   } else if (cmd === "install" || cmd === "status") {
     const rows = install({ write: cmd === "install" });
     for (const r of rows) process.stdout.write(`${r.provider}: ${r.state}${r.wrote ? " (written)" : ""} ${r.file}\n`);
-    const untrusted = rows.some((r) => r.provider === "codex" && r.state === "wired") && codexTrust() === "none";
-    if (untrusted) process.stdout.write("codex: NOT trusted yet, so Codex does not run the gate. The owner's step, never an agent's: open `codex`, type /hooks, trust the Cookbook freshness hook (again after its line changes).\n");
+    const wired = rows.some((r) => r.provider === "codex" && r.state === "wired");
+    const trust = wired ? codexTrust({ listed: await askCodexHooks() }) : "trusted";
+    const untrusted = trust !== "trusted";
+    if (trust === "none") process.stdout.write("codex: NOT trusted, so Codex does not run the gate. Never an agent's own call: the owner opens `codex`, types /hooks and trusts the Cookbook freshness hook, or says yes to the exact hook line shown in a question (recipes/freshness-providers.md); again after the line changes.\n");
+    if (trust === "recorded") process.stdout.write("codex: a trust entry is there for the gate's own hooks, but Codex could not be asked whether it still fits them (is `codex` installed here?). Not proven: open `codex`, type /hooks and look.\n");
+    if (wired && trust === "trusted") process.stdout.write("codex: trusted (Codex lists both of the gate's hooks as trusted).\n");
     process.exitCode = rows.some((r) => r.state === "missing" || r.state === "unreadable") || (cmd === "status" && untrusted) ? 1 : 0;
   } else {
     process.stdout.write("Usage: freshness-setup.mjs sync | install | status\n");

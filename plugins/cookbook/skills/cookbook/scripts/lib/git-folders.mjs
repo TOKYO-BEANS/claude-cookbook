@@ -1,8 +1,19 @@
 // Git's own folders and a checkout's HEAD commit, read as files: no program is started, so no
 // setting of a checkout (fsmonitor, hooks, sshCommand, includes) can run anything, and it works
 // with the short PATH a hook gets. Shared by the owner-answers hooks and the freshness gate.
-import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { safeReadRegularFileNoFollow } from "./atomic-io.mjs";
+
+// A git file's text. These paths come from a checkout the reader does not control (a `gitdir:`
+// line can point anywhere), so each is opened without following a link and without waiting,
+// must be a regular file, and is read up to `limit` bytes: a pipe cannot hang the reader and a
+// link to an endless or huge file cannot fill its memory. Throws when it is not such a file.
+export const gitText = (file, limit = 4000) => {
+  const got = safeReadRegularFileNoFollow(file, limit);
+  if (!got.ok || !got.exists) throw new Error("not a small regular file");
+  return got.buffer.toString("utf8");
+};
 
 // The two folders git keeps for the checkout a folder is in: `own` (this checkout's HEAD)
 // and `shared` (the config and origin's refs; the same folder outside a worktree), with `top`,
@@ -38,7 +49,9 @@ export function gitFolders(cwd) {
       let text = "";
       try {
         if (!fstatSync(fd).isFile()) return { top: dir, own: dot, shared: dot };
-        text = readFileSync(fd, "utf8").slice(0, 4000);
+        // At most 4000 bytes, into a buffer of that size: never the whole of a huge file.
+        const buffer = Buffer.alloc(4000);
+        text = buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8");
       } catch {
         return null;
       } finally {
@@ -49,7 +62,7 @@ export function gitFolders(cwd) {
       if (!named) return null;
       const own = resolve(dir, named[1].trim());
       try {
-        const common = readFileSync(join(own, "commondir"), "utf8").trim();
+        const common = gitText(join(own, "commondir")).trim();
         if (common) return { top: dir, own, shared: resolve(own, common) };
       } catch {
         // not a worktree folder: the named folder holds the config itself
@@ -64,24 +77,48 @@ export function gitFolders(cwd) {
 }
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
-const BRANCH = /^[A-Za-z0-9._/-]{1,200}$/;
-const small = (file, limit = 4000) => readFileSync(file, "utf8").slice(0, limit);
+// A branch name git itself allows (git-check-ref-format), which also makes it safe as a path
+// under refs/heads: no control character, space or one of ~^:?*[\\, no "..", no "@{", no leading
+// "-", no ".lock" at the end, and no empty, "." or ".." part.
+const branchOk = (b) =>
+  b.length >= 1 &&
+  b.length <= 250 &&
+  !/[\x00-\x20\x7f~^:?*[\\]/.test(b) &&
+  !b.includes("..") &&
+  !b.includes("@{") &&
+  !b.startsWith("-") &&
+  !b.endsWith(".lock") &&
+  !b.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith(".") || part.endsWith(".lock"));
+
+// The commits a merge under way is bringing in (`MERGE_HEAD`, one per line), [] when there is
+// no merge under way or the file cannot be read.
+export function mergeHeads(git) {
+  try {
+    return gitText(join(git.own, "MERGE_HEAD"))
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => SHA.test(line))
+      .slice(0, 8);
+  } catch {
+    return [];
+  }
+}
 
 // The commit a checkout's HEAD names: { sha, branch } ("" for a detached HEAD), or null when it
 // cannot be read. A branch is looked up as its own file first, then in packed-refs.
 export function headCommit(git) {
   try {
-    const line = small(join(git.own, "HEAD")).split(/\r?\n/)[0].trim();
+    const line = gitText(join(git.own, "HEAD")).split(/\r?\n/)[0].trim();
     if (SHA.test(line)) return { sha: line, branch: "" };
     const branch = line.startsWith("ref: refs/heads/") ? line.slice("ref: refs/heads/".length).trim() : "";
-    if (!BRANCH.test(branch) || branch.split("/").some((part) => part === "" || part === "." || part === "..")) return null;
+    if (!branchOk(branch)) return null;
     try {
-      const sha = small(join(git.shared, "refs", "heads", ...branch.split("/"))).trim();
+      const sha = gitText(join(git.shared, "refs", "heads", ...branch.split("/"))).trim();
       if (SHA.test(sha)) return { sha, branch };
     } catch {
       // not a file of its own: packed
     }
-    for (const row of small(join(git.shared, "packed-refs"), 4_000_000).split(/\r?\n/)) {
+    for (const row of gitText(join(git.shared, "packed-refs"), 16_000_000).split(/\r?\n/)) {
       const at = row.indexOf(" ");
       if (at > 0 && row.slice(at + 1) === `refs/heads/${branch}` && SHA.test(row.slice(0, at))) return { sha: row.slice(0, at), branch };
     }
