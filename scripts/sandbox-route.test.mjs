@@ -135,7 +135,8 @@ test("the command it names instead, rebuilt from the parsed words", () => {
 });
 
 test("fourth review of #108: the Semgrep pin is read from the hash-locked requirements file", () => {
-  assert.equal(semgrepPin(read_("../.depot/semgrep-requirements.txt")), /^semgrep==([0-9.]+)/m.exec(read_("../.depot/semgrep-requirements.txt"))[1]);
+  const sampleRequirements = "certifi==2026.2.25 \\\n    --hash=sha256:aaa\nsemgrep==1.182.0 \\\n    --hash=sha256:bbb\n";
+  assert.equal(semgrepPin(sampleRequirements), "1.182.0");
   assert.equal(semgrepPin("semgrep==1.182.0 \\\n    --hash=sha256:abc"), "1.182.0");
   assert.equal(semgrepPin("semgrep==1.90.0\n"), "1.90.0");
   assert.equal(semgrepPin("semgrep-extra==1.0\n"), null);
