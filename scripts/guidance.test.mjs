@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { delimiter, join, relative } from "node:path";
+import { delimiter, dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import fc from "fast-check";
 
@@ -611,7 +611,11 @@ describe("Layer 3 delivery via freshness gate", () => {
       const found = findClaude({ home, fixed: [], cwd: untrustedCwd, path });
       assert.equal(found, fake);
 
-      // sync uses PATH when fixed paths are absent.
+      // sync uses PATH when fixed paths are absent (records pinned to spine-mirror/main, as on spine).
+      writeFileSync(join(home, ".claude", "plugins", "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ref: "spine-mirror/main" } } }));
+      writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", gitCommitSha: "abcdef1234567890" }] } }));
+      mkdirSync(join(market, "plugins", "cookbook", "hooks"), { recursive: true });
+      writeFileSync(join(market, "plugins", "cookbook", "hooks", "freshness-gate.mjs"), "// gate\n");
       const called = [];
       const res = sync({
         home,
@@ -632,83 +636,93 @@ describe("Layer 3 delivery via freshness gate", () => {
     }
   });
 
-  // Laptop, 17 December 2026: Claude Code's plugin update cloned the marketplace again from GitHub's
-  // frozen main, which took away the gate the trusted Codex and Gemini hooks run.
-  test("sync brings the clone back when the plugin update resets it, and fails loudly when it cannot", () => {
-    const setup = () => {
-      const home = mkdtempSync(join(tmpdir(), "sync-reset-"));
-      const market = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
+  // Laptop, 17 December 2026: its Claude Code marketplace record named no ref, so `claude plugin
+  // update` followed GitHub's frozen main: it cloned the marketplace again from there, which took
+  // away the gate the trusted Codex and Gemini hooks run, and installed the old copy.
+  test("sync updates Claude Code only from a record pinned to spine-mirror/main and checks what the update left", () => {
+    const LANDED = "1anded0000000000";
+    const scenario = ({ ref = "spine-mirror/main", installed = LANDED, onUpdate = () => {}, gitFails = () => false, gateTracked = true } = {}) => {
+      const home = mkdtempSync(join(tmpdir(), "sync-pin-"));
+      const plugins = join(home, ".claude", "plugins");
+      const market = join(plugins, "marketplaces", "claude-cookbook");
       const gateFile = join(market, "plugins", "cookbook", "hooks", "freshness-gate.mjs");
       mkdirSync(join(market, ".git"), { recursive: true });
-      mkdirSync(join(market, "plugins", "cookbook", "hooks"), { recursive: true });
+      mkdirSync(dirname(gateFile), { recursive: true });
       writeFileSync(gateFile, "// gate\n");
-      return { home, gateFile };
-    };
-    // A fake git: HEAD moves landed -> frozen main on the plugin update, and back on a merge.
-    const fakeGit = (state, { mergeOk = () => true } = {}) => {
-      const calls = [];
+      writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ...(ref ? { ref } : {}) } } }));
+      const state = { head: "01d0000000000000", calls: [], updates: 0 };
       const git = (_d, args) => {
-        calls.push(args[0]);
+        state.calls.push(args[0]);
+        if (gitFails(args, state)) return { ok: false, out: "" };
         if (args[0] === "rev-parse") return { ok: true, out: state.head };
         if (args[0] === "merge") {
-          if (!mergeOk(calls)) return { ok: false, out: "" };
-          state.head = "1anded0000000000";
-          if (state.gateFile) writeFileSync(state.gateFile, "// gate\n");
+          state.head = LANDED;
+          writeFileSync(gateFile, "// gate\n");
         }
+        if (args[0] === "checkout" && gateTracked) writeFileSync(gateFile, "// gate\n");
         return { ok: true, out: "" };
       };
-      return { git, calls };
+      const claude = () => {
+        state.updates += 1;
+        onUpdate({ state, gateFile });
+        writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", gitCommitSha: installed }] } }));
+        return { ok: true };
+      };
+      try {
+        const res = sync({ home, git, claude });
+        return { ...res, text: res.lines.join("\n"), state, gate: existsSync(gateFile) };
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
     };
-    const resetting = (state) => () => {
-      state.head = "f0zenma1n0000000";
-      rmSync(state.gateFile);
-      return { ok: true };
+    const fetchMerge = (calls) => calls.filter((c) => c === "fetch" || c === "merge");
+
+    // Pinned, clean update: one fetch and merge, installed commit is the landed head.
+    const clean = scenario();
+    assert.equal(clean.ok, true);
+    assert.match(clean.text, /Claude Code plugin: updated to 1anded000000/);
+    assert.deepEqual(fetchMerge(clean.state.calls), ["fetch", "merge"]);
+
+    // Not pinned (the laptop's record): no update at all, not ok, and the line says how to pin.
+    for (const ref of ["", "main"]) {
+      const unpinned = scenario({ ref });
+      assert.equal(unpinned.ok, false);
+      assert.equal(unpinned.state.updates, 0, "an unpinned record is never updated from");
+      assert.match(unpinned.text, /not updated.*not "spine-mirror\/main".*extraKnownMarketplaces\["claude-cookbook"\]\.source\.ref.*marketplace add TOKYO-BEANS\/claude-cookbook@spine-mirror\/main/);
+      assert.equal(unpinned.gate, true);
+    }
+
+    // The update installs another commit than the landed head: not ok, and says which.
+    const stale = scenario({ installed: "0ca12014952fa643" });
+    assert.equal(stale.ok, false);
+    assert.match(stale.text, /records commit 0ca12014952f.*not the landed 1anded000000/);
+
+    // The update resets the clone and takes the gate: brought back; ok when the install is landed.
+    const reset = (s) => {
+      s.state.head = "0ca12014952fa643";
+      rmSync(s.gateFile);
     };
+    const back = scenario({ onUpdate: reset });
+    assert.equal(back.ok, true);
+    assert.equal(back.gate, true);
+    assert.match(back.text, /moved it to 0ca12014952f; brought back to the landed head/);
+    assert.deepEqual(fetchMerge(back.state.calls), ["fetch", "merge", "fetch", "merge"]);
 
-    // Reset by the update: fetched and fast-forwarded again, gate back, ok.
-    {
-      const { home, gateFile } = setup();
-      try {
-        const state = { head: "01d0000000000000", gateFile };
-        const { git, calls } = fakeGit(state);
-        const res = sync({ home, git, claude: resetting(state) });
-        assert.equal(res.ok, true);
-        assert.equal(existsSync(gateFile), true);
-        assert.match(res.lines.join("\n"), /plugin update reset it to f0zenma1n000; brought back to 1anded000000/);
-        assert.deepEqual(calls.filter((c) => c === "fetch" || c === "merge"), ["fetch", "merge", "fetch", "merge"]);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    }
+    // Reset, and the second fetch fails (network gone): not ok, with the commands to fix it by hand.
+    const offline = scenario({ onUpdate: reset, gitFails: (args, st) => args[0] === "fetch" && st.updates > 0 });
+    assert.equal(offline.ok, false);
+    assert.match(offline.text, /could not be brought back.*fetch origin spine-mirror\/main && .*merge --ff-only FETCH_HEAD/);
 
-    // Cannot be brought back: not ok, and the line says how to fix it by hand.
-    {
-      const { home, gateFile } = setup();
-      try {
-        const state = { head: "1anded0000000000", gateFile };
-        const { git } = fakeGit(state, { mergeOk: (calls) => calls.filter((c) => c === "merge").length < 2 });
-        const res = sync({ home, git, claude: resetting(state) });
-        assert.equal(res.ok, false);
-        assert.equal(existsSync(gateFile), false);
-        assert.match(res.lines.join("\n"), /could not be brought back.*merge --ff-only FETCH_HEAD/);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    }
+    // The gate goes while HEAD stays: restored from HEAD by checkout, no second fetch.
+    const gone = scenario({ onUpdate: ({ gateFile }) => rmSync(gateFile) });
+    assert.equal(gone.ok, true);
+    assert.equal(gone.gate, true);
+    assert.deepEqual(fetchMerge(gone.state.calls), ["fetch", "merge"]);
+    assert.ok(gone.state.calls.includes("checkout"));
 
-    // No reset: one fetch and one merge, nothing more said.
-    {
-      const { home, gateFile } = setup();
-      try {
-        const state = { head: "1anded0000000000", gateFile };
-        const { git, calls } = fakeGit(state);
-        const res = sync({ home, git, claude: () => ({ ok: true }) });
-        assert.equal(res.ok, true);
-        assert.deepEqual(calls.filter((c) => c === "fetch" || c === "merge"), ["fetch", "merge"]);
-        assert.doesNotMatch(res.lines.join("\n"), /reset/);
-      } finally {
-        rmSync(home, { recursive: true, force: true });
-      }
-    }
+    // ...and when it cannot be restored: not ok, names the checkout to run by hand.
+    const lost = scenario({ onUpdate: ({ gateFile }) => rmSync(gateFile), gateTracked: false });
+    assert.equal(lost.ok, false);
+    assert.match(lost.text, /gate file plugins\/cookbook\/hooks\/freshness-gate\.mjs is missing.*checkout HEAD --/);
   });
 });

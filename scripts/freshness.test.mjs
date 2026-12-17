@@ -1470,9 +1470,15 @@ test("a chat's messages put the commit check into its clone, and say so when the
 test("sync brings the Cookbook clone back to the landed head when Claude's plugin update cloned it again from GitHub main (laptop, 17 December 2026)", () => {
   const home = mkdtempSync(join(tmpdir(), "freshness-sync-"));
   try {
-    mkdirSync(join(home, ".claude", "plugins", "marketplaces", "claude-cookbook", ".git"), { recursive: true });
+    const plugins = join(home, ".claude", "plugins");
+    mkdirSync(join(plugins, "marketplaces", "claude-cookbook", ".git"), { recursive: true });
+    mkdirSync(join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks"), { recursive: true });
+    writeFileSync(join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks", "freshness-gate.mjs"), "// gate\n");
     const LANDED = "a".repeat(40);
     const OLD = "0ca1201" + "0".repeat(33);
+    // Claude Code's records as on a pinned PC (sync updates the plugin only from a record that follows spine-mirror/main).
+    writeFileSync(join(plugins, "known_marketplaces.json"), JSON.stringify({ "claude-cookbook": { source: { source: "github", repo: "TOKYO-BEANS/claude-cookbook", ref: "spine-mirror/main" } } }));
+    writeFileSync(join(plugins, "installed_plugins.json"), JSON.stringify({ plugins: { "cookbook@claude-cookbook": [{ scope: "user", gitCommitSha: LANDED }] } }));
     const run = (reclone, { ffAgain = true } = {}) => {
       let head = LANDED;
       const calls = [];
@@ -1493,7 +1499,7 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
     assert.equal(control.calls.filter((c) => c.startsWith("merge")).length, 1, "control: no reclone, one fast-forward");
     const recloned = run(true);
     assert.deepEqual([recloned.res.ok, recloned.head], [true, LANDED]);
-    assert.match(recloned.res.lines.join("\n"), /plugin update reset it to 0ca1201[0-9a-f]*; brought back to a{12}/);
+    assert.match(recloned.res.lines.join("\n"), /plugin update moved it to 0ca1201[0-9a-f]*; brought back to the landed head/);
     const stuck = run(true, { ffAgain: false });
     assert.equal(stuck.res.ok, false);
     assert.match(stuck.res.lines.join("\n"), /could not be brought back[\s\S]*Fix it by hand/);

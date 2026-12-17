@@ -472,24 +472,68 @@ export function sync({ home = homedir(), path = process.env.PATH ?? "", fixed = 
     const r = exec(bin, args, { encoding: "utf8", timeout: 180_000, stdio: ["ignore", "pipe", "pipe"] });
     return { ok: r.status === 0 };
   });
-  const gateFile = join(dir, "plugins", "cookbook", "hooks", GATE);
-  const hadGate = existsSync(gateFile);
-  const updated = run(["plugin", "update", "cookbook@claude-cookbook"]);
-  lines.push(updated.ok ? "Claude Code plugin: updated; new sessions load the landed copy (a running session keeps its own until it restarts)." : updated.missing ? "Claude Code plugin: `claude` not found here; not updated." : "Claude Code plugin: `claude plugin update cookbook@claude-cookbook` failed; run it by hand.");
-  // Claude Code's plugin update can clone the marketplace again from GitHub's frozen main (laptop,
-  // Claude Code 2.1.351, 17 December 2026): that takes away the gate the Codex and Gemini hooks run.
-  // So the clone is looked at again after it and brought back to the landed head.
-  const reset = git(dir, ["rev-parse", "HEAD"]).out;
-  if (reset === after && (!hadGate || existsSync(gateFile))) return { ok: updated.ok || updated.missing === true, lines };
-  const back = git(dir, ["fetch", "-q", "origin", "spine-mirror/main"]).ok && git(dir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]).ok;
-  const head = git(dir, ["rev-parse", "HEAD"]).out;
-  if (!back || (hadGate && !existsSync(gateFile))) {
-    lines.push(`Cookbook clone: the plugin update reset it to ${String(reset).slice(0, 12)} and it could not be brought back, so the Codex and Gemini hooks have no gate to run. Fix it by hand: \`git -C ${quote(dir)} fetch origin spine-mirror/main && git -C ${quote(dir)} merge --ff-only FETCH_HEAD\`, then \`freshness-setup.mjs status\`.`);
+  // Claude Code installs the plugin from the ref its marketplace record names. With none it follows
+  // GitHub's frozen main: the update then clones the marketplace again from there, taking away the
+  // gate the Codex and Gemini hooks run, and installs the old copy (laptop, Claude Code 2.1.351,
+  // 17 December 2026). So the update runs only when that record follows spine-mirror/main, and what
+  // it left is checked: the clone, the gate file, and the commit Claude Code says it installed.
+  const ref = marketplaceRef(home);
+  if (ref !== LANDED_REF) {
+    lines.push(`Claude Code plugin: not updated. Its marketplace record (${KNOWN}, "claude-cookbook") follows ${ref ? `"${ref}"` : "GitHub's default branch, the frozen main"}, not "${LANDED_REF}", so an update would install the frozen copy and reset this clone. ${PIN_HOW}`);
     return { ok: false, lines };
   }
-  const cached = existsSync(join(home, ".claude", "plugins", "cache", "claude-cookbook", "cookbook", String(head).slice(0, 12)));
-  lines.push(`Cookbook clone: the plugin update reset it to ${String(reset).slice(0, 12)}; brought back to ${String(head).slice(0, 12)}.${cached ? "" : " Claude Code's own plugin copy may be the older one: look in ~/.claude/plugins/cache/claude-cookbook/cookbook/."}`);
-  return { ok: updated.ok || updated.missing === true, lines };
+  const updated = run(["plugin", "update", "cookbook@claude-cookbook"]);
+  if (updated.missing) {
+    lines.push("Claude Code plugin: `claude` not found here; not updated.");
+    return { ok: true, lines };
+  }
+  const gateRel = `plugins/cookbook/hooks/${GATE}`;
+  const now = git(dir, ["rev-parse", "HEAD"]).out;
+  if (now !== after) {
+    const back = git(dir, ["fetch", "-q", "origin", LANDED_REF]).ok && git(dir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]).ok;
+    if (!back) {
+      lines.push(`Cookbook clone: the plugin update moved it to ${String(now).slice(0, 12)} and it could not be brought back, so the Codex and Gemini hooks may have no gate to run. Fix it by hand: \`git -C ${quote(dir)} fetch origin ${LANDED_REF} && git -C ${quote(dir)} merge --ff-only FETCH_HEAD\`, then \`freshness-setup.mjs status\`.`);
+      return { ok: false, lines };
+    }
+    lines.push(`Cookbook clone: the plugin update moved it to ${String(now).slice(0, 12)}; brought back to the landed head.`);
+  }
+  if (!existsSync(join(dir, gateRel))) git(dir, ["checkout", "HEAD", "--", gateRel]);
+  if (!existsSync(join(dir, gateRel))) {
+    lines.push(`Cookbook clone: the gate file ${gateRel} is missing and could not be restored, so the Codex and Gemini hooks have no gate to run. Fix it by hand: \`git -C ${quote(dir)} checkout HEAD -- ${gateRel}\`, then \`freshness-setup.mjs status\`.`);
+    return { ok: false, lines };
+  }
+  if (!updated.ok) {
+    lines.push("Claude Code plugin: `claude plugin update cookbook@claude-cookbook` failed; run it by hand.");
+    return { ok: false, lines };
+  }
+  const head = git(dir, ["rev-parse", "HEAD"]).out;
+  const installed = installedSha(home);
+  if (!installed || installed !== head) {
+    lines.push(`Claude Code plugin: the update ran, but Claude Code records ${installed ? `commit ${installed.slice(0, 12)}` : "no installed commit"} (${INSTALLED}), not the landed ${String(head).slice(0, 12)}; new Claude Code sessions would load that copy. Run \`claude plugin update cookbook@claude-cookbook\` again and look at that file.`);
+    return { ok: false, lines };
+  }
+  lines.push(`Claude Code plugin: updated to ${head.slice(0, 12)}; new sessions load the landed copy (a running session keeps its own until it restarts).`);
+  return { ok: true, lines };
+}
+
+const LANDED_REF = "spine-mirror/main";
+const KNOWN = "~/.claude/plugins/known_marketplaces.json";
+const INSTALLED = "~/.claude/plugins/installed_plugins.json";
+const PIN_HOW = `Pin it once, then sync again: in ~/.claude/settings.json set extraKnownMarketplaces["claude-cookbook"].source.ref to "${LANDED_REF}", then run \`claude plugin marketplace add TOKYO-BEANS/claude-cookbook@${LANDED_REF}\`; never \`claude plugin marketplace remove\` (it uninstalls the plugin) or \`marketplace update\`.`;
+
+// The ref Claude Code's marketplace record for the Cookbook follows ("" when none or unreadable).
+export function marketplaceRef(home = homedir()) {
+  const r = readJson(join(home, ".claude", "plugins", "known_marketplaces.json"));
+  const ref = r.value?.["claude-cookbook"]?.source?.ref;
+  return typeof ref === "string" ? ref : "";
+}
+
+// The commit Claude Code says it installed for the Cookbook plugin at user scope ("" when unknown).
+export function installedSha(home = homedir()) {
+  const r = readJson(join(home, ".claude", "plugins", "installed_plugins.json"));
+  const list = r.value?.plugins?.["cookbook@claude-cookbook"];
+  const entry = Array.isArray(list) ? (list.find((e) => e?.scope === "user") ?? list[0]) : null;
+  return typeof entry?.gitCommitSha === "string" ? entry.gitCommitSha : "";
 }
 
 // What `install` (write) or `status` (look only) finds on this PC: the provider hooks, the commit
