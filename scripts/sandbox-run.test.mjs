@@ -3,10 +3,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CHECKER_COPY_STALE_MS,
   INTERRUPTED,
   MASK,
   NOT_STARTED,
@@ -34,6 +35,7 @@ import {
   resolveSpineVetScript,
   scan,
   spawnSpineVet,
+  sweepStaleCheckerCopies,
   validateSpineVetReport,
   valueHash,
   vetFolder,
@@ -599,7 +601,7 @@ function fixtureChecker(root) {
     return r.stdout.trim();
   };
   const report = makeSpineReport();
-  const commit = (rev) => {
+  const commit = (rev, late = "./lib/late.mjs") => {
     writeFileSync(join(repo, "scripts", "lib", "top.mjs"), `export const REV = ${JSON.stringify(rev)};\n`);
     writeFileSync(join(repo, "scripts", "lib", "late.mjs"), `export const REV = ${JSON.stringify(rev)};\n`);
     writeFileSync(join(repo, "scripts", "spine-vet-sandbox.mjs"), [
@@ -608,7 +610,7 @@ function fixtureChecker(root) {
       'const target = process.argv[process.argv.indexOf("--target") + 1];',
       'writeFileSync(`${target}/started`, "");',
       'while (!existsSync(`${target}/go`)) await new Promise((r) => setTimeout(r, 10));',
-      'const { REV: LATE } = await import("./lib/late.mjs");',
+      `const { REV: LATE } = await import(${JSON.stringify(late)});`,
       `const report = ${JSON.stringify(report)};`,
       "report.fixtureRevs = [TOP, LATE];",
       "console.log(JSON.stringify(report));",
@@ -619,7 +621,7 @@ function fixtureChecker(root) {
     return git("rev-parse", "HEAD");
   };
   git("init", "-q");
-  return { repo, script: join(repo, "scripts", "spine-vet-sandbox.mjs"), commit };
+  return { repo, script: join(repo, "scripts", "spine-vet-sandbox.mjs"), commit, git };
 }
 
 async function vetWhileCheckoutMoves({ root, checker, pinChecker, moveTo }) {
@@ -629,8 +631,14 @@ async function vetWhileCheckoutMoves({ root, checker, pinChecker, moveTo }) {
   const at = join(root, "spine-vet.json");
   const w = world({ vetFolder: () => sb, resolveSpineVetScript: () => checker.script, spineVet: spawnSpineVet, pinChecker: pinChecker ?? ((script) => pinCheckerSnapshot(script, { tmp: root })) });
   const run = main(["--type", "small", "--timeout", "60", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x"], w.deps);
+  let settled = false;
+  run.finally(() => { settled = true; });
   if (moveTo) {
-    while (!existsSync(join(sb, "started"))) await new Promise((r) => setTimeout(r, 10));
+    const until = Date.now() + 30_000;
+    while (!existsSync(join(sb, "started"))) {
+      if (settled || Date.now() > until) assert.fail(`the fixture checker never started:\n${w.out.join("\n")}`);
+      await new Promise((r) => setTimeout(r, 10));
+    }
     checker.commit(moveTo);
   }
   writeFileSync(join(sb, "go"), "");
@@ -700,7 +708,7 @@ test("pinCheckerSnapshot copies one commit read-only and refuses a checker of un
   }
 });
 
-test("no pass without a known checker commit: the run never starts, or a pass is withheld", async () => {
+test("no pass without a known checker commit: the run never starts", async () => {
   for (const pinChecker of [
     () => { throw new Error("unknown checker provenance (not in a git repository)"); },
     (script) => ({ repo: "/spine", commit: "", script, cleanup: () => {} }),
@@ -719,4 +727,65 @@ test("no pass without a known checker commit: the run never starts, or a pass is
     assert.equal(ran, false);
     if (pinChecker.length > 0 && pinChecker("/s")) assert.equal(cleaned, true);
   }
+});
+
+test("pinCheckerSnapshot: a failed archive or unpack leaves no copy; stale copies of killed runs are swept", { skip: process.platform === "win32" }, () => {
+  const root = mkdtempSync(join(tmpdir(), "sr-pin-"));
+  try {
+    const checker = fixtureChecker(root);
+    checker.commit("A");
+    assert.throws(() => pinCheckerSnapshot(checker.script, { tmp: root, tarCmd: "false" }), /unknown checker provenance \(the copy of [0-9a-f]{40} could not be unpacked\)/);
+    assert.deepEqual(readdirSync(root).filter((n) => n.startsWith("spine-checker-")), []);
+    // A blob of the commit is gone: git archive fails, so no copy and no run.
+    const blob = checker.git("rev-parse", "HEAD:scripts/lib/late.mjs");
+    rmSync(join(checker.repo, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    assert.throws(() => pinCheckerSnapshot(checker.script, { tmp: root }), /unknown checker provenance \(git archive of [0-9a-f]{40} failed\)/);
+    assert.deepEqual(readdirSync(root).filter((n) => n.startsWith("spine-checker-")), []);
+
+    // A read-only copy left by a killed run is removed once older than any run can last; a fresh one stays.
+    const old = join(root, "spine-checker-old1");
+    const fresh = join(root, "spine-checker-new1");
+    for (const d of [old, fresh]) {
+      mkdirSync(join(d, "tree", "lib"), { recursive: true });
+      writeFileSync(join(d, "tree", "lib", "a.mjs"), "");
+    }
+    const now = Date.now();
+    const then = new Date(now - CHECKER_COPY_STALE_MS - 60_000);
+    utimesSync(old, then, then);
+    spawnSync("chmod", ["-R", "a-w", join(old, "tree"), join(fresh, "tree")]);
+    sweepStaleCheckerCopies(root, now);
+    assert.equal(existsSync(old), false);
+    assert.equal(existsSync(fresh), true);
+    spawnSync("chmod", ["-R", "u+w", fresh]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a pinned checker that needs an untracked dependency fails closed instead of reading it from the checkout", { skip: process.platform === "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "sr-pin-"));
+  try {
+    const checker = fixtureChecker(root);
+    mkdirSync(join(checker.repo, "node_modules", "fixture-dep"), { recursive: true });
+    writeFileSync(join(checker.repo, "node_modules", "fixture-dep", "package.json"), JSON.stringify({ name: "fixture-dep", type: "module", exports: "./index.js" }));
+    writeFileSync(join(checker.repo, "node_modules", "fixture-dep", "index.js"), 'export const REV = "dep";\n');
+    writeFileSync(join(checker.repo, ".gitignore"), "node_modules/\n");
+    checker.commit("A", "fixture-dep");
+    const inPlace = await vetWhileCheckoutMoves({ root, checker, pinChecker: (script) => ({ repo: checker.repo, commit: "a".repeat(40), script, cleanup: () => {} }) });
+    assert.equal(inPlace.code, 0, inPlace.out);
+    assert.deepEqual(inPlace.report.fixtureRevs, ["A", "dep"]);
+    const pinned = await vetWhileCheckoutMoves({ root, checker });
+    assert.equal(pinned.code, NOT_STARTED, pinned.out);
+    assert.match(pinned.out, /no result \(Spine vetting sandbox produced no valid JSON report\)/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a command-runner socket run does not start: the daemon's commit is not recorded", async () => {
+  let ran = false;
+  const w = world({ detectSpineShadowVettingConfig: () => ({ socketPath: "/run/x.sock", snapshotDir: "/var/x", profile: "vetting-sandbox" }), spineVet: async () => { ran = true; return { exitCode: 0, stdout: JSON.stringify(makeSpineReport()), stderr: "" }; } });
+  assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x"], w.deps), NOT_STARTED);
+  assert.match(w.out.join("\n"), /unknown checker provenance: the Spine command-runner daemon/);
+  assert.equal(ran, false);
 });

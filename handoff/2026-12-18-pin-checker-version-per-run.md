@@ -10,7 +10,7 @@ Queue item `pin-checker-version-per-run` (T3 chat "Cookbook · pin checker versi
 
 - `plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs`: new `pinCheckerSnapshot()` reads the checkout's commit once (`git rev-parse HEAD^{commit}`), checks that the CLI is tracked at that commit, copies exactly that commit (`git archive <commit>`, tracked files only) into a private `spine-checker-*` temp folder, makes it read-only (links are never followed), and the run starts the CLI from that copy. The copy is removed after the run.
 - The commit is printed as `SANDBOX checker: Spine <commit> from <repo> (read-only copy of that commit)` (so `pinned-sandbox.sh` shows it) and written into the kept report (`--report`) as `checker: { repo, commit, snapshot }`.
-- Fail-closed: no git repository, untracked CLI, no commit, a failed archive or unpack, or a pin without a commit stops the run before it starts (`SANDBOX-RUN: not started: no result (unknown checker provenance ...)`, exit 75). A pass is also withheld if the recorded commit is missing at the end.
+- Fail-closed: no git repository, untracked CLI, no commit, a failed archive or unpack, or a pin without a commit stops the run before it starts (`SANDBOX-RUN: not started: no result (unknown checker provenance ...)`, exit 75).
 - The process launcher is now the exported `spawnSpineVet` (same code), so tests can run a real fixture checker.
 - Recipe `vetting-sandbox.md`: one bullet "Pinned checker".
 - `handoff/2026-12-18-checker-version-queue.md`: names the source file and review id (AI review low `rev_a70d36dcfe40` on Change `chg_6a4349b6ecea`).
@@ -23,9 +23,17 @@ Queue item `pin-checker-version-per-run` (T3 chat "Cookbook · pin checker versi
 - Real Spine CLI, load only (no package vetted): pinned `shadow-main` commit `771926a40beb` in 206 ms, `--help` exit 0 and `packages/runner/src/index.ts` imported from the copy. `shadow-main` itself moved from `0c7d8017` to `771926a4` during this session, the case this fixes.
 - Cookbook suite in Spine's sandbox and the Change checks: see this Change. The release check after landing writes to the release-maintenance ledger.
 
+## Follow-up Change: AI review of `chg_2490494020cd` (5 findings)
+
+- Medium `rev_6f3070dc4cc2`: through a command-runner socket (`SPINE_COMMAND_RUNNER_SOCKET`, or the detected shadow runner) the container step runs in Spine's long-lived daemon, whose commit is not recorded. Fixed: such a run now does not start (`no result (unknown checker provenance: the Spine command-runner daemon ...)`, exit 75). Socket mode is not active on the Spine host today. Test "a command-runner socket run does not start: the daemon's commit is not recorded".
+- Medium `rev_946ef62f25a1`: the end-of-run "withhold a pass" branch could not be reached (the commit is checked before the run and nothing changes it), so it was removed and the wording above corrected; the test is renamed "no pass without a known checker commit: the run never starts". New test "pinCheckerSnapshot: a failed archive or unpack leaves no copy; stale copies of killed runs are swept" covers a failed unpack and a failed `git archive` (missing blob).
+- Medium `rev_45c1605e97ea` (runtime files missing from the copy): Spine's checker has no npm dependencies (no root `package.json`, no bare imports in the vet path). Real end-to-end run of the pinned copy on a local fixture folder (no outside package, nothing installed): `SANDBOX checker: Spine 72688d3d6795 ...`, pre-run manifest pass, Gitleaks pass, OSV `no-result` (the fixture has no package list), exit 75, report `checker.commit` set, no copy left. Evidence: `~/.local/share/claude-cookbook/evidence/2026-12-18-pin-checker/` (`sandbox.log`, `spine-vet.json`); fixture `~/.local/share/vetting/pin-checker-fixture-20261218/`. If the checker ever needs an untracked file, the run fails closed: test "a pinned checker that needs an untracked dependency fails closed instead of reading it from the checkout".
+- Low `rev_7c53c6569841`: copies left by a killed run are now swept at the next pin once older than the longest possible run (3600 + 360 + 600 s), this user's only, never through a link.
+- Low `rev_e83ce3252463`: the test wait for the fixture start now fails after 30 s or as soon as the run ends.
+
 ## Outstanding
 
-- When the Spine shadow runner socket is configured, the container step runs in Spine's long-running command-runner daemon, whose own commit is not recorded; only the CLI commit is pinned. Not active on the Spine host today (no `vetting-sandbox` profile; Spine slice `spine-vet-probe-backend`).
+- Socket (command-runner daemon) vets stay refused until the daemon reports its commit; whoever enables that backend (Spine slice `spine-vet-probe-backend`) needs the daemon commit recorded in the report and this refusal lifted in the same Change.
 - The work queue has no other ready item after this one.
 
 ## Dead ends

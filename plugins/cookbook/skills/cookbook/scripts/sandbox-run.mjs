@@ -371,11 +371,30 @@ function chmodTree(root, fileMode, dirMode) {
   walk(root);
 }
 
+// A copy older than the longest possible run (timeout cap + margin + 10 min) belongs to a run that
+// was killed before its own cleanup: remove it (only this user's, never through a link).
+export const CHECKER_COPY_STALE_MS = (SPINE_VET_MAX_TIMEOUT + SPINE_VET_MARGIN_SECONDS + 600) * 1000;
+export function sweepStaleCheckerCopies(tmp = tmpdir(), now = Date.now()) {
+  let names;
+  try { names = readdirSync(tmp); } catch { return; }
+  for (const name of names) {
+    if (!/^spine-checker-[A-Za-z0-9]+$/.test(name)) continue;
+    const p = join(tmp, name);
+    try {
+      const st = lstatSync(p);
+      if (!st.isDirectory() || (process.getuid && st.uid !== process.getuid()) || now - st.mtimeMs < CHECKER_COPY_STALE_MS) continue;
+      chmodTree(p, () => 0o600, () => 0o700);
+      rmSync(p, { recursive: true, force: true });
+    } catch { /* another run's cleanup won the race, or not ours to remove */ }
+  }
+}
+
 // Pins the checker for one run: reads its checkout's commit once, then copies exactly that commit
 // (tracked files only) into a private folder and makes it read-only. The run starts the copy, so all
 // its modules, those imported late included, come from that one commit whatever the checkout does.
 // Throws "unknown checker provenance (...)" when the commit or the copy cannot be established.
-export function pinCheckerSnapshot(scriptPath, { tmp = tmpdir() } = {}) {
+export function pinCheckerSnapshot(scriptPath, { tmp = tmpdir(), tarCmd = "tar" } = {}) {
+  sweepStaleCheckerCopies(tmp);
   const unknown = (why) => new Error(`unknown checker provenance (${why})`);
   let script;
   try {
@@ -402,7 +421,7 @@ export function pinCheckerSnapshot(scriptPath, { tmp = tmpdir() } = {}) {
     mkdirSync(tree);
     const tar = join(dir, "checker.tar");
     if (gitOut(repo, ["archive", "--format=tar", "-o", tar, commit]) === null) throw unknown(`git archive of ${commit} failed`);
-    const x = spawnSync("tar", ["-xf", tar, "-C", tree, "--no-same-owner", "--no-same-permissions"], { encoding: "utf8" });
+    const x = spawnSync(tarCmd, ["-xf", tar, "-C", tree, "--no-same-owner", "--no-same-permissions"], { encoding: "utf8" });
     if (x.status !== 0) throw unknown(`the copy of ${commit} could not be unpacked`);
     rmSync(tar);
     const pinned = join(tree, rel);
@@ -866,6 +885,11 @@ async function runPinnedSpineVet(run, deps, stop, { dir, probe, keep, scriptPath
   const shadowDetector = deps.detectSpineShadowVettingConfig ?? detectSpineShadowVettingConfig;
   const env = buildSanitizedSpineEnv();
   const shadow = !env.SPINE_COMMAND_RUNNER_SOCKET ? shadowDetector() : null;
+  // Through a command-runner socket the container step runs in Spine's long-lived daemon, whose
+  // commit is not pinned or recorded here: that run's provenance is unknown, so it does not start.
+  if (env.SPINE_COMMAND_RUNNER_SOCKET || shadow) {
+    return stop("no result (unknown checker provenance: the Spine command-runner daemon would run the container step and its commit is not recorded)");
+  }
   let spineArgs;
   try {
     spineArgs = buildSpineVetArgs(run, dir, probe, shadow ?? {});
@@ -991,9 +1015,6 @@ async function runPinnedSpineVet(run, deps, stop, { dir, probe, keep, scriptPath
       );
     }
 
-    if (verdict.ok && !COMMIT_RE.test(checker?.commit ?? "")) {
-      return stop("no result (unknown checker provenance: no commit recorded for the checker)");
-    }
     if (verdict.ok) {
       deps.say(`${SAY}: ${runId} stopped; ${secs} s on Spine rootless (network=none), USD 0.0000`);
       return 0;
