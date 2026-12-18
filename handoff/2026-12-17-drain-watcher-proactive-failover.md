@@ -92,6 +92,13 @@ The sweep continues a turn that ended on another provider only when the watcher'
 
 Two tests added: the sweep does not continue when the owner moved the thread to another provider (`rev_1eaff8173206`), and a normally ended turn is never reported as `owed_send_owner_moved` (`rev_9c08f2e03ffb`). Handoff Verification lines now name each Change, and the sixth follow-up has its own section (`rev_bb3731d1ff92`, `rev_f64a529807f2`).
 
+### Test-tightening Change: findings on `chg_232ae9eaf3f8` (3 low; all fixed)
+
+- `rev_8f59cc56c745`: the owner-moved-to-another-provider test now asserts the exact outcome: one `configure` move by the sweep off low Codex, with no continuation.
+- `rev_153c6d3c40da`: the normally-ended-turn test now runs with Gemini (the turn's pool) spent, so it gets as far as the owed-send rule. It also has a contrast case: the same setup with a quota notice does report `owed_send_owner_moved`.
+- `rev_421e1a3c7e49`: the stale Watch item under Outstanding is closed with what actually happened at the 23:11 UTC Codex reset.
+- 18 Dec 2026, from close-out chat `mcp:launch:6de365d4…` ("Cookbook: switch models before usage runs out"): live proof after the close. At 04:07 UTC on 18 Dec, right after its turn ended, the watcher moved `mcp:0a7da64e…` from antigravity to Opus 5.5 high with no owner action (journal: `busy_on_drained` at 04:06, then `switched` at 04:07:08; `log.jsonl` has `kind: continue, source: sweep` at 04:07:05). The owner's "Not now" on a T3 mid-step feature request is already recorded under Outstanding.
+
 ## Verification
 
 - Live dry-run against Spine's `statev2.sqlite` (19:57 UTC): 0 actions, 1 skip (`snoozed_past_reset`, the WeCare-Wix thread); pools: Gemini and Codex drained, Claude has room.
@@ -103,6 +110,7 @@ Two tests added: the sweep does not continue when the owner moved the thread to 
 - Fifth follow-up `chg_a30faccaff1a` (watcher-owned turns only, landed): sandbox `# tests 1307 # pass 1305 # fail 0 # skipped 2`, exit 0. Test changes: 3 new watcher tests and 1 existing test rewritten to run end to end (2 of these go through the saved state file); the suite total rose by 5 over the previous run.
 - Sixth follow-up `chg_3ba179035a61` (landed): sandbox `# tests 1312 # pass 1310 # fail 0 # skipped 2`, exit 0.
 - Close-out Change (this entry's last edit): adds the 2 tests asked for by `rev_1eaff8173206` and `rev_9c08f2e03ffb`; sandbox `# tests 1317 # pass 1315 # fail 0 # skipped 2`, exit 0.
+- Test-tightening Change (findings on `chg_232ae9eaf3f8`): sandbox `# tests 1333 # pass 1331 # fail 0 # skipped 2`, exit 0. The suite total also includes tests from other Changes that landed since.
 - Release check (`after-merge.sh claude-cookbook`, 17 Dec ~23:05 UTC): merge receipts for `59492e3` (fifth follow-up) and `fdc06fa` (sixth follow-up) **verified** and acknowledged by the Cloudflare verifier; required checks done (source spine); ruleset drift `none`. Deployed: Spine's Cookbook clone fast-forwarded to `fdc06fa` (`freshness-setup.mjs sync`), `limited-failover.timer` active every 30 s, service result `success`, live dry run `actions: 0` (one thread correctly skipped as `snoozed_past_reset`).
 - Live proof, no owner action: 20:55:47 UTC the sweep moved `mcp:13c03edf…` ("Spine Cockpit /healthz" job) off spent Gemini to Opus 5.5 high; 20:56:17 the reactive planner sent its continuation; both log lines carry `undoCmd`. The other Gemini thread (`mcp:2bdb8846…`) was settled at 20:33, so it is correctly left.
 - Replay: before (HEAD watcher) 0 automatic / 14 missed; after 8 automatic / 6 mid-turn / 0 missed. Property 12 (1500 runs) passes.
@@ -114,7 +122,7 @@ Two tests added: the sweep does not continue when the owner moved the thread to 
 
 - **Mid-step switching needs T3 Code** (owner, no date): T3 should apply its own `fallbackModelSelection` when a turn hits a limit, or let the `t3` command interrupt or switch a busy thread. Clearing condition: such a T3 feature exists; then the watcher uses it. Sending T3 a feature request is a message to other people: owner's call.
   - Asked 18 Dec 2026 (this chat): "Should I send the T3 Code makers a feature request so a busy thread can switch models mid-step? Today the watcher moves it only after its current step ends: T3 refuses mid-step switches, and the key route you said yes to earlier turned out to be blocked by T3." Owner's answer: "Not now". No request sent; threads keep switching at the end of each step.
-- **Watch item:** T3's `limitRecovery` on thread `mcp:44c2d699…` is armed to auto-resume at the Codex reset (23:11 UTC 17 Dec). If T3 resumes it on Codex while it works on Claude, the watcher log will show it; no action taken now.
+- **Watch item, closed 18 Dec 2026:** T3's `limitRecovery` on thread `mcp:44c2d699…` (MadMatch #2 "My stores") was armed to auto-resume at the Codex reset (23:11 UTC 17 Dec). Outcome: nothing happened at the reset. T3's state (`statev2.sqlite`) shows `limitRecovery.autoResume: false` with no resume or provider switch after 19:24 UTC 17 Dec. The thread stayed on Opus 5.5 high for all 24 runs after the move (runs 3–26). It settled at 22:59 UTC 17 Dec, and its only later run (00:42 UTC 18 Dec, a launch notice from another chat) also ran on Opus 5.5 high. The watcher log and journal since 23:00 UTC 17 Dec have no entry for it. No action needed.
 
 ## Dead ends
 
