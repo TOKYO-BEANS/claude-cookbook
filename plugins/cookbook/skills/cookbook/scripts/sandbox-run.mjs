@@ -420,9 +420,9 @@ export function sweepStaleCheckerCopies(tmp = CHECKER_COPY_ROOT, now = Date.now(
 // (tracked files only) into a private folder and makes it read-only. The run starts the copy, so all
 // its modules, those imported late included, come from that one commit whatever the checkout does.
 // Throws "unknown checker provenance (...)" when the commit or the copy cannot be established.
-export function pinCheckerSnapshot(scriptPath, { tmp = null, copyRoot = CHECKER_COPY_ROOT, chain = privateChainProblem, tarCmd = "tar" } = {}) {
+export function pinCheckerSnapshot(scriptPath, { tmp = null, copyRoot = CHECKER_COPY_ROOT, chain = privateChainProblem, legacyTmp = tmpdir(), tarCmd = "tar" } = {}) {
   if (tmp === null) {
-    sweepStaleCheckerCopies(tmpdir()); // copies left in /tmp by killed runs of the 18 Dec 2026 version
+    sweepStaleCheckerCopies(legacyTmp); // copies left in /tmp by killed runs of the 18 Dec 2026 version
     tmp = checkerCopyRoot(copyRoot, chain);
   }
   sweepStaleCheckerCopies(tmp);

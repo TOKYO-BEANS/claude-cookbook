@@ -832,11 +832,18 @@ test("checker copies go to a private folder of this user, never shared /tmp", { 
     // The pin itself uses the private folder, and a run with a linked folder does not start.
     const checker = fixtureChecker(root);
     checker.commit("A");
-    const pin = pinCheckerSnapshot(checker.script, { copyRoot: open, chain: anyChain });
+    // A stale copy an earlier version left in the old temp folder is swept by the next pin.
+    const legacy = join(root, "legacy-tmp");
+    const stale = join(legacy, "spine-checker-old2");
+    mkdirSync(join(stale, "tree"), { recursive: true });
+    const long = new Date(Date.now() - CHECKER_COPY_STALE_MS - 60_000);
+    utimesSync(stale, long, long);
+    const pin = pinCheckerSnapshot(checker.script, { copyRoot: open, chain: anyChain, legacyTmp: legacy });
     assert.ok(pin.script.startsWith(`${open}/spine-checker-`), pin.script);
     pin.cleanup();
+    assert.equal(existsSync(stale), false);
     let ran = false;
-    const w = world({ pinChecker: (script) => pinCheckerSnapshot(script, { copyRoot: join(root, "link") }), spineVet: async () => { ran = true; return { exitCode: 0, stdout: "", stderr: "" }; } });
+    const w = world({ pinChecker: (script) => pinCheckerSnapshot(script, { copyRoot: join(root, "link"), legacyTmp: legacy }), spineVet: async () => { ran = true; return { exitCode: 0, stdout: "", stderr: "" }; } });
     assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x"], w.deps), NOT_STARTED);
     assert.match(w.out.join("\n"), /unknown checker provenance \(.*link is not a private folder of this user\)/);
     assert.equal(ran, false);

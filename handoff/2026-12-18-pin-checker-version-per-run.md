@@ -46,7 +46,16 @@ Queue item `pin-checker-version-per-run` (T3 chat "Cookbook · pin checker versi
 - Low `rev_f62b00dee382`: each pin also sweeps this user's stale `spine-checker-*` copies from `/tmp` left by the first two versions.
 - Low `rev_860d3eaa8431`: test "checker copies go to a private folder of this user, never shared /tmp" now pins into an injected private folder, refuses a linked folder through `main` (exit 75, CLI never started), refuses the real shared `/tmp`, and checks the ancestor rule on fake folder data.
 
+## Fifth Change: AI review of `chg_0de866acb02a` (3 findings)
+
+- Medium `rev_ae5eb18b1de2` (answered, not changed): the ancestor rule refuses group-writable folders even under user-private groups (umask 002). Kept strict on purpose: a refusal stops the vet with exit 75 and names the folder, so it can never wrongly pass, while accepting group write needs a group-membership check, and tightening a home folder's mode on the fly would be an access change made silently by a vet run. The Spine host chain passes as is (`/` 755 root, `/home` 755 root, `/home/agent` 750, `.local` 755, `state` 755).
+- Low `rev_49db89101d12`: the laptop chain is now an Outstanding item below.
+- Low `rev_7bab01c68429`: the old-`/tmp` sweep folder is injectable (`legacyTmp`); the test points it at a fixture folder and checks that a stale copy there is removed, so the suite no longer touches the host's `/tmp`.
+- Review loop stop: five rounds (5, 5, 4, 3 findings, then this); later rounds are edge cases, not repeats. Any further low is recorded, not chased; a further medium that widens the threat model is answered here.
+
 ## Outstanding
+
+- Laptop (`/home/mk`): check that the `~/.local/state` chain passes (owned by root or `mk`, not writable by group or others), e.g. `stat -c '%n %a %U' / /home /home/mk /home/mk/.local /home/mk/.local/state`. Not reachable from the Spine host in this job. Until then a laptop vet may stop with exit 75 "is not private: <folder> can be written by other users": that blocks install, never passes; fixing it means `chmod go-w` on the named folder by a deliberate step, not by the vet.
 
 - Socket (command-runner daemon) vets stay refused until the daemon reports its commit; whoever enables that backend (Spine slice `spine-vet-probe-backend`) needs the daemon commit recorded in the report and this refusal lifted in the same Change.
 - The work queue has no other ready item after this one.
