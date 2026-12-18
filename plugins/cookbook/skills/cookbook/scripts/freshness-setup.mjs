@@ -403,11 +403,16 @@ export function ourClones({ home = userHome(), roots = null } = {}) {
 
 // The Cookbook clone's git (sync, status): the shared mirror runner (recent-state.mjs gitAt:
 // absolute git, fixed environment, the password database's home; review rev_8967d8e56714),
-// output trimmed.
-function runGit(cwd, args, timeout = 60_000) {
-  const r = gitAt(userHome())(cwd, args, {}, timeout);
-  return { ...r, out: r.out.trim() };
-}
+// output trimmed. Bound to the home whose Cookbook clone is checked: sync, status and their checks
+// default to it with their own `home` (itself the password database's home unless a caller names
+// one), so git reads that home's user config.
+export const runGitAt = (home) => {
+  const run = gitAt(home);
+  return (cwd, args, timeout = 60_000) => {
+    const r = run(cwd, args, {}, timeout);
+    return { ...r, out: r.out.trim() };
+  };
+};
 
 const realOrResolve = (p) => {
   try {
@@ -458,7 +463,7 @@ export function findClaude({ home = userHome(), path = process.env.PATH ?? "", f
 // (recipes/plugin-version.md). Never `claude plugin marketplace update`: it resets the clone to
 // GitHub's frozen main. ok only when landedProblems finds nothing, so sync and status agree on
 // every failure. { ok, lines }.
-export function sync({ home = userHome(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd(), git = runGit, claude, exec = spawnSync } = {}) {
+export function sync({ home = userHome(), path = process.env.PATH ?? "", fixed = null, cwd = process.cwd(), git = runGitAt(home), claude, exec = spawnSync } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return { ok: false, lines: [noClone(dir)] };
   const fail = (lines) => ({ ok: false, lines });
@@ -582,7 +587,15 @@ export function shownUrl(url) {
 function originProblems(git, dir) {
   const r = git(dir, ["remote", "get-url", "--all", "origin"]);
   const urls = r.ok ? r.out.split("\n").map((u) => u.trim()).filter(Boolean) : [];
-  if (urls.length === 1 && githubRepo(urls[0]) === EXPECTED_REPO.toLowerCase()) return [];
+  if (urls.length === 1 && githubRepo(urls[0]) === EXPECTED_REPO.toLowerCase()) {
+    // An https fetch with TLS verification off (http.sslVerify, or http.<url>.sslVerify, in any
+    // git config this clone reads) takes any server's word for the landed head: an honest
+    // misconfiguration (a corporate network) that this check exists to catch.
+    if (!/^https:/i.test(urls[0])) return [];
+    const tls = git(dir, ["config", "--type=bool", "--get-urlmatch", "http.sslVerify", urls[0]]);
+    if (!(tls.ok && tls.out === "false")) return [];
+    return [`Cookbook clone: git fetches its origin with TLS verification off (http.sslVerify false for ${shownUrl(urls[0])}), so any server could hand it a gate. Turn it back on: \`git -C ${quote(dir)} config --show-origin --get-regexp 'http\\..*sslverify'\` shows where it is set; remove it there, then run \`freshness-setup.mjs sync\`.`];
+  }
   const said = urls.length ? urls.map((u) => `"${shownUrl(u)}"`).join(" and ") : "not set";
   return [`Cookbook clone: its origin is ${said} as git fetches it (url.*.insteadOf applied), not only github.com/${EXPECTED_REPO}, so nothing is fetched from it and its gate is not ours. Point it back: \`git -C ${quote(dir)} remote set-url origin https://github.com/${EXPECTED_REPO}.git\`, remove any url.*.insteadOf that rewrites github.com and any second origin URL, then run \`freshness-setup.mjs sync\`.`];
 }
@@ -595,7 +608,7 @@ const commitGone = (home) => `git commit check: the script ${commitScript(home)}
 
 // The clone every agent reads: there, exactly at the landed head (`mirror`), holding the gate and
 // the commit check. One line per finding; [] is a pass. Read only.
-export function cloneProblems({ home = userHome(), git = runGit, mirror = "" } = {}) {
+export function cloneProblems({ home = userHome(), git = runGitAt(home), mirror = "" } = {}) {
   const dir = marketplace(home);
   if (!existsSync(join(dir, ".git"))) return [noClone(dir)];
   const out = originProblems(git, dir);
@@ -639,7 +652,7 @@ export function installProblems(home = userHome(), landed = "") {
 
 // Everything sync must leave and status must find: the clone, and with Claude Code here its record
 // and install. One line per finding; [] is a pass. Read only.
-export function landedProblems({ home = userHome(), git = runGit, mirror = "", claudeHere = false } = {}) {
+export function landedProblems({ home = userHome(), git = runGitAt(home), mirror = "", claudeHere = false } = {}) {
   const clone = cloneProblems({ home, git, mirror });
   if (!claudeHere) return clone;
   const head = headOf(git, marketplace(home));
@@ -701,7 +714,7 @@ export async function report({ cmd = "status", home = userHome(), clones = null,
 
 // `status`: report's look plus the same read-only checks sync ends with (landedProblems, against
 // the landed head the clone last fetched), so the two agree on every failure. { lines, code }.
-export async function status({ home = userHome(), clones = null, askCodex, git = runGit, claudeHere = null, path = process.env.PATH ?? "", fixed = null, cwd = process.cwd() } = {}) {
+export async function status({ home = userHome(), clones = null, askCodex, git = runGitAt(home), claudeHere = null, path = process.env.PATH ?? "", fixed = null, cwd = process.cwd() } = {}) {
   const r = await report({ cmd: "status", home, clones, ...(askCodex ? { askCodex } : {}) });
   const dir = marketplace(home);
   const mirror = existsSync(join(dir, ".git")) ? mirrorOf(git, dir) : "";

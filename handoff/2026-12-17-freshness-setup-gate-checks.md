@@ -62,7 +62,7 @@ chg_28d19c6f8033 landed with 4 medium and 6 low AI review findings. The fresh an
 chg_3e26116e1a5d landed with 2 medium and 2 low findings, all new points rather than a repeat of an earlier fix. All are fixed:
 
 - rev_cf60a6299e36 (medium, security): `git://` is no longer accepted. It is plaintext with no server authentication, so anyone on the path could serve a gate. Only `https://`, `ssh://` and the scp form `git@github.com:` count (`http://` never did).
-- rev_c43d63705fd3 (medium, tests): a real-git test, "the origin check reads real git as it fetches", builds a clone and runs `cloneProblems` with its default production runner. It proves that an `insteadOf` rewrite, a second `remote.origin.url` and a `git://` origin each fail, and that removing the rewrite passes again.
+- rev_c43d63705fd3 (medium, tests): a real-git test, "the origin check reads real git as it fetches", builds a clone and runs `cloneProblems` with real git. In the fourth Change that went through its default runner; the fifth injected `gitAt(home)`; since the sixth it again uses the unmodified default, `runGitAt(home)`. It proves that an `insteadOf` rewrite, a second `remote.origin.url` and a `git://` origin each fail, and that removing the rewrite passes again.
 - rev_b893aca32806 (low): the re-clone stub in `scripts/freshness.test.mjs` now throws on any git call other than the expected reads, the exact fetch refspec, the fast-forward to the landed commit, and a script checkout.
 - rev_b61e39ade1ec (low): the verification bullet above.
 - Verification of the fourth Change, chg_67d9e2709af2: `parity.json` restamped; the sandbox ran 1322 pass / 0 fail, including the new real-git test; Atlas Guard's built-in analyzers found 0; `hook-parity.mjs` and `check.mjs` passed. The `submit --wait` hit a Spine 502 after "passed"; the Change was polled until landed, then mirrored with `bridge sync --change`.
@@ -72,10 +72,19 @@ chg_3e26116e1a5d landed with 2 medium and 2 low findings, all new points rather 
 chg_67d9e2709af2 landed with 1 medium and 3 low findings. The rounds went 5, 10, 4 and then 4 findings, each widening the threat model a step further, so the mechanism was questioned rather than hardened once more (Cookbook rule: fresh angle on review loops).
 
 - rev_5dba5ecdd6d2 (medium, security), answered and not changed: it asks the fetch to override TLS, CA, proxy and `sshCommand` settings that the clone's own `.git/config` could set. The attacker in that finding can write the Cookbook clone's `.git/config`. That same person can write `plugins/cookbook/hooks/freshness-gate.mjs` in the same clone directly, which Codex and Gemini then run. Forcing fetch settings therefore closes no boundary. The origin checks exist to catch misconfiguration and Claude Code's re-clone from the wrong source; a malicious local user is out of scope. `~/.gitconfig` is the same user's file and in the same position. A real boundary would be a gate outside any writable clone, checked against a signed or pinned landed commit. That is a design change worth an owner decision only if local tampering ever enters scope. Recorded here because Spine refuses dispositions on a landed Change.
-- rev_c6a2cdf09475 (low): the real-git test runs the shared runner `gitAt(home)` on its own temp home, so this PC's `~/.gitconfig` never affects it. It adds the user-config `insteadOf` case.
+- rev_c6a2cdf09475 (low): the real-git test runs the shared runner `gitAt(home)` on its own temp home, so this PC's `~/.gitconfig` is not read (the system `/etc/gitconfig` still is, as for any git call). It adds the user-config `insteadOf` case.
 - rev_83a515d94715 (low): the third-Change bullet notes that `git://` was dropped.
 - rev_e692c05db6c8 (low): the fourth-Change verification bullet above.
 
+
+## Review follow-up (sixth Change)
+
+chg_a1534e401f1d landed with 2 medium and 1 low findings. The rethink after the fifth round: detect misconfiguration rather than override settings. Forcing an empty CA or proxy on the fetch would break legitimate corporate setups.
+
+- rev_e54da4fcfb80 (medium, security), fixed in part: TLS verification turned off is an honest misconfiguration this check exists to catch. When the origin is https, `originProblems` reads `git config --type=bool --get-urlmatch http.sslVerify <url>`, which covers any config scope and a URL-scoped `http.<url>.sslVerify`. If it is `false`, `sync` refuses and `status` fails, naming where to look. A custom CA (`http.sslCAInfo`) or a proxy is the user's deliberate trust choice and stays allowed. So does `core.sshCommand`. The local-writer reasoning of the fifth Change still holds for those.
+- rev_1a0147d3bdfb (medium, tests): `sync`, `status`, `cloneProblems` and `landedProblems` default to `runGitAt(home)`, the shared `gitAt` runner bound to the home they are given; the default home is still the password database's. The real-git test calls `cloneProblems({ home, mirror })` with no runner, so the production default runs against real git. It covers TLS off in the clone, for the github.com URL only, and in the user's config, each with a control.
+- rev_525d69b03c4b (low): the handoff and test comment now describe the runner exactly, and say that `/etc/gitconfig` still applies.
+- Stop rule for this job: the review rounds went 5, 10, 4, 4 and 3 findings. A further finding that only widens the threat model past misconfiguration (a malicious local user, a compromised CA) goes to the Outstanding list as a design question, not to another round.
 
 ## Notes carried from chg_3aa4c53f2ea5 review (low)
 
@@ -86,4 +95,5 @@ chg_67d9e2709af2 landed with 1 medium and 3 low findings. The rounds went 5, 10,
 ## Outstanding
 
 - Laptop: run `freshness-setup.mjs sync` and `status` there after this lands, to prove the origin, record, install-folder and HEAD checks on the PC where the reset happened (its clone was re-cloned once, so a foreign or rewritten origin would show there). Owner: the next laptop chat or the freshness gate's background sync. Clears when its `status` shows no clone, origin, record or install finding.
-- Commit check "missing" in `/home/agent/work/madmatch` only (see Review follow-up): `freshness-setup.mjs install` there, owned by the commit-check chat.
+- Open design question, raised only if local tampering enters scope: a gate outside any writable clone, checked against a signed or pinned landed commit (see the fifth and sixth Change sections). No owner decision is needed now.
+- Commit check "missing" in some server clones while the commit-check chat installs it (17 December 2026: three clones; 18 December 2026: only `/home/agent/work/spine`): `freshness-setup.mjs install` there, owned by that chat. Clears when `status` lists none.

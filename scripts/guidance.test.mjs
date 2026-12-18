@@ -17,7 +17,6 @@ import { affirmed, applyVerdicts, armCard, cardRecord, cardTextHash, planTokenAn
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { normalize, ownSessionOf } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
-import { gitAt } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
 import { GEMINI_HOOK, cloneProblems, findClaude, gateCommand, githubRepo, status, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 
 const SEED = 20261217;
@@ -456,8 +455,9 @@ describe("eval scoring", () => {
 const ORIGIN_URL = "https://github.com/TOKYO-BEANS/claude-cookbook.git";
 const MIRROR_READ = "rev-parse --verify -q refs/remotes/origin/spine-mirror/main^{commit}";
 const FETCH = "fetch -q origin +refs/heads/spine-mirror/main:refs/remotes/origin/spine-mirror/main";
-const strictGit = (args, { head, landed, origin = ORIGIN_URL, mirrorKnown = true }) => {
+const strictGit = (args, { head, landed, origin = ORIGIN_URL, mirrorKnown = true, sslOff = false }) => {
   const call = args.join(" ");
+  if (args.slice(0, 4).join(" ") === "config --type=bool --get-urlmatch http.sslVerify") return sslOff ? { ok: true, out: "false" } : { ok: false, out: "" };
   if (call === "rev-parse HEAD") return { ok: true, out: head };
   if (call === MIRROR_READ) return mirrorKnown ? { ok: true, out: landed } : { ok: false, out: "" };
   if (call === "remote get-url --all origin") return origin ? { ok: true, out: origin } : { ok: false, out: "" };
@@ -810,11 +810,12 @@ describe("Layer 3 delivery via freshness gate", () => {
     assert.equal(gateCommand("codex", { home: "/home/mk", node: "/usr/bin/node" }), "/usr/bin/node '/home/mk/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/hooks/freshness-gate.mjs' --provider codex");
   });
 
-  // Review of chg_3e26116e1a5d: the fakes return whatever URL a case names, so this runs real git
-  // through the production runner (gitAt, the shared mirror runner) to prove what `remote get-url
-  // --all` shows: the URL after an insteadOf rewrite (clone or user config), and every URL the
-  // remote has. The runner's home is the test's own, so this PC's ~/.gitconfig never decides it.
-  test("the origin check reads real git as it fetches: insteadOf rewrite, a second URL, plaintext git://", () => {
+  // Reviews of chg_3e26116e1a5d and chg_a1534e401f1d: the fakes return whatever a case names, so
+  // this runs real git through cloneProblems' own default runner (runGitAt(home), the shared mirror
+  // runner) to prove what it sees: the URL after an insteadOf rewrite (clone or user config), every
+  // URL the remote has, and TLS verification turned off. Its home is the test's own, so this PC's
+  // ~/.gitconfig is not read; the system config (/etc/gitconfig) still is, as for any git call.
+  test("the origin check reads real git as it fetches: insteadOf rewrite, a second URL, plaintext git://, TLS off", () => {
     const home = mkdtempSync(join(tmpdir(), "origin-real-"));
     const dir = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
     try {
@@ -823,12 +824,7 @@ describe("Layer 3 delivery via freshness gate", () => {
         const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
         assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
       };
-      const run = gitAt(home);
-      const runner = (cwd, args) => {
-        const r = run(cwd, args, {}, 60_000);
-        return { ...r, out: r.out.trim() };
-      };
-      const origin = () => cloneProblems({ home, git: runner, mirror: "1anded0000000000" }).filter((l) => l.includes("its origin is")).join("\n");
+      const origin = () => cloneProblems({ home, mirror: "1anded0000000000" }).filter((l) => /its origin is|TLS verification off/.test(l)).join("\n");
       git("init", "-q");
       git("remote", "add", "origin", ORIGIN_URL);
       assert.equal(origin(), "", "control: our URL, no rewrite");
@@ -841,6 +837,18 @@ describe("Layer 3 delivery via freshness gate", () => {
       assert.match(origin(), /its origin is "https:\/\/evil\.example\/TOKYO-BEANS\/claude-cookbook\.git" as git fetches it/, "user-config insteadOf");
       rmSync(join(home, ".gitconfig"));
       assert.equal(origin(), "", "control: user rewrite gone");
+      // TLS verification off, in the clone, for that URL only, or in the user's config.
+      for (const [where, key] of [["clone", "http.sslVerify"], ["clone", "http.https://github.com/.sslVerify"], ["user", "http.sslVerify"]]) {
+        if (where === "clone") git("config", key, "false");
+        else writeFileSync(join(home, ".gitconfig"), "[http]\n\tsslVerify = false\n");
+        assert.match(origin(), /git fetches its origin with TLS verification off \(http\.sslVerify false for https:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git\)/, `${where} ${key}`);
+        if (where === "clone") git("config", "--unset", key);
+        else rmSync(join(home, ".gitconfig"));
+        assert.equal(origin(), "", `control: ${where} ${key} gone`);
+      }
+      git("config", "http.sslVerify", "true");
+      assert.equal(origin(), "", "control: verification on, said explicitly");
+      git("config", "--unset", "http.sslVerify");
       git("config", "--add", "remote.origin.url", "https://evil.example/x.git");
       assert.match(origin(), /its origin is "https:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git" and "https:\/\/evil\.example\/x\.git"/);
       git("config", "--unset-all", "remote.origin.url");
@@ -859,7 +867,7 @@ describe("Layer 3 delivery via freshness gate", () => {
   // install is wrong; status runs the same read-only checks, so the two agree on every failure.
   test("sync and status agree: wrong repo or origin, missing or incomplete install, no Claude without a script, clone ahead, no landed ref, no clone", async () => {
     const LANDED = "1anded0000000000";
-    const run = async ({ repo = "TOKYO-BEANS/claude-cookbook", source = null, ref = "spine-mirror/main", cache = "full", gate = true, commit = true, claudeHere = true, ahead = false, origin = ORIGIN_URL, mirrorKnown = true, clone = true, fetchOk = true, onUpdate = () => {} } = {}) => {
+    const run = async ({ repo = "TOKYO-BEANS/claude-cookbook", source = null, ref = "spine-mirror/main", cache = "full", gate = true, commit = true, claudeHere = true, ahead = false, origin = ORIGIN_URL, mirrorKnown = true, clone = true, fetchOk = true, sslOff = false, onUpdate = () => {} } = {}) => {
       const home = mkdtempSync(join(tmpdir(), "sync-agree-"));
       const plugins = join(home, ".claude", "plugins");
       const hooks = join(plugins, "marketplaces", "claude-cookbook", "plugins", "cookbook", "hooks");
@@ -881,7 +889,7 @@ describe("Layer 3 delivery via freshness gate", () => {
       // A clone ahead of the landed head: `merge --ff-only` succeeds ("Already up to date") and HEAD stays.
       const state = { head: ahead ? "a4ead00000000000" : "01d0000000000000", updates: 0, origin, calls: [] };
       const git = (_d, args) => {
-        const read = strictGit(args, { head: state.head, landed: LANDED, origin: state.origin, mirrorKnown });
+        const read = strictGit(args, { head: state.head, landed: LANDED, origin: state.origin, mirrorKnown, sslOff });
         if (read) return read;
         state.calls.push(args[0]);
         if (args[0] === "fetch" && !fetchOk) return { ok: false, out: "" };
@@ -933,6 +941,7 @@ describe("Layer 3 delivery via freshness gate", () => {
       { name: "origin in scp form keeps a token", opts: { origin: "deploy:SECRET123@evil.example:TOKYO-BEANS/claude-cookbook.git" }, line: /^Cookbook clone: its origin is "\*\*\*@evil\.example:TOKYO-BEANS\/claude-cookbook\.git"/, updates: 0 },
       { name: "record URL keeps a token", opts: { source: { source: "git", url: "https://SECRET123@github.com/someone-else/claude-cookbook.git", ref: "spine-mirror/main" } }, line: /marketplace record .* names "https:\/\/github\.com\/someone-else\/claude-cookbook\.git", not/, updates: 0 },
       { name: "record URL on a dotless host", opts: { source: { source: "git", url: "https://TOKYO-BEANS/claude-cookbook.git", ref: "spine-mirror/main" } }, line: /marketplace record .* names "https:\/\/tokyo-beans\/claude-cookbook\.git", not/i, updates: 0 },
+      { name: "TLS verification off for the origin", opts: { sslOff: true }, line: /^Cookbook clone: git fetches its origin with TLS verification off/, updates: 0 },
       { name: "landed ref unreadable after the fetch", opts: { mirrorKnown: false }, line: /^Cookbook clone: the landed head is unknown here \(no refs\/remotes\/origin\/spine-mirror\/main in it\)/, updates: 0 },
       { name: "no Cookbook clone at all", opts: { clone: false }, line: /^Cookbook clone: none at .*no gate to run/, updates: 0 },
     ];
