@@ -29,6 +29,7 @@ Cookbook suite in Spine's sandbox: see this Change's checks.
 
 - No vet kind can start its container probe on the Spine host: user `agent` has no rootless Docker and no runner has a `vetting-sandbox` profile. Spine queue slice `spine-vet-probe-backend` (needs root through the laptop ops relay). Until then every vet that passes the pre-run ends `no-result` at the probe, which still blocks install.
 - Go-module and Rust-crate source vets do not exist in Cookbook yet; a source tree holding its own `go.sum` / `Cargo.lock` stays `no-result` on purpose.
+- AI review of `chg_f5dedb48a2b5`, low `rev_9d6522570797` (answered, not changed): the Spine Doctor can fast-forward `shadow-main` in the middle of a vet. A mixed-commit run fails or gives `no-result`, which blocks install either way. The report does not record which Spine commit vetted. A fix would pin a snapshot of that commit for the run and write its hash into the report. Medium `rev_7aa21ec5b01c` and low `rev_ad7c3bbae5e9` (missing negative tests) were fixed in the follow-up Change "Vetting test: the evidence flag stays off npm vets and --cmd runs without lockfiles". Red run with the flag forced on: 1319 pass, 3 fail; green: 1322 pass, 0 fail (`~/.local/share/spine/evidence/2026-12-18-vet-binary-final/cookbook-red-run.log`, `cookbook-green-run.log`).
 - Spine slice `spine-vet-docker-start-signal`: a Docker failure after the container was created is labelled the package's failure instead of `no-result` (blocks either way).
 
 ## Dead ends

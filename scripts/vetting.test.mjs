@@ -1142,6 +1142,7 @@ test("pinned-sandbox.sh locks VETTING_BACKEND to spine, rejects depot/bogus, sta
     );
     assert.equal(spine.status, 0, spine.stdout + spine.stderr);
     assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), /^--backend spine --type small --timeout 900 --vet sandbox/m);
+    assert.doesNotMatch(readFileSync(path.join(root, "args.txt"), "utf8"), /--evidence-lock-dir/, "an npm vet never claims .vet-lock/ evidence");
     assert.deepEqual(
       readFileSync(path.join(root, "pushed.txt"), "utf8").trim().split(/\s+/).sort(),
       ["node_modules", "package-lock.json", "package.json", "sandbox-probe.sh"],
@@ -1176,6 +1177,32 @@ test("pinned-sandbox.sh locks VETTING_BACKEND to spine, rejects depot/bogus, sta
     assert.equal(existsSync(path.join(binV, "sandbox", ".vet-lock", "Cargo.lock")), true);
     // Only a --cmd run that staged .vet-lock/ tells Spine it holds OSV-only evidence.
     assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), / --vet sandbox --evidence-lock-dir --report /);
+
+    // A --cmd run with an empty or missing lock/ stages no .vet-lock/ and does not send the flag.
+    for (const [name, makeLock] of [["empty", true], ["nolock", false]]) {
+      const nV = path.join(root, "share", "vetting", `${name}-3.0.0`);
+      mkdirSync(path.join(nV, "copy"), { recursive: true });
+      if (makeLock) mkdirSync(path.join(nV, "lock"), { recursive: true });
+      writeFileSync(path.join(nV, "copy", "mybin"), "elf");
+      const noLock = await spawnAsync(
+        bash,
+        [
+          "-c",
+          'export STUB_ROOT="$PWD" VETTING_SHARE="$PWD/share" VETTING_RUNNER="$PWD/stub/sandbox-run.sh" PATH="/usr/bin:/bin"; exec bash "$@"',
+          "step",
+          `${vetting}/pinned-sandbox.sh`,
+          "--cmd",
+          name,
+          "3.0.0",
+          "./mybin --version",
+        ],
+        { cwd: root },
+      );
+      assert.equal(noLock.status, 0, noLock.stdout + noLock.stderr);
+      assert.equal(existsSync(path.join(nV, "sandbox", ".vet-lock")), false, `${name}: no .vet-lock staged`);
+      assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), / --vet sandbox --report /, `${name}: runner called`);
+      assert.doesNotMatch(readFileSync(path.join(root, "args.txt"), "utf8"), /--evidence-lock-dir/, `${name}: no evidence flag`);
+    }
 
     for (const badVal of ["depot", "bogus"]) {
       const bad = await spawnAsync(
