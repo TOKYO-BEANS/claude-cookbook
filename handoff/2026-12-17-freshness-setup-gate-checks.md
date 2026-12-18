@@ -55,6 +55,17 @@ chg_28d19c6f8033 landed with 4 medium and 6 low AI review findings. The fresh an
 - rev_5ed3149848bf (low): `strictGit` throws on any git command other than the expected reads, the exact fetch refspec, the fast-forward to the fetched commit, and a checkout of one of the two scripts.
 - rev_163d3601c133 (low): a fetch that succeeds but leaves no readable landed ref now prints the same "landed head is unknown" line as `status`. A failed fetch keeps its own sync-only line, with its own test.
 - rev_d0283028a14e, rev_630af85b6495, rev_ba1f1a442350 (low, this handoff): the merge and second sandbox line above; the laptop clearing condition now includes origin; the Outstanding commit-check item now names madmatch only.
+- Verification of the third Change, chg_3e26116e1a5d: merged with the landed ca6bd1c (commit-hook chat, its tests only); `parity.json` restamped; the `scripts/freshness.test.mjs` re-clone fixture reads the origin through `remote get-url --all`. The sandbox ran 1321 pass / 0 fail on the merged tree, Atlas Guard's built-in analyzers found 0, and a real `status` on the server found no clone, origin, record or install problem.
+
+## Review follow-up (fourth Change)
+
+chg_3e26116e1a5d landed with 2 medium and 2 low findings, all new points rather than a repeat of an earlier fix. All are fixed:
+
+- rev_cf60a6299e36 (medium, security): `git://` is no longer accepted. It is plaintext with no server authentication, so anyone on the path could serve a gate. Only `https://`, `ssh://` and the scp form `git@github.com:` count (`http://` never did).
+- rev_c43d63705fd3 (medium, tests): a real-git test, "the origin check reads real git as it fetches", builds a clone and runs `cloneProblems` with its default production runner. It proves that an `insteadOf` rewrite, a second `remote.origin.url` and a `git://` origin each fail, and that removing the rewrite passes again.
+- rev_b893aca32806 (low): the re-clone stub in `scripts/freshness.test.mjs` now throws on any git call other than the expected reads, the exact fetch refspec, the fast-forward to the landed commit, and a script checkout.
+- rev_b61e39ade1ec (low): the verification bullet above.
+
 
 ## Notes carried from chg_3aa4c53f2ea5 review (low)
 

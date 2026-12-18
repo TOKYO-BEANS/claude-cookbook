@@ -1511,11 +1511,15 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
         if (args.join(" ") === "rev-parse --verify -q refs/remotes/origin/spine-mirror/main^{commit}") return { ok: true, out: LANDED };
         if (args[0] === "rev-parse") return { ok: false, out: "" };
         if (args.join(" ") === "remote get-url --all origin") return { ok: true, out: "https://github.com/TOKYO-BEANS/claude-cookbook.git" };
-        if (args[0] === "merge") {
+        if (args.join(" ") === `merge -q --ff-only ${LANDED}`) {
           if (!ffAgain && head === OLD) return { ok: false, out: "" };
           head = LANDED;
+          return { ok: true, out: "" };
         }
-        return { ok: true, out: "" };
+        // The only other calls sync may make: the fetch into the landed ref, a script put back from HEAD.
+        if (args.join(" ") === "fetch -q origin +refs/heads/spine-mirror/main:refs/remotes/origin/spine-mirror/main") return { ok: true, out: "" };
+        if (/^checkout HEAD -- plugins\/cookbook\/hooks\/freshness-(gate|commit)\.mjs$/.test(args.join(" "))) return { ok: true, out: "" };
+        throw new Error(`unexpected git call: git ${args.join(" ")}`);
       };
       const res = sync({ home, git, claude: () => ((head = reclone ? OLD : head), { ok: true }) });
       return { res, calls, head };

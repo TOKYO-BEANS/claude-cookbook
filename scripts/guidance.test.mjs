@@ -4,6 +4,7 @@
 // property fails loudly.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join, relative } from "node:path";
@@ -16,7 +17,7 @@ import { affirmed, applyVerdicts, armCard, cardRecord, cardTextHash, planTokenAn
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { normalize, ownSessionOf } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
-import { GEMINI_HOOK, findClaude, gateCommand, status, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
+import { GEMINI_HOOK, cloneProblems, findClaude, gateCommand, githubRepo, status, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 
 const SEED = 20261217;
 const { laws, profiles } = loadGuidance(ROOT);
@@ -806,6 +807,39 @@ describe("Layer 3 delivery via freshness gate", () => {
     }
     assert.equal(gateCommand("codex", { home: "/home/agent", node: "/usr/bin/node" }), "/usr/bin/node '/home/agent/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/hooks/freshness-gate.mjs' --provider codex");
     assert.equal(gateCommand("codex", { home: "/home/mk", node: "/usr/bin/node" }), "/usr/bin/node '/home/mk/.claude/plugins/marketplaces/claude-cookbook/plugins/cookbook/hooks/freshness-gate.mjs' --provider codex");
+  });
+
+  // Review of chg_3e26116e1a5d: the fakes return whatever URL a case names, so this runs real git
+  // through the production runner (cloneProblems' default) to prove what `remote get-url --all`
+  // shows: the URL after an insteadOf rewrite, and every URL the remote has.
+  test("the origin check reads real git as it fetches: insteadOf rewrite, a second URL, plaintext git://", () => {
+    const home = mkdtempSync(join(tmpdir(), "origin-real-"));
+    const dir = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
+    try {
+      mkdirSync(dir, { recursive: true });
+      const git = (...args) => {
+        const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+        assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+      };
+      const origin = () => cloneProblems({ home, mirror: "1anded0000000000" }).filter((l) => l.includes("its origin is")).join("\n");
+      git("init", "-q");
+      git("remote", "add", "origin", ORIGIN_URL);
+      assert.equal(origin(), "", "control: our URL, no rewrite");
+      git("config", "url.https://evil.example/.insteadOf", "https://github.com/");
+      assert.match(origin(), /its origin is "https:\/\/evil\.example\/TOKYO-BEANS\/claude-cookbook\.git" as git fetches it/);
+      git("config", "--unset", "url.https://evil.example/.insteadOf");
+      assert.equal(origin(), "", "control: rewrite gone");
+      git("config", "--add", "remote.origin.url", "https://evil.example/x.git");
+      assert.match(origin(), /its origin is "https:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git" and "https:\/\/evil\.example\/x\.git"/);
+      git("config", "--unset-all", "remote.origin.url");
+      git("config", "remote.origin.url", "git://github.com/TOKYO-BEANS/claude-cookbook.git");
+      assert.match(origin(), /its origin is "git:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git"/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+    // Only transports that authenticate github.com count: never plaintext git:// or http://.
+    for (const url of ["git://github.com/TOKYO-BEANS/claude-cookbook.git", "http://github.com/TOKYO-BEANS/claude-cookbook.git"]) assert.equal(githubRepo(url), "", url);
+    for (const url of [ORIGIN_URL, "ssh://git@github.com/TOKYO-BEANS/claude-cookbook.git", "git@github.com:TOKYO-BEANS/claude-cookbook.git"]) assert.equal(githubRepo(url), "tokyo-beans/claude-cookbook", url);
   });
 
   // Design consult, 17 December 2026: sync must never say ok while the clone the trusted Codex and

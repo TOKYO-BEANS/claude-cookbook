@@ -552,10 +552,11 @@ const restoreScripts = (git, dir) => {
 const HAND_FIX = (dir) => `\`git -C ${quote(dir)} fetch origin +refs/heads/${LANDED_REF}:${MIRROR_REF} && git -C ${quote(dir)} merge --ff-only ${MIRROR_REF}\``;
 
 // "owner/repo" of a GitHub repo, lowercased (GitHub names are case-insensitive); "" otherwise.
-// A URL must name github.com itself (https, ssh or git URL, or the scp form git@github.com:);
+// A URL must name github.com itself over a transport that authenticates the server (https, ssh,
+// or the scp form git@github.com:; never plaintext git:// or http://);
 // a bare "owner/repo" counts only where `bare` says the field is one (a github record's repo).
 const NAME = "([A-Za-z0-9_.-]+)\\/([A-Za-z0-9_.-]+?)(?:\\.git)?\\/?";
-const GITHUB_URL = new RegExp(`^(?:(?:https|ssh|git)://(?:[^@/:]+(?::[^@/]*)?@)?github\\.com(?::\\d+)?/|(?:[^@/:]+@)?github\\.com:)${NAME}$`, "i");
+const GITHUB_URL = new RegExp(`^(?:(?:https|ssh)://(?:[^@/:]+(?::[^@/]*)?@)?github\\.com(?::\\d+)?/|(?:[^@/:]+@)?github\\.com:)${NAME}$`, "i");
 const BARE = new RegExp(`^${NAME}$`);
 export function githubRepo(value, { bare = false } = {}) {
   const v = String(value ?? "").trim();
