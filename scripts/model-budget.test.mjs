@@ -2025,6 +2025,18 @@ describe("peer cache replay: two-window and weekly-only Codex, Gemini and Claude
     }
   });
 
+  test("a weekly primary with an unknown limit cannot rule out a session", () => {
+    const [week] = weekly.usageLimits.windows;
+    for (const limit of [{ kind: "five_hour" }, { windowDurationMins: 43200 }]) {
+      const extra = { id: "extra", usedPercent: 99, ...limit };
+      for (const windows of [[week, extra], [extra, week]]) {
+        const u = parseCodex(peer(windows), NOW).usage;
+        assert.equal(u.noSession, undefined);
+        assert.equal(codexStatus(u, NOW).available, null);
+      }
+    }
+  });
+
   test("a Codex 5-hour window that is just missing stays incomplete (no capacity assumed)", () => {
     const onlySecondary = parseCodex(peer([{ id: "secondary", kind: "weekly", usedPercent: 5, windowDurationMins: 10080, resetsAt: iso(NOW + 50 * HOUR) }]), NOW).usage;
     assert.equal(onlySecondary.noSession, undefined);

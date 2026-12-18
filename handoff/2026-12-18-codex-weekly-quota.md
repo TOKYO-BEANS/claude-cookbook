@@ -19,3 +19,7 @@ Treating every absent session as unlimited would allow work on partial readings.
 ## Evidence
 
 See the peer cache replay in `scripts/model-budget.test.mjs`. Release Maintenance records the deployed revision and verification result in the release ledger.
+
+## Review follow-up
+
+Proof 772 landed with a medium finding about a weekly primary accompanied by an unknown limit. The parser now leaves that reading incomplete. The regression covers a renamed window and an unsupported duration in both orders. The low finding about the test dependency is answered by the existing exact pin of fast-check 4.11.0 in both package files. The first merge receipt was verified. The follow-up needs a separate proof and release receipt.

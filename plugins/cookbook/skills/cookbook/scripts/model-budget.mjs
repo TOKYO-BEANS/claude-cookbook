@@ -870,7 +870,10 @@ export function parseCodex(json, now) {
     (windows) => pick(windows, "week", "secondary"),
   );
   if (!r || r.usage.session !== null || r.usage.week === null) return r;
-  const primary = json.usageLimits.windows.find((w) => w && typeof w === "object" && w.id === "primary");
+  // An unknown limit could be a session reported under a new name.
+  const windows = json.usageLimits.windows.filter((w) => w && typeof w === "object" && typeof w.id === "string");
+  if (windows.some((w) => codexWindowClass(w) === null)) return r;
+  const primary = windows.find((w) => w.id === "primary");
   return codexWindowClass(primary) === "week" ? { ...r, usage: { ...r.usage, noSession: true } } : r;
 }
 
