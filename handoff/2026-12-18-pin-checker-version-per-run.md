@@ -8,9 +8,9 @@ Queue item `pin-checker-version-per-run` (T3 chat "Cookbook · pin checker versi
 
 ## What changed
 
-- `plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs`: new `pinCheckerSnapshot()` reads the checkout's commit once (`git rev-parse HEAD^{commit}`), checks that the CLI is tracked at that commit, copies exactly that commit (`git archive <commit>`, tracked files only) into a private `spine-checker-*` folder (under `~/.cache/spine-checker-copies`, mode 0700, since the third Change), makes it read-only (links are never followed), and the run starts the CLI from that copy. The copy is removed after the run.
+- `plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs`: new `pinCheckerSnapshot()` reads the checkout's commit once (`git rev-parse HEAD^{commit}`), checks that the CLI is tracked at that commit, copies exactly that commit (`git archive <commit>`, tracked files only) into a private `spine-checker-*` folder (under `~/.local/state/spine-checker-copies`, mode 0700, since the fourth Change), makes it read-only (links are never followed), and the run starts the CLI from that copy. The copy is removed after the run.
 - The commit is printed as `SANDBOX checker: Spine <commit> from <repo> (read-only copy of that commit)` (so `pinned-sandbox.sh` shows it) and written into the kept report (`--report`) as `checker: { repo, commit, snapshot }`.
-- Fail-closed: no git repository, untracked CLI, no commit, a failed archive or unpack, or a pin without a commit stops the run before it starts (`SANDBOX-RUN: not started: no result (unknown checker provenance ...)`, exit 75).
+- Fail-closed: no git repository, untracked CLI, no commit, a failed archive or unpack, a pin without a commit, or a copy folder that is a link, not this user's own, or below a folder other users can write (the fourth Change) stops the run before it starts (`SANDBOX-RUN: not started: no result (unknown checker provenance ...)`, exit 75).
 - The process launcher is now the exported `spawnSpineVet` (same code), so tests can run a real fixture checker.
 - Recipe `vetting-sandbox.md`: one bullet "Pinned checker".
 - `handoff/2026-12-18-checker-version-queue.md`: names the source file and review id (AI review low `rev_a70d36dcfe40` on Change `chg_6a4349b6ecea`).
@@ -33,11 +33,18 @@ Queue item `pin-checker-version-per-run` (T3 chat "Cookbook · pin checker versi
 
 ## Third Change: AI review of `chg_a63d519587c1` (5 findings)
 
-- Medium `rev_2b97214543ae`: copies sat in shared `/tmp`, and Node looks up a bare import in every ancestor's `node_modules`, so a planted `/tmp/node_modules` could have been loaded. Fixed: copies go under `~/.cache/spine-checker-copies` (created 0700, must be this user's own real folder, else the run does not start). Test "checker copies go to a private folder of this user, never shared /tmp".
+- Medium `rev_2b97214543ae`: copies sat in shared `/tmp`, and Node looks up a bare import in every ancestor's `node_modules`, so a planted `/tmp/node_modules` could have been loaded. Fixed: copies go under a private folder (created 0700, must be this user's own real folder, else the run does not start); the fourth Change moved it to `~/.local/state/spine-checker-copies` and checks every ancestor. Test "checker copies go to a private folder of this user, never shared /tmp".
 - Low `rev_c75d128bccfc`: the fixture run is now described as a pre-run-only check (above).
 - Low `rev_6ad2ab85120a`: Evidence lists every new test by its current name.
 - Low `rev_fb6f8a5efa58`: the socket refusal is now also tested through `SPINE_COMMAND_RUNNER_SOCKET`.
 - Low `rev_a7023b8334a5`: the main path no longer passes socket options to `buildSpineVetArgs`; the function keeps its socket branch (and its own test) for the day the daemon's commit is recorded. The recipe's "missing Spine runner/socket" line is about the rootless Docker socket Spine reports, which still holds.
+
+## Fourth Change: AI review of `chg_33ab5b5266e0` (4 findings)
+
+- Medium `rev_1b473543f7a6`: only the copy folder itself was checked, not its ancestors. Fixed: `privateChainProblem` walks the real path up to `/`; every folder must belong to root or this user and be writable by no one else, else the run does not start. `~/.cache` on the Spine host is 775 (group-writable), so the folder moved to `~/.local/state/spine-checker-copies` (chain `/` 755 root, `/home` 755 root, `/home/agent` 750, `.local` 755, `state` 755). The empty `~/.cache/spine-checker-copies` from the third Change's run is left in place (empty, harmless).
+- Low `rev_a2f8e4ab8f13`: the fail-closed list above names the copy-folder cases.
+- Low `rev_f62b00dee382`: each pin also sweeps this user's stale `spine-checker-*` copies from `/tmp` left by the first two versions.
+- Low `rev_860d3eaa8431`: test "checker copies go to a private folder of this user, never shared /tmp" now pins into an injected private folder, refuses a linked folder through `main` (exit 75, CLI never started), refuses the real shared `/tmp`, and checks the ancestor rule on fake folder data.
 
 ## Outstanding
 

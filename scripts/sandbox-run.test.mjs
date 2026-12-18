@@ -3,13 +3,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CHECKER_COPY_ROOT,
   CHECKER_COPY_STALE_MS,
   checkerCopyRoot,
+  privateChainProblem,
   INTERRUPTED,
   MASK,
   NOT_STARTED,
@@ -804,19 +805,41 @@ test("a command-runner socket run does not start: the daemon's commit is not rec
   assert.equal(ran, false);
 });
 
-test("checker copies go to a private folder of this user, never shared /tmp", { skip: process.platform === "win32" }, () => {
-  assert.equal(CHECKER_COPY_ROOT, join(homedir(), ".cache", "spine-checker-copies"));
+test("checker copies go to a private folder of this user, never shared /tmp", { skip: process.platform === "win32" }, async () => {
+  assert.equal(CHECKER_COPY_ROOT, join(homedir(), ".local", "state", "spine-checker-copies"));
   const root = mkdtempSync(join(tmpdir(), "sr-pin-"));
   try {
+    const anyChain = () => null;
     const open = join(root, "copies");
     mkdirSync(open, { mode: 0o777 });
     spawnSync("chmod", ["0777", open]);
-    assert.equal(checkerCopyRoot(open), open);
+    assert.equal(checkerCopyRoot(open, anyChain), open);
     assert.equal(lstatSync(open).mode & 0o777, 0o700);
-    const made = checkerCopyRoot(join(root, "new", "copies"));
+    const made = checkerCopyRoot(join(root, "new", "copies"), anyChain);
     assert.equal(lstatSync(made).mode & 0o077, 0);
     symlinkSync(open, join(root, "link"));
-    assert.throws(() => checkerCopyRoot(join(root, "link")), /not a private folder of this user/);
+    assert.throws(() => checkerCopyRoot(join(root, "link"), anyChain), /not a private folder of this user/);
+
+    // Every real ancestor counts: a shared sticky /tmp above the folder is refused.
+    const tmpMode = statSync(tmpdir()).mode;
+    if ((tmpMode & 0o022) !== 0) assert.throws(() => checkerCopyRoot(open), /is not private: .* can be written by other users/);
+    const fake = { "/": [0, 0o40755], "/home": [0, 0o40755], "/home/me": [1000, 0o40750], "/home/me/c": [1000, 0o40700], "/tmp": [0, 0o41777], "/tmp/c": [1000, 0o40700], "/srv": [1001, 0o40755], "/srv/c": [1000, 0o40700] };
+    const st = (p) => { if (!fake[p]) throw new Error("ENOENT"); return { uid: fake[p][0], mode: fake[p][1] }; };
+    assert.equal(privateChainProblem("/home/me/c", st, 1000), null);
+    assert.equal(privateChainProblem("/tmp/c", st, 1000), "/tmp can be written by other users");
+    assert.equal(privateChainProblem("/srv/c", st, 1000), "/srv belongs to another user");
+
+    // The pin itself uses the private folder, and a run with a linked folder does not start.
+    const checker = fixtureChecker(root);
+    checker.commit("A");
+    const pin = pinCheckerSnapshot(checker.script, { copyRoot: open, chain: anyChain });
+    assert.ok(pin.script.startsWith(`${open}/spine-checker-`), pin.script);
+    pin.cleanup();
+    let ran = false;
+    const w = world({ pinChecker: (script) => pinCheckerSnapshot(script, { copyRoot: join(root, "link") }), spineVet: async () => { ran = true; return { exitCode: 0, stdout: "", stderr: "" }; } });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x"], w.deps), NOT_STARTED);
+    assert.match(w.out.join("\n"), /unknown checker provenance \(.*link is not a private folder of this user\)/);
+    assert.equal(ran, false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

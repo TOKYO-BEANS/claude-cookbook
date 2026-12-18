@@ -373,16 +373,31 @@ function chmodTree(root, fileMode, dirMode) {
 
 // A copy older than the longest possible run (timeout cap + margin + 10 min) belongs to a run that
 // was killed before its own cleanup: remove it (only this user's, never through a link).
-// Copies live in a private folder (0700, this user's whole ancestor chain), never in shared /tmp:
-// Node looks up a bare import in every ancestor's node_modules, and /tmp/node_modules is anyone's.
-export const CHECKER_COPY_ROOT = join(homedir(), ".cache", "spine-checker-copies");
-export function checkerCopyRoot(root = CHECKER_COPY_ROOT) {
+// Copies live in a private folder, never in shared /tmp: Node looks up a bare import in every
+// ancestor's node_modules (of the real path), and /tmp/node_modules is anyone's. So every real
+// ancestor must belong to root or this user and be writable by no one else.
+export const CHECKER_COPY_ROOT = join(homedir(), ".local", "state", "spine-checker-copies");
+export function privateChainProblem(realPath, statFn = statSync, uid = process.getuid?.()) {
+  let p = realPath;
+  for (;;) {
+    let st;
+    try { st = statFn(p); } catch { return `${p} cannot be read`; }
+    if (uid !== undefined && st.uid !== 0 && st.uid !== uid) return `${p} belongs to another user`;
+    if ((st.mode & 0o022) !== 0) return `${p} can be written by other users`;
+    const up = dirname(p);
+    if (up === p) return null;
+    p = up;
+  }
+}
+export function checkerCopyRoot(root = CHECKER_COPY_ROOT, chain = privateChainProblem) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const st = lstatSync(root);
   if (!st.isDirectory() || st.isSymbolicLink() || (process.getuid && st.uid !== process.getuid())) {
     throw new Error(`unknown checker provenance (${root} is not a private folder of this user)`);
   }
   if ((st.mode & 0o077) !== 0) chmodSync(root, 0o700);
+  const problem = chain(realpathSync(root));
+  if (problem) throw new Error(`unknown checker provenance (${root} is not private: ${problem})`);
   return root;
 }
 export const CHECKER_COPY_STALE_MS = (SPINE_VET_MAX_TIMEOUT + SPINE_VET_MARGIN_SECONDS + 600) * 1000;
@@ -405,8 +420,11 @@ export function sweepStaleCheckerCopies(tmp = CHECKER_COPY_ROOT, now = Date.now(
 // (tracked files only) into a private folder and makes it read-only. The run starts the copy, so all
 // its modules, those imported late included, come from that one commit whatever the checkout does.
 // Throws "unknown checker provenance (...)" when the commit or the copy cannot be established.
-export function pinCheckerSnapshot(scriptPath, { tmp = null, tarCmd = "tar" } = {}) {
-  tmp ??= checkerCopyRoot();
+export function pinCheckerSnapshot(scriptPath, { tmp = null, copyRoot = CHECKER_COPY_ROOT, chain = privateChainProblem, tarCmd = "tar" } = {}) {
+  if (tmp === null) {
+    sweepStaleCheckerCopies(tmpdir()); // copies left in /tmp by killed runs of the 18 Dec 2026 version
+    tmp = checkerCopyRoot(copyRoot, chain);
+  }
   sweepStaleCheckerCopies(tmp);
   const unknown = (why) => new Error(`unknown checker provenance (${why})`);
   let script;
