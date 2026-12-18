@@ -373,8 +373,20 @@ function chmodTree(root, fileMode, dirMode) {
 
 // A copy older than the longest possible run (timeout cap + margin + 10 min) belongs to a run that
 // was killed before its own cleanup: remove it (only this user's, never through a link).
+// Copies live in a private folder (0700, this user's whole ancestor chain), never in shared /tmp:
+// Node looks up a bare import in every ancestor's node_modules, and /tmp/node_modules is anyone's.
+export const CHECKER_COPY_ROOT = join(homedir(), ".cache", "spine-checker-copies");
+export function checkerCopyRoot(root = CHECKER_COPY_ROOT) {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const st = lstatSync(root);
+  if (!st.isDirectory() || st.isSymbolicLink() || (process.getuid && st.uid !== process.getuid())) {
+    throw new Error(`unknown checker provenance (${root} is not a private folder of this user)`);
+  }
+  if ((st.mode & 0o077) !== 0) chmodSync(root, 0o700);
+  return root;
+}
 export const CHECKER_COPY_STALE_MS = (SPINE_VET_MAX_TIMEOUT + SPINE_VET_MARGIN_SECONDS + 600) * 1000;
-export function sweepStaleCheckerCopies(tmp = tmpdir(), now = Date.now()) {
+export function sweepStaleCheckerCopies(tmp = CHECKER_COPY_ROOT, now = Date.now()) {
   let names;
   try { names = readdirSync(tmp); } catch { return; }
   for (const name of names) {
@@ -393,7 +405,8 @@ export function sweepStaleCheckerCopies(tmp = tmpdir(), now = Date.now()) {
 // (tracked files only) into a private folder and makes it read-only. The run starts the copy, so all
 // its modules, those imported late included, come from that one commit whatever the checkout does.
 // Throws "unknown checker provenance (...)" when the commit or the copy cannot be established.
-export function pinCheckerSnapshot(scriptPath, { tmp = tmpdir(), tarCmd = "tar" } = {}) {
+export function pinCheckerSnapshot(scriptPath, { tmp = null, tarCmd = "tar" } = {}) {
+  tmp ??= checkerCopyRoot();
   sweepStaleCheckerCopies(tmp);
   const unknown = (why) => new Error(`unknown checker provenance (${why})`);
   let script;
@@ -892,7 +905,9 @@ async function runPinnedSpineVet(run, deps, stop, { dir, probe, keep, scriptPath
   }
   let spineArgs;
   try {
-    spineArgs = buildSpineVetArgs(run, dir, probe, shadow ?? {});
+    // No socket options: socket runs were refused above (buildSpineVetArgs keeps them for the day
+    // the daemon's commit is recorded).
+    spineArgs = buildSpineVetArgs(run, dir, probe);
   } catch (e) {
     return stop(oneLine(e?.message ?? e));
   }

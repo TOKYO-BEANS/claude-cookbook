@@ -3,11 +3,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  CHECKER_COPY_ROOT,
   CHECKER_COPY_STALE_MS,
+  checkerCopyRoot,
   INTERRUPTED,
   MASK,
   NOT_STARTED,
@@ -783,9 +785,39 @@ test("a pinned checker that needs an untracked dependency fails closed instead o
 });
 
 test("a command-runner socket run does not start: the daemon's commit is not recorded", async () => {
+  const saved = process.env.SPINE_COMMAND_RUNNER_SOCKET;
+  try {
+    process.env.SPINE_COMMAND_RUNNER_SOCKET = "/run/spine/runner.sock";
+    let started = false;
+    const viaEnv = world({ spineVet: async () => { started = true; return { exitCode: 0, stdout: JSON.stringify(makeSpineReport()), stderr: "" }; } });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x"], viaEnv.deps), NOT_STARTED);
+    assert.match(viaEnv.out.join("\n"), /unknown checker provenance: the Spine command-runner daemon/);
+    assert.equal(started, false);
+  } finally {
+    if (saved === undefined) delete process.env.SPINE_COMMAND_RUNNER_SOCKET;
+    else process.env.SPINE_COMMAND_RUNNER_SOCKET = saved;
+  }
   let ran = false;
   const w = world({ detectSpineShadowVettingConfig: () => ({ socketPath: "/run/x.sock", snapshotDir: "/var/x", profile: "vetting-sandbox" }), spineVet: async () => { ran = true; return { exitCode: 0, stdout: JSON.stringify(makeSpineReport()), stderr: "" }; } });
   assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x"], w.deps), NOT_STARTED);
   assert.match(w.out.join("\n"), /unknown checker provenance: the Spine command-runner daemon/);
   assert.equal(ran, false);
+});
+
+test("checker copies go to a private folder of this user, never shared /tmp", { skip: process.platform === "win32" }, () => {
+  assert.equal(CHECKER_COPY_ROOT, join(homedir(), ".cache", "spine-checker-copies"));
+  const root = mkdtempSync(join(tmpdir(), "sr-pin-"));
+  try {
+    const open = join(root, "copies");
+    mkdirSync(open, { mode: 0o777 });
+    spawnSync("chmod", ["0777", open]);
+    assert.equal(checkerCopyRoot(open), open);
+    assert.equal(lstatSync(open).mode & 0o777, 0o700);
+    const made = checkerCopyRoot(join(root, "new", "copies"));
+    assert.equal(lstatSync(made).mode & 0o077, 0);
+    symlinkSync(open, join(root, "link"));
+    assert.throws(() => checkerCopyRoot(join(root, "link")), /not a private folder of this user/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
