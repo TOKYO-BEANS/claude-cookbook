@@ -321,6 +321,25 @@
       "brief": "Audit Firecrawl v1.30.0 interact, agent (within 5 free daily runs), parse (PDF), gov, and v2/mcp-search vs v2/mcp plus Browserbase browse-functions availability and stack fit at USD 0 spend; update recipes only where proven wins warrant it and record findings in handoff.",
       "priority": 20,
       "note": "Verified Firecrawl v1.30.0 agent (0 credits), gov (0 credits), parse (1 cr/page, public-only Stop #4 guard), interact (2 cr/min code vs 7 cr/min prompt), v2/mcp (44 tools) vs OAuth-only v2/mcp-search (HTTP 401 on API keys), and Browserbase Functions (HTTP 200 enabled, us-west-2 niche only); updated firecrawl.md and cloud-browser.md."
+    },
+    {
+      "id": "pin-checker-version-per-run",
+      "title": "Run each package check from one immutable revision and record it in the report",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/checker-version"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/sandbox-run.mjs",
+        "scripts/sandbox-run.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "claude",
+      "brief": "Make each vet report reproducible even when the local checker checkout updates during a run. First replay a mid-run fast-forward between two controlled fixture revisions. Test the entry point and imported helpers together. Try a read-only snapshot or a simpler equivalent that keeps the whole run on one trusted revision. Record its full commit hash in the report and prove the next run sees the update. Unknown or inconsistent provenance must never yield a pass. Preserve all existing checks, isolation and failure handling. Use local fixtures only, with no external packages or installs.",
+      "priority": 65,
+      "note": "Follow-up from handoff/2026-12-18-vet-evidence-lock-dir.md, review rev_9d6522570797. The report currently omits the checker revision."
     }
   ]
 }
