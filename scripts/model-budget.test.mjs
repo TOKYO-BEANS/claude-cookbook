@@ -2,12 +2,13 @@
 // (skills/cookbook/scripts/model-budget.mjs), and the hook that tells a session.
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import fc from "fast-check";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { DEFAULT_MODELS, FITS, RULES, advice, codexStatus, decide, geminiStatus, line, parseAntigravity, parseCodex, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
+import { DEFAULT_MODELS, FITS, RULES, advice, codexStatus, codexWindowClass, decide, geminiStatus, line, parseAntigravity, parseCodex, parseT3, parseUsage, readUsage, resolveModels, sealCache, unknownLine } from "../plugins/cookbook/skills/cookbook/scripts/model-budget.mjs";
 import { runNote } from "../plugins/cookbook/hooks/model-budget-note.mjs";
 
 const HOOK = fileURLToPath(new URL("../plugins/cookbook/hooks/model-budget-note.mjs", import.meta.url));
@@ -1957,4 +1958,124 @@ test("Gemini/Codex nearly spent: 95% boundary on either window, reset time kept,
   assert.equal(spent.model, "wait");
   assert.equal(spent.target, null);
   assert.ok(spent.wait?.until > NOW, "waits with a known time");
+});
+
+// Synthetic readings preserve the T3 Code window shapes without account data.
+describe("peer cache replay: two-window and weekly-only Codex, Gemini and Claude", () => {
+  const iso = (ms) => new Date(ms).toISOString();
+  const peer = (windows) => ({ enabled: true, installed: true, status: "ready", auth: { status: "authenticated" }, usageLimits: { checkedAt: iso(NOW - 60_000), windows } });
+  // The legacy layout uses both slots.
+  const dual = peer([
+    { id: "primary", kind: "session", label: "Session", usedPercent: 12, windowDurationMins: 300, resetsAt: iso(NOW + 3 * HOUR) },
+    { id: "secondary", kind: "weekly", label: "Weekly", usedPercent: 40, windowDurationMins: 10080, resetsAt: iso(NOW + 100 * HOUR) },
+  ]);
+  // A weekly limit can occupy the primary slot by itself.
+  const weekly = peer([{ id: "primary", kind: "weekly", label: "Weekly", usedPercent: 0, windowDurationMins: 10080, resetsAt: iso(NOW + 167 * HOUR) }]);
+  // Only the Gemini buckets apply.
+  const gem = peer([
+    { id: "gemini-5h", kind: "session", label: "Session", usedPercent: 0, windowDurationMins: 300 },
+    { id: "gemini-weekly", kind: "weekly", label: "Weekly", usedPercent: 100, resetsAt: iso(NOW + 40 * HOUR), windowDurationMins: 10080 },
+    { id: "3p-5h", kind: "session", label: "Claude and GPT session", usedPercent: 0, windowDurationMins: 300 },
+    { id: "3p-weekly", kind: "weekly", label: "Claude and GPT weekly", usedPercent: 0, windowDurationMins: 10080 },
+  ]);
+  // Claude can also omit the session window.
+  const claude = { usageLimits: { checkedAt: iso(NOW - 60_000), windows: [
+    { id: "seven_day", kind: "weekly", usedPercent: 60, windowDurationMins: 10080, resetsAt: iso(RESET) },
+    { id: "seven_day_fable", kind: "weekly", usedPercent: 50, windowDurationMins: 10080, resetsAt: iso(RESET) },
+  ] } };
+
+  test("Codex reads both windows in the legacy layout", () => {
+    const u = parseCodex(dual, NOW).usage;
+    assert.deepEqual(u, { session: { used: 12, resetsAt: NOW + 3 * HOUR }, week: { used: 40, resetsAt: NOW + 100 * HOUR } });
+    assert.equal(codexStatus(u, NOW).available, true);
+  });
+
+  test("A weekly primary alone routes astra to Codex when capacity remains", () => {
+    const u = parseCodex(weekly, NOW).usage;
+    assert.deepEqual(u, { session: null, week: { used: 0, resetsAt: NOW + 167 * HOUR }, noSession: true });
+    const s = codexStatus(u, NOW);
+    assert.equal(s.available, true);
+    assert.equal(s.why, "Codex has capacity");
+    const gemU = parseAntigravity(gem, NOW).usage;
+    const d = decide(usage({ week: 70, fable: 20 }), NOW, { gemini: gemU, codex: u, fit: "astra" });
+    assert.equal(d.model, "codex");
+    assert.match(d.why, /^Codex has capacity/);
+    // A spent week blocks routing until reset.
+    const spent = parseCodex(peer([{ id: "primary", kind: "weekly", usedPercent: 99, windowDurationMins: 10080, resetsAt: iso(NOW + 30 * HOUR) }]), NOW).usage;
+    assert.deepEqual(codexStatus(spent, NOW).wait, { until: NOW + 30 * HOUR });
+    assert.equal(codexStatus(spent, NOW).drained, true);
+    // Nearly spent: no new work, not unknown.
+    const near = parseCodex(peer([{ id: "primary", kind: "weekly", usedPercent: 96, windowDurationMins: 10080, resetsAt: iso(NOW + 30 * HOUR) }]), NOW).usage;
+    assert.equal(codexStatus(near, NOW).near, true);
+  });
+
+  test("a 99% session in another slot blocks astra even with a fresh weekly primary", () => {
+    const [week] = weekly.usageLimits.windows;
+    const session = { id: "extra", kind: "session", usedPercent: 99, windowDurationMins: 300, resetsAt: iso(NOW + HOUR) };
+    for (const windows of [[week, session], [session, week]]) {
+      const u = parseCodex(peer(windows), NOW).usage;
+      assert.deepEqual(u, { session: { used: 99, resetsAt: NOW + HOUR }, week: { used: 0, resetsAt: NOW + 167 * HOUR } });
+      const status = codexStatus(u, NOW);
+      assert.equal(status.available, false);
+      assert.equal(status.drained, true);
+      assert.equal(status.why, "Codex 5-hour limit is spent");
+      assert.deepEqual(status.wait, { until: NOW + HOUR });
+      const d = decide(usage({ week: 70, fable: 20 }), NOW, { codex: u, fit: "astra" });
+      assert.notEqual(d.model, "codex");
+    }
+  });
+
+  test("a Codex 5-hour window that is just missing stays incomplete (no capacity assumed)", () => {
+    const onlySecondary = parseCodex(peer([{ id: "secondary", kind: "weekly", usedPercent: 5, windowDurationMins: 10080, resetsAt: iso(NOW + 50 * HOUR) }]), NOW).usage;
+    assert.equal(onlySecondary.noSession, undefined);
+    assert.equal(codexStatus(onlySecondary, NOW).available, null);
+    assert.equal(codexStatus({ session: null, week: { used: 5, resetsAt: NOW + 50 * HOUR } }, NOW).why, "Codex usage incomplete");
+  });
+
+  test("Gemini and Claude give known readings", () => {
+    const g = parseAntigravity(gem, NOW).usage;
+    assert.deepEqual(g, { session: { used: 0, resetsAt: null }, week: { used: 100, resetsAt: NOW + 40 * HOUR } });
+    assert.equal(geminiStatus(g, NOW).drained, true);
+    const c = parseT3(claude, NOW).usage;
+    assert.equal(c.session, null);
+    assert.equal(c.week.used, 60);
+  });
+
+  test("codexWindowClass goes by length, then kind, then id", () => {
+    assert.equal(codexWindowClass({ id: "primary", kind: "weekly", windowDurationMins: 10080 }), "week");
+    assert.equal(codexWindowClass({ id: "secondary", kind: "weekly", windowDurationMins: 300 }), "session");
+    assert.equal(codexWindowClass({ id: "x", windowDurationMins: 43200 }), null);
+    assert.equal(codexWindowClass({ id: "primary", kind: "weekly" }), "week");
+    assert.equal(codexWindowClass({ id: "primary" }), "session");
+    assert.equal(codexWindowClass({ id: "secondary" }), "week");
+    assert.equal(codexWindowClass({ id: "x" }), null);
+  });
+
+  test("property: any readable Codex plan shape with windows under 99% is never unknown", () => {
+    const win = (cls, id) => fc.record({
+      used: fc.double({ min: 0, max: 98.9, noNaN: true }),
+      mins: cls === "session" ? fc.integer({ min: 1, max: 24 * 60 }) : fc.integer({ min: 24 * 60 + 1, max: 8 * 24 * 60 }),
+      withLength: fc.boolean(),
+      resetH: cls === "session" ? fc.integer({ min: 1, max: 23 }) : fc.integer({ min: 1, max: 191 }),
+    }).map((r) => ({ id, kind: cls === "session" ? "session" : "weekly", usedPercent: r.used, ...(r.withLength ? { windowDurationMins: r.mins } : {}), resetsAt: iso(NOW + r.resetH * HOUR) }));
+    const shape = fc.oneof(
+      fc.tuple(win("session", "primary"), win("week", "secondary")).map((ws) => ({ ws, week: ws[1], session: ws[0] })),
+      win("week", "primary").map((w) => ({ ws: [w], week: w, session: null })),
+    );
+    const extras = fc.array(fc.tuple(fc.constantFrom("session", "week"), fc.nat(9)).chain(([cls, n]) => win(cls, `extra_${n}`)), { maxLength: 3 });
+    fc.assert(fc.property(shape, extras, fc.boolean(), ({ ws, week, session }, more, flip) => {
+      const all = flip ? [...more, ...ws] : [...ws, ...more];
+      const u = parseCodex(peer(all), NOW)?.usage;
+      assert.ok(u, "parsed");
+      const s = codexStatus(u, NOW);
+      assert.notEqual(s.available, null, s.why);
+      assert.equal(u.week.used, week.usedPercent);
+      // A dedicated session takes precedence. Otherwise the first extra session applies.
+      const expectedSession = session ?? more.find((w) => w.kind === "session");
+      assert.equal(u.session?.used, expectedSession?.usedPercent);
+      assert.equal(u.noSession, expectedSession ? undefined : true);
+      const worst = Math.max(week.usedPercent, expectedSession?.usedPercent ?? 0);
+      assert.equal(s.available, worst < RULES.peerNearAt);
+    }), { seed: 81283, numRuns: 300 });
+  });
 });

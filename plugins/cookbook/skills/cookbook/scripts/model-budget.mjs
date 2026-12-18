@@ -171,13 +171,14 @@ function peerStatus(usage, now, target, name) {
     const why = weekSpent ? `${name} weekly limit is spent` : `${name} 5-hour limit is spent`;
     return { available: false, drained: true, why, wait: until !== null ? { until } : null, target: null };
   }
-  // Never assume capacity when either quota window (5-hour or weekly) is missing.
-  if (usage.session === null || usage.week === null) {
+  // Never assume capacity when either quota window (5-hour or weekly) is missing, unless a
+  // weekly primary explicitly accounts for the absent session window.
+  if ((usage.session === null && usage.noSession !== true) || usage.week === null) {
     return { available: null, drained: null, why: `${name} usage incomplete`, wait: null, target };
   }
   // Nearly spent (owner 17 Dec 2026, "switch before the usage runs out"): no room for new work; not yet drained.
   const nearWeek = usage.week.used >= RULES.peerNearAt && (usage.week.resetsAt === null || usage.week.resetsAt > now);
-  const nearSession = usage.session.used >= RULES.peerNearAt && (usage.session.resetsAt === null || usage.session.resetsAt > now);
+  const nearSession = usage.session !== null && usage.session.used >= RULES.peerNearAt && (usage.session.resetsAt === null || usage.session.resetsAt > now);
   if (nearWeek || nearSession) {
     const why = nearWeek ? `${name} weekly limit is nearly spent` : `${name} 5-hour limit is nearly spent`;
     const resets = [nearWeek ? usage.week.resetsAt : null, nearSession ? usage.session.resetsAt : null].filter((v) => v !== null);
@@ -842,16 +843,35 @@ export function parseAntigravity(json, now) {
   );
 }
 
-// T3 Code's saved Codex reading (~/.t3/caches/codex.json): ChatGPT 5-hour (`primary`/`session`)
-// and weekly (`secondary`/`weekly`) windows. Unsigned, same validation as parseAntigravity;
-// returns null on any odd/unavailable/disabled/unauthenticated snapshot.
+// Match the reset bounds in parsePeerCache. A weekly primary can reset well beyond
+// the session bound, so prefer duration and kind over the legacy slot names.
+export function codexWindowClass(w) {
+  const mins = w?.windowDurationMins;
+  if (typeof mins === "number" && Number.isFinite(mins) && mins > 0) return mins <= 24 * 60 ? "session" : mins <= 8 * 24 * 60 ? "week" : null;
+  if (w?.kind === "session") return "session";
+  if (w?.kind === "weekly") return "week";
+  if (w?.id === "primary") return "session";
+  if (w?.id === "secondary") return "week";
+  return null;
+}
+
+// Prefer the usual slot for each class, then the other named slot, then the first
+// matching window. Any reported session still counts against a weekly primary.
+// A weekly secondary alone could be a partial reading and stays incomplete.
 export function parseCodex(json, now) {
-  return parsePeerCache(
+  const pick = (windows, cls, slot) => {
+    const of = windows.filter((w) => codexWindowClass(w) === cls);
+    return of.find((w) => w.id === slot) ?? of.find((w) => w.id === "primary" || w.id === "secondary") ?? of[0];
+  };
+  const r = parsePeerCache(
     json,
     now,
-    (windows) => windows.find((w) => w.id === "primary") ?? windows.find((w) => w.kind === "session"),
-    (windows) => windows.find((w) => w.id === "secondary") ?? windows.find((w) => w.kind === "weekly"),
+    (windows) => pick(windows, "session", "primary"),
+    (windows) => pick(windows, "week", "secondary"),
   );
+  if (!r || r.usage.session !== null || r.usage.week === null) return r;
+  const primary = json.usageLimits.windows.find((w) => w && typeof w === "object" && w.id === "primary");
+  return codexWindowClass(primary) === "week" ? { ...r, usage: { ...r.usage, noSession: true } } : r;
 }
 
 // Whether a group is this user's alone: the system's own files list it once, with no member but
