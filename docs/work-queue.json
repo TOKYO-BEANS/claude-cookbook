@@ -340,6 +340,24 @@
       "brief": "Make each vet report reproducible even when the local checker checkout updates during a run. First replay a mid-run fast-forward between two controlled fixture revisions. Test the entry point and imported helpers together. Try a read-only snapshot or a simpler equivalent that keeps the whole run on one trusted revision. Record its full commit hash in the report and prove the next run sees the update. Unknown or inconsistent provenance must never yield a pass. Preserve all existing checks, isolation and failure handling. Use local fixtures only, with no external packages or installs.",
       "priority": 65,
       "note": "Done 18 Dec 2026: sandbox-run.mjs runs Spine's vet CLI from a read-only git-archive copy of one commit, prints and records checker.commit in the report, and refuses to start on unknown provenance (exit 75). Fixture proof of mid-run checkout move with late import; review rev_a70d36dcfe40 fixed in handoff/2026-12-18-checker-version-queue.md. See handoff/2026-12-18-pin-checker-version-per-run.md."
+    },
+    {
+      "id": "visual-judge-viewport-batches",
+      "title": "Keep every viewport in oversized Codex visual reviews",
+      "repo": "TOKYO-BEANS/claude-cookbook",
+      "targetMachine": "spine",
+      "areas": [
+        "cookbook/visual-judge"
+      ],
+      "ownedFiles": [
+        "plugins/cookbook/skills/cookbook/scripts/visual-judge.mjs",
+        "scripts/visual-judge.test.mjs"
+      ],
+      "dependsOn": [],
+      "status": "ready",
+      "preferredTeammate": "auto",
+      "brief": "Prevent oversized Codex requests without losing evidence. First replay synthetic multi-viewport jobs at 48 and 49 images and just below, at and above 16 MiB of aggregate raw images. Measure requests, bytes and coverage. Spike a pure planner or simpler equivalent. Keep fitting jobs together, split oversized jobs by viewport with every before/after pair and required context intact, and reject any group that cannot fit. Never resize or omit evidence. Require every expected group exactly once and every verdict to pass. Preserve findings, enforce the total spending cap across groups and retries, and fail closed on missing results. Prove with offline fixtures and a stub runner, including partial failure and out-of-order results. Preserve isolation, family separation, recorded providers and live gates. No live calls or gate edits.",
+      "priority": 35
     }
   ]
 }
