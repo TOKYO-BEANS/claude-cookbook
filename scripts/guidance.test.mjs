@@ -457,7 +457,7 @@ const MIRROR_READ = "rev-parse --verify -q refs/remotes/origin/spine-mirror/main
 const FETCH = "fetch -q origin +refs/heads/spine-mirror/main:refs/remotes/origin/spine-mirror/main";
 const strictGit = (args, { head, landed, origin = ORIGIN_URL, mirrorKnown = true, sslOff = false }) => {
   const call = args.join(" ");
-  if (args.slice(0, 4).join(" ") === "config --type=bool --get-urlmatch http.sslVerify") return sslOff ? { ok: true, out: "false" } : { ok: false, out: "" };
+  if (args.slice(0, 4).join(" ") === "config --bool --get-urlmatch http.sslVerify") return sslOff ? { ok: true, out: "false" } : { ok: false, out: "" };
   if (call === "rev-parse HEAD") return { ok: true, out: head };
   if (call === MIRROR_READ) return mirrorKnown ? { ok: true, out: landed } : { ok: false, out: "" };
   if (call === "remote get-url --all origin") return origin ? { ok: true, out: origin } : { ok: false, out: "" };
@@ -813,8 +813,9 @@ describe("Layer 3 delivery via freshness gate", () => {
   // Reviews of chg_3e26116e1a5d and chg_a1534e401f1d: the fakes return whatever a case names, so
   // this runs real git through cloneProblems' own default runner (runGitAt(home), the shared mirror
   // runner) to prove what it sees: the URL after an insteadOf rewrite (clone or user config), every
-  // URL the remote has, and TLS verification turned off. Its home is the test's own, so this PC's
-  // ~/.gitconfig is not read; the system config (/etc/gitconfig) still is, as for any git call.
+  // URL the remote has, and TLS verification turned off. That runner sets HOME to the test's folder
+  // and GIT_CONFIG_NOSYSTEM=1, so neither this PC's ~/.gitconfig nor /etc/gitconfig is read, as in
+  // the production fetch through the same runner.
   test("the origin check reads real git as it fetches: insteadOf rewrite, a second URL, plaintext git://, TLS off", () => {
     const home = mkdtempSync(join(tmpdir(), "origin-real-"));
     const dir = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
@@ -848,6 +849,10 @@ describe("Layer 3 delivery via freshness gate", () => {
       }
       git("config", "http.sslVerify", "true");
       assert.equal(origin(), "", "control: verification on, said explicitly");
+      // Bound to the origin URL: TLS off for another host only is not this clone's fetch.
+      git("config", "http.https://other.example/.sslVerify", "false");
+      assert.equal(origin(), "", "control: another host's key");
+      git("config", "--unset", "http.https://other.example/.sslVerify");
       git("config", "--unset", "http.sslVerify");
       git("config", "--add", "remote.origin.url", "https://evil.example/x.git");
       assert.match(origin(), /its origin is "https:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git" and "https:\/\/evil\.example\/x\.git"/);

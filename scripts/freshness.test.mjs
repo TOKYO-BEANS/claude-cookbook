@@ -1510,7 +1510,7 @@ test("sync brings the Cookbook clone back to the landed head when Claude's plugi
         if (args.join(" ") === "rev-parse HEAD") return { ok: true, out: head };
         if (args.join(" ") === "rev-parse --verify -q refs/remotes/origin/spine-mirror/main^{commit}") return { ok: true, out: LANDED };
         if (args[0] === "rev-parse") return { ok: false, out: "" };
-        if (args.slice(0, 4).join(" ") === "config --type=bool --get-urlmatch http.sslVerify") return { ok: false, out: "" };
+        if (args.slice(0, 4).join(" ") === "config --bool --get-urlmatch http.sslVerify") return { ok: false, out: "" };
         if (args.join(" ") === "remote get-url --all origin") return { ok: true, out: "https://github.com/TOKYO-BEANS/claude-cookbook.git" };
         if (args.join(" ") === `merge -q --ff-only ${LANDED}`) {
           if (!ffAgain && head === OLD) return { ok: false, out: "" };

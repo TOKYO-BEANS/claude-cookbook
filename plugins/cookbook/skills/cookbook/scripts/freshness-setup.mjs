@@ -592,7 +592,7 @@ function originProblems(git, dir) {
     // git config this clone reads) takes any server's word for the landed head: an honest
     // misconfiguration (a corporate network) that this check exists to catch.
     if (!/^https:/i.test(urls[0])) return [];
-    const tls = git(dir, ["config", "--type=bool", "--get-urlmatch", "http.sslVerify", urls[0]]);
+    const tls = git(dir, ["config", "--bool", "--get-urlmatch", "http.sslVerify", urls[0]]);
     if (!(tls.ok && tls.out === "false")) return [];
     return [`Cookbook clone: git fetches its origin with TLS verification off (http.sslVerify false for ${shownUrl(urls[0])}), so any server could hand it a gate. Turn it back on: \`git -C ${quote(dir)} config --show-origin --get-regexp 'http\\..*sslverify'\` shows where it is set; remove it there, then run \`freshness-setup.mjs sync\`.`];
   }
