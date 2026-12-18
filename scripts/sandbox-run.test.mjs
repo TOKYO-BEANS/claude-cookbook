@@ -29,9 +29,11 @@ import {
   normalKey,
   parseArgs,
   parseVetProbeCommand,
+  pinCheckerSnapshot,
   reportPath,
   resolveSpineVetScript,
   scan,
+  spawnSpineVet,
   validateSpineVetReport,
   valueHash,
   vetFolder,
@@ -83,6 +85,7 @@ function world(over = {}) {
   const deps = {
     vetFolder: (f) => `/vetting/${f}`,
     resolveSpineVetScript: () => "/spine/scripts/spine-vet-sandbox.mjs",
+    pinChecker: (script) => ({ repo: "/spine", commit: "a".repeat(40), script, cleanup: () => {} }),
     detectSpineShadowVettingConfig: () => null,
     spineVet: async () => ({ exitCode: 0, stdout: JSON.stringify(makeSpineReport()), stderr: "" }),
     out: (_stream, bytes) => out.push(Buffer.from(bytes).toString("utf8").trimEnd()),
@@ -584,3 +587,136 @@ test("--report keeps Spine's report (pass or fail) outside the --vet folder, and
   }
 });
 
+
+// A fixture checker in its own git repository: the entry point imports one helper at start, waits
+// for the test to say go, then imports a second helper late, as Spine's CLI does with snapshot-copy.ts.
+function fixtureChecker(root) {
+  const repo = join(root, "spine");
+  mkdirSync(join(repo, "scripts", "lib"), { recursive: true });
+  const git = (...a) => {
+    const r = spawnSync("git", ["-C", repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  const report = makeSpineReport();
+  const commit = (rev) => {
+    writeFileSync(join(repo, "scripts", "lib", "top.mjs"), `export const REV = ${JSON.stringify(rev)};\n`);
+    writeFileSync(join(repo, "scripts", "lib", "late.mjs"), `export const REV = ${JSON.stringify(rev)};\n`);
+    writeFileSync(join(repo, "scripts", "spine-vet-sandbox.mjs"), [
+      'import { existsSync, writeFileSync } from "node:fs";',
+      'import { REV as TOP } from "./lib/top.mjs";',
+      'const target = process.argv[process.argv.indexOf("--target") + 1];',
+      'writeFileSync(`${target}/started`, "");',
+      'while (!existsSync(`${target}/go`)) await new Promise((r) => setTimeout(r, 10));',
+      'const { REV: LATE } = await import("./lib/late.mjs");',
+      `const report = ${JSON.stringify(report)};`,
+      "report.fixtureRevs = [TOP, LATE];",
+      "console.log(JSON.stringify(report));",
+      "",
+    ].join("\n"));
+    git("add", "-A");
+    git("commit", "-q", "-m", `rev ${rev}`);
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  return { repo, script: join(repo, "scripts", "spine-vet-sandbox.mjs"), commit };
+}
+
+async function vetWhileCheckoutMoves({ root, checker, pinChecker, moveTo }) {
+  const sb = join(root, "sandbox");
+  rmSync(sb, { recursive: true, force: true });
+  mkdirSync(sb);
+  const at = join(root, "spine-vet.json");
+  const w = world({ vetFolder: () => sb, resolveSpineVetScript: () => checker.script, spineVet: spawnSpineVet, pinChecker: pinChecker ?? ((script) => pinCheckerSnapshot(script, { tmp: root })) });
+  const run = main(["--type", "small", "--timeout", "60", "--vet", "sandbox", "--report", at, "--", "bash", "sandbox-probe.sh", "x"], w.deps);
+  if (moveTo) {
+    while (!existsSync(join(sb, "started"))) await new Promise((r) => setTimeout(r, 10));
+    checker.commit(moveTo);
+  }
+  writeFileSync(join(sb, "go"), "");
+  const code = await run;
+  return { code, out: w.out.join("\n"), report: existsSync(at) ? JSON.parse(readFileSync(at, "utf8")) : null };
+}
+
+test("a checker checkout that moves mid-run: the whole run uses one pinned commit, recorded in the report", { skip: process.platform === "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "sr-pin-"));
+  try {
+    const checker = fixtureChecker(root);
+    const a = checker.commit("A");
+
+    // The hazard, reproduced: run in place, the late import reads the commit that landed mid-run.
+    const inPlace = (script) => ({ repo: checker.repo, commit: a, script, cleanup: () => {} });
+    const mixed = await vetWhileCheckoutMoves({ root, checker, pinChecker: inPlace, moveTo: "B" });
+    assert.deepEqual(mixed.report.fixtureRevs, ["A", "B"]);
+
+    // Pinned: the same move leaves every module of the run on the first commit, and the report says which.
+    const b0 = checker.commit("A2");
+    const pinned = await vetWhileCheckoutMoves({ root, checker, moveTo: "C" });
+    assert.equal(pinned.code, 0, pinned.out);
+    assert.deepEqual(pinned.report.fixtureRevs, ["A2", "A2"]);
+    assert.equal(pinned.report.checker.commit, b0);
+    assert.equal(pinned.report.checker.repo, checker.repo);
+    assert.match(pinned.out, new RegExp(`^SANDBOX checker: Spine ${b0} `, "m"));
+    assert.deepEqual(readdirSync(root).filter((n) => n.startsWith("spine-checker-")), []);
+
+    // The next run sees the update.
+    const c = spawnSync("git", ["-C", checker.repo, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+    const next = await vetWhileCheckoutMoves({ root, checker });
+    assert.equal(next.code, 0, next.out);
+    assert.deepEqual(next.report.fixtureRevs, ["C", "C"]);
+    assert.equal(next.report.checker.commit, c);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("pinCheckerSnapshot copies one commit read-only and refuses a checker of unknown provenance", { skip: process.platform === "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "sr-pin-"));
+  try {
+    const checker = fixtureChecker(root);
+    const a = checker.commit("A");
+    writeFileSync(join(checker.repo, "scripts", "lib", "late.mjs"), 'export const REV = "dirty";\n');
+    const pin = pinCheckerSnapshot(checker.script, { tmp: root });
+    try {
+      assert.equal(pin.commit, a);
+      assert.match(pin.script, /^.+\/spine-checker-[^/]+\/tree\/scripts\/spine-vet-sandbox\.mjs$/);
+      assert.equal(readFileSync(join(pin.script, "..", "lib", "late.mjs"), "utf8"), 'export const REV = "A";\n');
+      if (process.getuid?.() !== 0) assert.throws(() => writeFileSync(join(pin.script, "..", "lib", "late.mjs"), "x"), /EACCES|EPERM/);
+    } finally {
+      pin.cleanup();
+    }
+    assert.deepEqual(readdirSync(root).filter((n) => n.startsWith("spine-checker-")), []);
+
+    // Not in git, untracked, or outside the repository: no pin, so no run.
+    const loose = join(root, "loose");
+    mkdirSync(loose);
+    writeFileSync(join(loose, "spine-vet-sandbox.mjs"), "");
+    assert.throws(() => pinCheckerSnapshot(join(loose, "spine-vet-sandbox.mjs"), { tmp: root }), /unknown checker provenance/);
+    writeFileSync(join(checker.repo, "scripts", "untracked.mjs"), "");
+    assert.throws(() => pinCheckerSnapshot(join(checker.repo, "scripts", "untracked.mjs"), { tmp: root }), /unknown checker provenance/);
+    assert.deepEqual(readdirSync(root).filter((n) => n.startsWith("spine-checker-")), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("no pass without a known checker commit: the run never starts, or a pass is withheld", async () => {
+  for (const pinChecker of [
+    () => { throw new Error("unknown checker provenance (not in a git repository)"); },
+    (script) => ({ repo: "/spine", commit: "", script, cleanup: () => {} }),
+    (script) => ({ repo: "/spine", commit: "HEAD", script, cleanup: () => {} }),
+    () => null,
+  ]) {
+    let ran = false;
+    let cleaned = false;
+    const wrapped = (script) => {
+      const p = pinChecker(script);
+      return p && { ...p, cleanup: () => { cleaned = true; } };
+    };
+    const w = world({ pinChecker: wrapped, spineVet: async () => { ran = true; return { exitCode: 0, stdout: JSON.stringify(makeSpineReport()), stderr: "" }; } });
+    assert.equal(await main(["--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x"], w.deps), NOT_STARTED, w.out.join("\n"));
+    assert.match(w.out.join("\n"), /SANDBOX-RUN: not started: no result \(unknown checker provenance/);
+    assert.equal(ran, false);
+    if (pinChecker.length > 0 && pinChecker("/s")) assert.equal(cleaned, true);
+  }
+});

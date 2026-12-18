@@ -19,15 +19,19 @@
 // - `--report <file>` keeps Spine's JSON report (its pre-run Gitleaks and OSV results, the one
 //   scan of each file) for the vetting scripts to print from; the file must lie outside the
 //   `--vet` folder, and an earlier report there is removed before the run.
+// - The Spine checker runs from a private read-only copy of one commit of its checkout (`git archive`),
+//   so a fast-forward mid-run cannot mix revisions, even for modules it imports late. That commit is
+//   printed ("SANDBOX checker: Spine <commit> ...") and written into the report as `checker`; a checker
+//   whose commit cannot be established never runs, so it can never pass.
 // - `--vet` validates that `<folder>` lies under `~/.local/share/vetting` and holds
 //   `sandbox-probe.sh`; it never sends host or org secrets and never enables container network.
 // - "SANDBOX-RUN: not started: <why>" and exit 75 mean the command did not run; exit 1 means
 //   a finding, hardening contradiction, or failed probe; 124 timeout; 130 interrupted.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The exit code of a run that did not start (EX_TEMPFAIL): a command's own 1 or 2 is not it.
@@ -342,6 +346,76 @@ export function resolveSpineVetScript(candidates = SPINE_VET_SCRIPTS) {
   return null;
 }
 
+const COMMIT_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+function gitOut(repo, args) {
+  const r = spawnSync("git", ["-C", repo, ...args], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin", HOME: homedir(), LC_ALL: "C", GIT_CONFIG_NOSYSTEM: "1" },
+    maxBuffer: 1024 * 1024,
+  });
+  return r.status === 0 ? String(r.stdout).trim() : null;
+}
+
+// chmod each entry below `root`, never through a link (an archived link may point anywhere).
+function chmodTree(root, fileMode, dirMode) {
+  const walk = (p) => {
+    const st = lstatSync(p);
+    if (st.isSymbolicLink()) return;
+    if (st.isDirectory()) {
+      if (dirMode(st.mode) !== (st.mode & 0o777)) chmodSync(p, dirMode(st.mode));
+      for (const name of readdirSync(p)) walk(join(p, name));
+      chmodSync(p, dirMode(st.mode));
+    } else chmodSync(p, fileMode(st.mode));
+  };
+  walk(root);
+}
+
+// Pins the checker for one run: reads its checkout's commit once, then copies exactly that commit
+// (tracked files only) into a private folder and makes it read-only. The run starts the copy, so all
+// its modules, those imported late included, come from that one commit whatever the checkout does.
+// Throws "unknown checker provenance (...)" when the commit or the copy cannot be established.
+export function pinCheckerSnapshot(scriptPath, { tmp = tmpdir() } = {}) {
+  const unknown = (why) => new Error(`unknown checker provenance (${why})`);
+  let script;
+  try {
+    script = realpathSync(scriptPath);
+  } catch {
+    throw unknown("checker script missing");
+  }
+  const top = gitOut(dirname(script), ["rev-parse", "--show-toplevel"]);
+  if (!top) throw unknown("checker is not in a git repository");
+  const repo = realpathSync(top);
+  const rel = relative(repo, script);
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) throw unknown("checker lies outside its repository");
+  const commit = gitOut(repo, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"]);
+  if (!commit || !COMMIT_RE.test(commit)) throw unknown("no commit checked out");
+  const relPosix = rel.split(sep).join("/");
+  if (gitOut(repo, ["cat-file", "-t", `${commit}:${relPosix}`]) !== "blob") throw unknown(`${relPosix} is not tracked at ${commit}`);
+  const dir = mkdtempSync(join(tmp, "spine-checker-"));
+  const tree = join(dir, "tree");
+  const cleanup = () => {
+    try { chmodTree(dir, () => 0o600, () => 0o700); } catch { /* removed below if it can be */ }
+    rmSync(dir, { recursive: true, force: true });
+  };
+  try {
+    mkdirSync(tree);
+    const tar = join(dir, "checker.tar");
+    if (gitOut(repo, ["archive", "--format=tar", "-o", tar, commit]) === null) throw unknown(`git archive of ${commit} failed`);
+    const x = spawnSync("tar", ["-xf", tar, "-C", tree, "--no-same-owner", "--no-same-permissions"], { encoding: "utf8" });
+    if (x.status !== 0) throw unknown(`the copy of ${commit} could not be unpacked`);
+    rmSync(tar);
+    const pinned = join(tree, rel);
+    const st = lstatSync(pinned);
+    if (!st.isFile()) throw unknown(`${relPosix} is not a file at ${commit}`);
+    chmodTree(tree, (m) => m & 0o555, (m) => (m & 0o555) | 0o500);
+    return { repo, commit, script: pinned, cleanup };
+  } catch (e) {
+    cleanup();
+    throw String(e?.message ?? "").startsWith("unknown checker provenance") ? e : unknown(oneLine(e?.message ?? e));
+  }
+}
+
 export function detectSpineShadowVettingConfig({
   socketPath = SPINE_SHADOW_SOCKET,
   snapshotDir = SPINE_SHADOW_SNAPSHOT_DIR,
@@ -637,11 +711,8 @@ export function masker(secret, emit) {
   };
 }
 
-const REAL = {
-  vetFolder: (folder) => vetFolder(folder),
-  resolveSpineVetScript: () => resolveSpineVetScript(),
-  detectSpineShadowVettingConfig: () => detectSpineShadowVettingConfig(),
-  spineVet: (scriptPath, args, { env, signal } = {}) => new Promise((resolveRun) => {
+export function spawnSpineVet(scriptPath, args, { env, signal } = {}) {
+  return new Promise((resolveRun) => {
     const child = spawn(process.execPath, [scriptPath, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
     const outChunks = [];
     const errChunks = [];
@@ -715,7 +786,15 @@ const REAL = {
         stderr: Buffer.concat(errChunks).toString("utf8"),
       });
     });
-  }),
+  });
+}
+
+const REAL = {
+  vetFolder: (folder) => vetFolder(folder),
+  resolveSpineVetScript: () => resolveSpineVetScript(),
+  pinChecker: (scriptPath) => pinCheckerSnapshot(scriptPath),
+  detectSpineShadowVettingConfig: () => detectSpineShadowVettingConfig(),
+  spineVet: spawnSpineVet,
   out: (stream, bytes) => (stream === "stdout" ? process.stdout : process.stderr).write(bytes),
   say: (line) => console.error(line),
   now: () => Date.now(),
@@ -746,11 +825,13 @@ async function runSpineVet(run, deps, stop) {
       return stop(oneLine(e?.message ?? e));
     }
   }
-  // The report is kept whatever its verdict: a failed pre-run still lists what it found.
+  let checker = null;
+  // The report is kept whatever its verdict: a failed pre-run still lists what it found. It names
+  // the checker commit that produced it.
   const keep = (report) => {
     if (!keepAt || !report || typeof report !== "object" || Array.isArray(report)) return;
     try {
-      (deps.writeReport ?? writeReport)(keepAt, report);
+      (deps.writeReport ?? writeReport)(keepAt, { ...report, checker });
     } catch (e) {
       deps.say(`${SAY}: the report could not be kept at ${oneLine(keepAt)}: ${oneLine(e?.message ?? e)}`);
     }
@@ -761,6 +842,26 @@ async function runSpineVet(run, deps, stop) {
   if (!scriptPath) {
     return stop("no result (Spine vetting sandbox CLI scripts/spine-vet-sandbox.mjs not found)");
   }
+  let pin;
+  try {
+    pin = (deps.pinChecker ?? REAL.pinChecker)(scriptPath);
+  } catch (e) {
+    const why = oneLine(e?.message ?? e);
+    return stop(why.startsWith("unknown checker provenance") ? `no result (${why})` : `no result (unknown checker provenance: ${why})`);
+  }
+  try {
+    if (!pin || typeof pin.commit !== "string" || !COMMIT_RE.test(pin.commit) || typeof pin.script !== "string") {
+      return stop("no result (unknown checker provenance: no commit recorded for the checker)");
+    }
+    checker = { repo: oneLine(pin.repo ?? ""), commit: pin.commit, snapshot: "git-archive, read-only" };
+    deps.out("stdout", Buffer.from(`SANDBOX checker: Spine ${pin.commit} from ${checker.repo} (read-only copy of that commit)\n`, "utf8"));
+    return await runPinnedSpineVet(run, deps, stop, { dir, probe, keep, scriptPath: pin.script, checker });
+  } finally {
+    try { pin?.cleanup?.(); } catch (e) { deps.say(`${SAY}: the checker copy could not be removed: ${oneLine(e?.message ?? e)}`); }
+  }
+}
+
+async function runPinnedSpineVet(run, deps, stop, { dir, probe, keep, scriptPath, checker }) {
 
   const shadowDetector = deps.detectSpineShadowVettingConfig ?? detectSpineShadowVettingConfig;
   const env = buildSanitizedSpineEnv();
@@ -890,6 +991,9 @@ async function runSpineVet(run, deps, stop) {
       );
     }
 
+    if (verdict.ok && !COMMIT_RE.test(checker?.commit ?? "")) {
+      return stop("no result (unknown checker provenance: no commit recorded for the checker)");
+    }
     if (verdict.ok) {
       deps.say(`${SAY}: ${runId} stopped; ${secs} s on Spine rootless (network=none), USD 0.0000`);
       return 0;

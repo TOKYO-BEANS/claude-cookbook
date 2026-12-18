@@ -335,11 +335,11 @@
         "scripts/sandbox-run.test.mjs"
       ],
       "dependsOn": [],
-      "status": "ready",
+      "status": "done",
       "preferredTeammate": "claude",
       "brief": "Make each vet report reproducible even when the local checker checkout updates during a run. First replay a mid-run fast-forward between two controlled fixture revisions. Test the entry point and imported helpers together. Try a read-only snapshot or a simpler equivalent that keeps the whole run on one trusted revision. Record its full commit hash in the report and prove the next run sees the update. Unknown or inconsistent provenance must never yield a pass. Preserve all existing checks, isolation and failure handling. Use local fixtures only, with no external packages or installs.",
       "priority": 65,
-      "note": "Follow-up from handoff/2026-12-18-vet-evidence-lock-dir.md, review rev_9d6522570797. The report currently omits the checker revision."
+      "note": "Done 18 Dec 2026: sandbox-run.mjs runs Spine's vet CLI from a read-only git-archive copy of one commit, prints and records checker.commit in the report, and refuses to start on unknown provenance (exit 75). Fixture proof of mid-run checkout move with late import; review rev_a70d36dcfe40 fixed in handoff/2026-12-18-checker-version-queue.md. See handoff/2026-12-18-pin-checker-version-per-run.md."
     }
   ]
 }
