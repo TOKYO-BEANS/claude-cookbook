@@ -16,6 +16,7 @@ import {
   SPINE_VET_MARGIN_SECONDS,
   SPINE_VET_MAX_TIMEOUT,
   SPINE_VET_PROBE_SCRIPT,
+  SPINE_VET_SCRIPTS,
   TIMED_OUT,
   UPLOAD_LIST,
   VETTING_ROOT,
@@ -125,6 +126,11 @@ test("parseArgs locks --vet onto Spine only and fails closed on retired Depot fl
   assert.equal(full.pkgVersion, "1.2.3");
   assert.equal(full.includeTrivy, true);
   assert.equal(full.allowInstallScripts, true);
+  assert.equal(full.evidenceLockDir, undefined);
+  const evid = args("--timeout", "900", "--vet", "sandbox", "--evidence-lock-dir", "--", "bash", "sandbox-probe.sh", "--cmd", "true", "./t --version");
+  assert.equal(evid.error, undefined);
+  assert.equal(evid.evidenceLockDir, true);
+  assert.ok(buildSpineVetArgs(evid, "/v/sandbox", parseVetProbeCommand(evid.command)).includes("--evidence-lock-dir"));
 
   assert.match(args("--backend", "depot", "--type", "small", "--timeout", "900", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "left-pad").error, /Depot sandboxes were retired/);
   assert.match(args("--backend", "bogus", "--timeout", "60", "--vet", "sandbox", "--", "bash", "sandbox-probe.sh", "x").error, /--backend must be spine/);
@@ -244,6 +250,9 @@ test("parseVetProbeCommand, buildSanitizedSpineEnv, and buildSpineVetArgs enforc
   assert.ok(spineArgs.includes("--published-at"));
   assert.ok(!spineArgs.includes("--no-publish-age"));
   assert.ok(spineArgs.includes("--include-trivy"));
+  assert.ok(!spineArgs.includes("--evidence-lock-dir"), "Spine honours .vet-lock/ evidence only on the caller's opt-in");
+  assert.match(SPINE_VET_SCRIPTS[0], /\/\.local\/share\/spine\/shadow-main\/scripts\/spine-vet-sandbox\.mjs$/, "landed Spine code is tried first");
+  assert.match(SPINE_VET_SCRIPTS[1], /\/work\/spine\/scripts\/spine-vet-sandbox\.mjs$/);
   assert.equal(spineArgs[spineArgs.indexOf("--image") + 1], SPINE_VET_IMAGE);
   assert.equal(spineArgs.at(-1), SPINE_VET_PROBE_SCRIPT);
   assert.ok(Buffer.byteLength(SPINE_VET_PROBE_SCRIPT, "utf8") < 4096, "probe command must stay under Spine MAX_VETTING_COMMAND_BYTES");

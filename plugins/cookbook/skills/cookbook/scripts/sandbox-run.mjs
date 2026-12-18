@@ -13,7 +13,7 @@
 //   node sandbox-run.mjs [--type small|default|large] --timeout <seconds>
 //                        --vet <folder> [--backend spine]
 //                        [--published-at <iso8601> [--pkg-name <n>] [--pkg-version <v>]]
-//                        [--include-trivy] [--allow-install-scripts] [--report <file>]
+//                        [--include-trivy] [--allow-install-scripts] [--evidence-lock-dir] [--report <file>]
 //                        -- bash sandbox-probe.sh (<package> | --cmd <install> <start>)
 //
 // - `--report <file>` keeps Spine's JSON report (its pre-run Gitleaks and OSV results, the one
@@ -56,7 +56,10 @@ export const SPINE_VET_LIMITS = Object.freeze({
   default: Object.freeze({ cpus: "4", memory: "2g", pidsLimit: 512, tmpfsSize: "256m" }),
   large: Object.freeze({ cpus: "8", memory: "4g", pidsLimit: 1024, tmpfsSize: "512m" }),
 });
+// Landed Spine code first: shadow-main is kept within 30 min of spine-mirror/main by the Spine Doctor;
+// ~/work/spine is a hand-kept checkout that can lag (17 Dec 2026: two landed vetting fixes behind).
 export const SPINE_VET_SCRIPTS = Object.freeze([
+  join(homedir(), ".local", "share", "spine", "shadow-main", "scripts", "spine-vet-sandbox.mjs"),
   join(homedir(), "work", "spine", "scripts", "spine-vet-sandbox.mjs"),
   join(homedir(), "Desktop", "spine", "scripts", "spine-vet-sandbox.mjs"),
 ]);
@@ -195,6 +198,9 @@ export function buildSpineVetArgs(run, dir, probe, opts = {}) {
   }
   if (run.includeTrivy) args.push("--include-trivy");
   if (run.allowInstallScripts) args.push("--allow-install-scripts");
+  // pinned-sandbox.sh --cmd staged the tag's lockfiles in .vet-lock/ as OSV-only evidence: Spine honours
+  // them (non-JS kinds, only if OSV read packages from them) only when the caller says so.
+  if (run.evidenceLockDir) args.push("--evidence-lock-dir");
   args.push("--json", "--", SPINE_VET_PROBE_SCRIPT);
   return args;
 }
@@ -377,6 +383,7 @@ export function parseArgs(argv) {
   let pkgVersion = null;
   let includeTrivy = false;
   let allowInstallScripts = false;
+  let evidenceLockDir = false;
   let report = null;
   const cut = argv.indexOf("--");
   const own = cut < 0 ? argv : argv.slice(0, cut);
@@ -415,6 +422,8 @@ export function parseArgs(argv) {
       includeTrivy = true;
     } else if (a === "--allow-install-scripts") {
       allowInstallScripts = true;
+    } else if (a === "--evidence-lock-dir") {
+      evidenceLockDir = true;
     } else if (a === "--report") {
       const v = value();
       // A missing value, or another option in its place, is refused by name: never taken as the file.
@@ -424,7 +433,7 @@ export function parseArgs(argv) {
       const v = value();
       if (!v) return { error: "--vet takes a folder" };
       out.vet = v;
-    } else return { error: `${oneLine(a)} is not an option of sandbox-run: --type, --timeout, --vet, --backend spine, --published-at, --pkg-name, --pkg-version, --include-trivy, --allow-install-scripts and --report are the only ones` };
+    } else return { error: `${oneLine(a)} is not an option of sandbox-run: --type, --timeout, --vet, --backend spine, --published-at, --pkg-name, --pkg-version, --include-trivy, --allow-install-scripts, --evidence-lock-dir and --report are the only ones` };
   }
   if (out.vet === null) {
     return { error: "--vet <folder> is required: sandbox-run.mjs runs untrusted Spine vetting only (for TOKYO-BEANS/* repos use bin/spine-sandbox.mjs --push <repo>)" };
@@ -444,6 +453,7 @@ export function parseArgs(argv) {
   if (pkgVersion !== null) out.pkgVersion = pkgVersion;
   if (includeTrivy) out.includeTrivy = true;
   if (allowInstallScripts) out.allowInstallScripts = true;
+  if (evidenceLockDir) out.evidenceLockDir = true;
   if (report !== null) out.report = report;
   return out;
 }

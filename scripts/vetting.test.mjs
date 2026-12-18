@@ -1174,6 +1174,8 @@ test("pinned-sandbox.sh locks VETTING_BACKEND to spine, rejects depot/bogus, sta
       [".vet-lock", "mybin", "sandbox-probe.sh"],
     );
     assert.equal(existsSync(path.join(binV, "sandbox", ".vet-lock", "Cargo.lock")), true);
+    // Only a --cmd run that staged .vet-lock/ tells Spine it holds OSV-only evidence.
+    assert.match(readFileSync(path.join(root, "args.txt"), "utf8"), / --vet sandbox --evidence-lock-dir --report /);
 
     for (const badVal of ["depot", "bogus"]) {
       const bad = await spawnAsync(

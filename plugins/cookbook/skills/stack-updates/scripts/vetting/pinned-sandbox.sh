@@ -57,10 +57,13 @@ fi
 SB="$V/sandbox"
 rm -rf "$SB"; mkdir -p "$SB" "$V/out"
 rm -f "$V/out/spine-vet.json"
+EVIDENCE=()
 if [ "$MODE" = cmd ]; then
   cp -r "$V/copy/." "$SB/" && cp "$TOOLS/sandbox-probe.sh" "$SB/" || { echo "SANDBOX: no result (the copy could not be staged)"; exit 2; }
   if [ -d "$V/lock" ] && [ -n "$(ls -A "$V/lock" 2>/dev/null)" ]; then
     mkdir -p "$SB/.vet-lock" && cp -r "$V/lock/." "$SB/.vet-lock/" || { echo "SANDBOX: no result (lockfiles could not be staged)"; exit 2; }
+    # Tell Spine this .vet-lock/ is ours (the code to vet holding one was refused above): OSV-only evidence.
+    EVIDENCE=(--evidence-lock-dir)
   fi
   PROBE=(--cmd true "$START")
 else
@@ -73,7 +76,7 @@ else
   PROBE=("$PKG")
 fi
 cd "$V" || exit 1
-"${RUN[@]}" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} --type small --timeout 900 --vet sandbox \
+"${RUN[@]}" ${BACKEND_ARGS[@]+"${BACKEND_ARGS[@]}"} --type small --timeout 900 --vet sandbox ${EVIDENCE[@]+"${EVIDENCE[@]}"} \
   --report "$V/out/spine-vet.json" -- bash sandbox-probe.sh "${PROBE[@]}" > "$V/out/sandbox.log" 2>&1
 code=$?
 # The probe bounds its own report (about 45 lines at most); past 80 the rest is named, so
