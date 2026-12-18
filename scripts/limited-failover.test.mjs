@@ -683,6 +683,21 @@ describe("limited-failover review fixes (17 Dec 2026, chg_6d5c26ff6c90)", () => 
     assert.deepEqual(ownerPick.actions.map((a) => a.kind), ["configure"]);
   });
 
+  test("the sweep does not continue a watcher move the owner sent to another provider since (rev_1eaff8173206)", () => {
+    const empty = new Map([[TID, { assistantCount: 0, quotaNotice: false, durationMs: 1000 }]]);
+    // Watcher put it on Claude; the owner then moved it to Codex by hand; now Codex runs low.
+    const onCodex = { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: DEFAULT_MODELS.codex.model, options: [{ id: "reasoningEffort", value: "high" }] } };
+    const tick = core.planTick({ snapshot: snap({ th: thread(onCodex), runs: [completedRun("r1", T0 - 60_000)], stats: empty }), repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: budgetFor({ codex: "near" }, DEFAULT_MODELS), state: movedState(), nowMs: T0 });
+    assert.ok(!tick.actions.some((a) => a.kind === "continue"), "no continuation for a turn the watcher no longer owns");
+  });
+
+  test("a normally ended turn after an owner re-move is never reported as owed_send_owner_moved (rev_9c08f2e03ffb)", () => {
+    const onCodex = { providerInstanceId: "codex", modelSelection: { instanceId: "codex", model: DEFAULT_MODELS.codex.model, options: [{ id: "reasoningEffort", value: "high" }] } };
+    const tick = core.planTick({ snapshot: snap({ th: thread(onCodex), runs: [completedRun("r1", T0 - 60_000)] }), repoByCheckout: new Map([["/srv/wt-1", "TOKYO-BEANS/sample-app"]]), budget: budgetFor({}, DEFAULT_MODELS), state: movedState(), nowMs: T0 });
+    assert.ok(!tick.skipped.some((x) => x.code === "owed_send_owner_moved" && x.threadId === TID));
+    assert.equal(tick.actions.length, 0);
+  });
+
   test("state saved by the previous watcher (with a pendingSend entry) still gets its continuation once (rev_e344d3cb8586)", async (t) => {
     const dir = tmpState(t);
     mkdirSync(dir, { recursive: true });

@@ -83,6 +83,15 @@ Four review rounds in a row found new edge cases in the same place: the saved "p
 
 The review tightened the new rule to "only turns the watcher itself owns": an owed send needs the thread still on the provider and model the watcher chose (`rev_912a4c476a47`, `rev_a37b17426f47`; owner re-moves are left alone, `owed_send_owner_moved`); the sweep continues a turn on another provider only when the watcher moved the thread off it for that turn within 30 minutes (`rev_ad7401cddbe9`); a successful owed send records a `continue` event so it counts toward the 2-per-4-hours window (`rev_672ef3f1ea86`). New end-to-end tests run through the real state file: a cap-downgraded move gets its owed send next tick (`rev_de49c71e742e`), and a state file saved by the previous watcher with a `pendingSend` entry gets its continuation exactly once (`rev_e344d3cb8586`). `rev_afedfc2d190d`: Change ID added below.
 
+
+### Sixth follow-up Change: findings on `chg_a30faccaff1a` (1 medium, 2 low; all fixed)
+
+The sweep continues a turn that ended on another provider only when the watcher's last move put the thread on the provider and model it is on now (`rev_89b3ed5765e6`, new test). The owner-moved skip is reported only for threads that actually owe a continuation (`rev_35b01694b7c3`). The fifth follow-up's test count wording was corrected (`rev_71260dc4654c`).
+
+### Close-out Change: findings on `chg_3ba179035a61` (4 low; all fixed)
+
+Two tests added: the sweep does not continue when the owner moved the thread to another provider (`rev_1eaff8173206`), and a normally ended turn is never reported as `owed_send_owner_moved` (`rev_9c08f2e03ffb`). Handoff Verification lines now name each Change, and the sixth follow-up has its own section (`rev_bb3731d1ff92`, `rev_f64a529807f2`).
+
 ## Verification
 
 - Live dry-run against Spine's `statev2.sqlite` (19:57 UTC): 0 actions, 1 skip (`snoozed_past_reset`, the WeCare-Wix thread); pools: Gemini and Codex drained, Claude has room.
@@ -91,7 +100,10 @@ The review tightened the new rule to "only turns the watcher itself owns": an ow
 - Second follow-up `chg_1f3a2794f741`: sandbox `# tests 1276 # pass 1274 # fail 0 # skipped 2`, exit 0 (4 new watcher tests incl. a real SQLite `readT3Snapshot` read).
 - Third follow-up `chg_38f7b7645ab0`: sandbox `# tests 1297 # pass 1295 # fail 0 # skipped 2`, exit 0 (2 new watcher tests: handed-over retry kept until the sweep's continuation succeeds; pending thread takes no cap slot).
 - Fourth follow-up `chg_d420ac106425` (stateless owed-continuation rule, landed, proof 613 pass): sandbox `# tests 1302 # pass 1300 # fail 0 # skipped 2`, exit 0; first run failed 1 old test whose fixture left a switched thread on Codex while its new turn ran on Gemini (fixture fixed to the real shape); replay unchanged (8 automatic, 6 mid-turn, 0 missed).
-- Fifth follow-up (watcher-owned turns only): sandbox `# tests 1307 # pass 1305 # fail 0 # skipped 2`, exit 0 (5 more than the previous run; 3 new watcher tests plus 1 rewritten end to end, 2 end to end through the state file).
+- Fifth follow-up `chg_a30faccaff1a` (watcher-owned turns only, landed): sandbox `# tests 1307 # pass 1305 # fail 0 # skipped 2`, exit 0. Test changes: 3 new watcher tests and 1 existing test rewritten to run end to end (2 of these go through the saved state file); the suite total rose by 5 over the previous run.
+- Sixth follow-up `chg_3ba179035a61` (landed): sandbox `# tests 1312 # pass 1310 # fail 0 # skipped 2`, exit 0.
+- Close-out Change (this entry's last edit): adds the 2 tests asked for by `rev_1eaff8173206` and `rev_9c08f2e03ffb`; sandbox `# tests 1317 # pass 1315 # fail 0 # skipped 2`, exit 0.
+- Release check (`after-merge.sh claude-cookbook`, 17 Dec ~23:05 UTC): merge receipts for `59492e3` (fifth follow-up) and `fdc06fa` (sixth follow-up) **verified** and acknowledged by the Cloudflare verifier; required checks done (source spine); ruleset drift `none`. Deployed: Spine's Cookbook clone fast-forwarded to `fdc06fa` (`freshness-setup.mjs sync`), `limited-failover.timer` active every 30 s, service result `success`, live dry run `actions: 0` (one thread correctly skipped as `snoozed_past_reset`).
 - Live proof, no owner action: 20:55:47 UTC the sweep moved `mcp:13c03edf…` ("Spine Cockpit /healthz" job) off spent Gemini to Opus 5.5 high; 20:56:17 the reactive planner sent its continuation; both log lines carry `undoCmd`. The other Gemini thread (`mcp:2bdb8846…`) was settled at 20:33, so it is correctly left.
 - Replay: before (HEAD watcher) 0 automatic / 14 missed; after 8 automatic / 6 mid-turn / 0 missed. Property 12 (1500 runs) passes.
 - Landed: Spine Change `chg_6d5c26ff6c90` (proof 563 pass), mirrored to `spine-mirror/main`; the Spine plugin checkout auto-updated to it. Timer copied to `~/.config/systemd/user/` (old copy backed up as `~/.local/share/claude-cookbook/limited-failover/limited-failover.timer.bak-20261217`), `daemon-reload`, restarted: fires every 30 s.
@@ -101,6 +113,7 @@ The review tightened the new rule to "only turns the watcher itself owns": an ow
 ## Outstanding
 
 - **Mid-step switching needs T3 Code** (owner, no date): T3 should apply its own `fallbackModelSelection` when a turn hits a limit, or let the `t3` command interrupt or switch a busy thread. Clearing condition: such a T3 feature exists; then the watcher uses it. Sending T3 a feature request is a message to other people: owner's call.
+  - Asked 18 Dec 2026 (this chat): "Should I send the T3 Code makers a feature request so a busy thread can switch models mid-step? Today the watcher moves it only after its current step ends: T3 refuses mid-step switches, and the key route you said yes to earlier turned out to be blocked by T3." Owner's answer: "Not now". No request sent; threads keep switching at the end of each step.
 - **Watch item:** T3's `limitRecovery` on thread `mcp:44c2d699…` is armed to auto-resume at the Codex reset (23:11 UTC 17 Dec). If T3 resumes it on Codex while it works on Claude, the watcher log will show it; no action taken now.
 
 ## Dead ends
@@ -115,4 +128,3 @@ The review tightened the new rule to "only turns the watcher itself owns": an ow
 - `…/replay-before.json` (HEAD watcher) and `…/replay-after.json` (this Change): replay scores per case.
 - `…/live-dry-run-1957.json`: live dry-run against Spine's T3 state after the first action.
 - Release check record: written by `release-maintenance` into the same folder after deploy.
-- Sixth follow-up (findings on `chg_a30faccaff1a`: 1 medium, 2 low, all fixed): the sweep continues a turn on another provider only when the watcher's last move put the thread on the provider and model it is on now (`rev_89b3ed5765e6`, new test); the owner-moved skip is reported only for threads that actually owe a continuation (`rev_35b01694b7c3`); the fifth follow-up's test count wording corrected (`rev_71260dc4654c`). Sandbox `# tests 1312 # pass 1310 # fail 0 # skipped 2`, exit 0.
