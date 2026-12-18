@@ -17,6 +17,7 @@ import { affirmed, applyVerdicts, armCard, cardRecord, cardTextHash, planTokenAn
 import { withRadar } from "../plugins/cookbook/skills/cookbook/scripts/agent-log/digest.mjs";
 import { gate } from "../plugins/cookbook/hooks/freshness-gate.mjs";
 import { normalize, ownSessionOf } from "../plugins/cookbook/hooks/freshness-gate-lib.mjs";
+import { gitAt } from "../plugins/cookbook/skills/cookbook/scripts/recent-state.mjs";
 import { GEMINI_HOOK, cloneProblems, findClaude, gateCommand, githubRepo, status, sync, withCodexGate, withGeminiGate } from "../plugins/cookbook/skills/cookbook/scripts/freshness-setup.mjs";
 
 const SEED = 20261217;
@@ -810,8 +811,9 @@ describe("Layer 3 delivery via freshness gate", () => {
   });
 
   // Review of chg_3e26116e1a5d: the fakes return whatever URL a case names, so this runs real git
-  // through the production runner (cloneProblems' default) to prove what `remote get-url --all`
-  // shows: the URL after an insteadOf rewrite, and every URL the remote has.
+  // through the production runner (gitAt, the shared mirror runner) to prove what `remote get-url
+  // --all` shows: the URL after an insteadOf rewrite (clone or user config), and every URL the
+  // remote has. The runner's home is the test's own, so this PC's ~/.gitconfig never decides it.
   test("the origin check reads real git as it fetches: insteadOf rewrite, a second URL, plaintext git://", () => {
     const home = mkdtempSync(join(tmpdir(), "origin-real-"));
     const dir = join(home, ".claude", "plugins", "marketplaces", "claude-cookbook");
@@ -821,7 +823,12 @@ describe("Layer 3 delivery via freshness gate", () => {
         const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" });
         assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
       };
-      const origin = () => cloneProblems({ home, mirror: "1anded0000000000" }).filter((l) => l.includes("its origin is")).join("\n");
+      const run = gitAt(home);
+      const runner = (cwd, args) => {
+        const r = run(cwd, args, {}, 60_000);
+        return { ...r, out: r.out.trim() };
+      };
+      const origin = () => cloneProblems({ home, git: runner, mirror: "1anded0000000000" }).filter((l) => l.includes("its origin is")).join("\n");
       git("init", "-q");
       git("remote", "add", "origin", ORIGIN_URL);
       assert.equal(origin(), "", "control: our URL, no rewrite");
@@ -829,6 +836,11 @@ describe("Layer 3 delivery via freshness gate", () => {
       assert.match(origin(), /its origin is "https:\/\/evil\.example\/TOKYO-BEANS\/claude-cookbook\.git" as git fetches it/);
       git("config", "--unset", "url.https://evil.example/.insteadOf");
       assert.equal(origin(), "", "control: rewrite gone");
+      // The same rewrite in the user's own git config (the runner's home).
+      writeFileSync(join(home, ".gitconfig"), '[url "https://evil.example/"]\n\tinsteadOf = https://github.com/\n');
+      assert.match(origin(), /its origin is "https:\/\/evil\.example\/TOKYO-BEANS\/claude-cookbook\.git" as git fetches it/, "user-config insteadOf");
+      rmSync(join(home, ".gitconfig"));
+      assert.equal(origin(), "", "control: user rewrite gone");
       git("config", "--add", "remote.origin.url", "https://evil.example/x.git");
       assert.match(origin(), /its origin is "https:\/\/github\.com\/TOKYO-BEANS\/claude-cookbook\.git" and "https:\/\/evil\.example\/x\.git"/);
       git("config", "--unset-all", "remote.origin.url");

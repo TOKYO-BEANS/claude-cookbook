@@ -49,7 +49,7 @@ chg_7ca9b7dfe8dc landed with 3 medium and 2 low AI review findings. All 5 are fi
 chg_28d19c6f8033 landed with 4 medium and 6 low AI review findings. The fresh angle was to check the URL git really fetches from, not the configured text. All are fixed:
 
 - rev_3b9eccce233f, rev_896efff4b694 (medium, security): the origin is read with `git remote get-url --all origin`. That applies `url.*.insteadOf` rewrites from the clone or user config, and lists every URL the remote has. Exactly one URL, on github.com, passes. Measured with real git on 17 December 2026: with `url."https://evil.example/".insteadOf=https://github.com/`, `config --get` still printed the github.com URL, while `get-url --all` printed the evil.example one. With a second URL added, `get-url --all` listed both.
-- rev_15600e5838af (medium, security): `githubRepo` accepts a URL only when it names github.com itself (an https, ssh or git URL, or `git@github.com:`). A bare `owner/repo` counts only for a github record's `repo` field. Dotless hosts, `file://`, relative paths, look-alike hosts and `..` are rejected.
+- rev_15600e5838af (medium, security): `githubRepo` accepts a URL only when it names github.com itself (an https, ssh or git URL, or `git@github.com:`; `git://` was dropped in the fourth Change, see below). A bare `owner/repo` counts only for a github record's `repo` field. Dotless hosts, `file://`, relative paths, look-alike hosts and `..` are rejected.
 - rev_28758bef7f6c (medium): when the plugin update moves the clone, the origin is checked again before any second fetch. A foreign origin stops `sync` there; the test asserts that no fetch or merge follows.
 - rev_9d75dd0e7d47 (low): `shownUrl` prints only scheme, host and path (WHATWG URL parse); in the scp form it drops everything before the last `@`. It is used for the origin and for URL-form records. Tests cover a password containing `@`, the scp form, and a token in a record URL; no output contains the token.
 - rev_5ed3149848bf (low): `strictGit` throws on any git command other than the expected reads, the exact fetch refspec, the fast-forward to the fetched commit, and a checkout of one of the two scripts.
@@ -65,6 +65,16 @@ chg_3e26116e1a5d landed with 2 medium and 2 low findings, all new points rather 
 - rev_c43d63705fd3 (medium, tests): a real-git test, "the origin check reads real git as it fetches", builds a clone and runs `cloneProblems` with its default production runner. It proves that an `insteadOf` rewrite, a second `remote.origin.url` and a `git://` origin each fail, and that removing the rewrite passes again.
 - rev_b893aca32806 (low): the re-clone stub in `scripts/freshness.test.mjs` now throws on any git call other than the expected reads, the exact fetch refspec, the fast-forward to the landed commit, and a script checkout.
 - rev_b61e39ade1ec (low): the verification bullet above.
+- Verification of the fourth Change, chg_67d9e2709af2: `parity.json` restamped; the sandbox ran 1322 pass / 0 fail, including the new real-git test; Atlas Guard's built-in analyzers found 0; `hook-parity.mjs` and `check.mjs` passed. The `submit --wait` hit a Spine 502 after "passed"; the Change was polled until landed, then mirrored with `bridge sync --change`.
+
+## Review follow-up (fifth Change): one answered, three fixed
+
+chg_67d9e2709af2 landed with 1 medium and 3 low findings. The rounds went 5, 10, 4 and then 4 findings, each widening the threat model a step further, so the mechanism was questioned rather than hardened once more (Cookbook rule: fresh angle on review loops).
+
+- rev_5dba5ecdd6d2 (medium, security), answered and not changed: it asks the fetch to override TLS, CA, proxy and `sshCommand` settings that the clone's own `.git/config` could set. The attacker in that finding can write the Cookbook clone's `.git/config`. That same person can write `plugins/cookbook/hooks/freshness-gate.mjs` in the same clone directly, which Codex and Gemini then run. Forcing fetch settings therefore closes no boundary. The origin checks exist to catch misconfiguration and Claude Code's re-clone from the wrong source; a malicious local user is out of scope. `~/.gitconfig` is the same user's file and in the same position. A real boundary would be a gate outside any writable clone, checked against a signed or pinned landed commit. That is a design change worth an owner decision only if local tampering ever enters scope. Recorded here because Spine refuses dispositions on a landed Change.
+- rev_c6a2cdf09475 (low): the real-git test runs the shared runner `gitAt(home)` on its own temp home, so this PC's `~/.gitconfig` never affects it. It adds the user-config `insteadOf` case.
+- rev_83a515d94715 (low): the third-Change bullet notes that `git://` was dropped.
+- rev_e692c05db6c8 (low): the fourth-Change verification bullet above.
 
 
 ## Notes carried from chg_3aa4c53f2ea5 review (low)
